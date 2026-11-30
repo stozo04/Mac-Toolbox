@@ -124,6 +124,8 @@ final class VaultSyncedPlayback {
             }
         }
         isPlaying = true
+        wantsPlay = true
+        wantedSolo = index
     }
 
     /// Every copy stops and lines up at the same moment, so the next play starts them together.
