@@ -533,6 +533,28 @@ final class VaultAddDuplicatesTests: XCTestCase {
         try await waitUntilDone(model)
     }
 
+    func testPuttingBackTrashedKeptCopiesCountsThemAsKeptAgain() async throws {
+        let model = try await openVault()
+        let original = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
+        try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a.png"))
+        try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a 2.png"))
+        model.reload()
+        let third = try copy(of: "a.png", from: source, as: "a 3.png")
+        let review = try await addAndShowReview(model, [third])
+        review.keepAll()
+        review.confirm()
+        try await waitUntilDone(model)
+        let hex = try VaultMover.sha256(original).hexString
+        XCTAssertEqual(model.duplicatesStore?.remembered.copies[hex], 3)
+
+        await model.moveToTrash(model.items.filter { $0.name != "a.png" })
+        XCTAssertEqual(model.duplicatesStore?.remembered.copies[hex], 1)
+        model.putBackTrash()
+
+        XCTAssertEqual(model.items.count, 3)
+        XCTAssertEqual(model.duplicatesStore?.remembered.copies[hex], 3, "put back copies were not counted as kept again")
+    }
+
     func testQueueingADownloadOnAnAlreadyOpenVaultChecksItWithoutRelocking() async throws {
         let model = try await openVault()
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])

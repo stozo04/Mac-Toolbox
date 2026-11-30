@@ -63,6 +63,7 @@ final class VaultDistinctPairs {
             CREATE TABLE IF NOT EXISTS pending_reviews(path TEXT PRIMARY KEY, queued REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS cached_looks(path TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified REAL NOT NULL,
                                                     aspect REAL NOT NULL, seconds BLOB NOT NULL, frames BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS trashed_kept_copies(name TEXT PRIMARY KEY, digest TEXT NOT NULL);
             """)
         var found = Remembered()
         try database.query("SELECT first, second FROM distinct_pairs") { row in
@@ -105,7 +106,8 @@ final class VaultDistinctPairs {
         remembered.copies.merge(counts) { max($0, $1) }
     }
 
-    /// Lowers the remembered copy count when copies leave the vault (deleted or moved to Trash), dropping rows at or below 1.
+    /// Lowers the remembered copy count when copies leave the vault (deleted or moved to Trash). A count of 1 hides
+    /// nothing but is kept, so a copy put back from the Trash raises it to the true number again.
     func lowerKeptCopies(by removed: [String: Int]) throws {
         let affected = removed.compactMap { digest, count -> (String, Int)? in
             guard count > 0, let current = remembered.copies[digest] else { return nil }
@@ -115,7 +117,7 @@ final class VaultDistinctPairs {
         let now = Date().timeIntervalSince1970
         try database.inTransaction {
             for (digest, remaining) in affected {
-                if remaining <= 1 {
+                if remaining <= 0 {
                     try database.run("DELETE FROM kept_copies WHERE digest = ?") { SQLiteDatabase.bind($0, 1, digest) }
                 } else {
                     try database.run("UPDATE kept_copies SET copies = ?, decided = ? WHERE digest = ?") { statement in
@@ -127,12 +129,53 @@ final class VaultDistinctPairs {
             }
         }
         for (digest, remaining) in affected {
-            if remaining <= 1 {
+            if remaining <= 0 {
                 remembered.copies.removeValue(forKey: digest)
             } else {
                 remembered.copies[digest] = remaining
             }
         }
+    }
+
+    /// Names in the vault's Trash → digests of remembered identical copies, so Put Back can count them again.
+    func noteTrashed(_ digestsByName: [String: String]) throws {
+        guard !digestsByName.isEmpty else { return }
+        try database.inTransaction {
+            for (name, digest) in digestsByName {
+                try database.run("INSERT OR REPLACE INTO trashed_kept_copies(name, digest) VALUES (?, ?)") { statement in
+                    SQLiteDatabase.bind(statement, 1, name)
+                    SQLiteDatabase.bind(statement, 2, digest)
+                }
+            }
+        }
+    }
+
+    /// Copies that left the Trash: put back ones count again as kept, emptied ones are forgotten.
+    func settleTrashed(names: Set<String>, putBack: Bool) throws {
+        guard !names.isEmpty else { return }
+        var returned: [String: Int] = [:]
+        try database.query("SELECT name, digest FROM trashed_kept_copies") { row in
+            if names.contains(SQLiteDatabase.text(row, 0)) { returned[SQLiteDatabase.text(row, 1), default: 0] += 1 }
+        }
+        let now = Date().timeIntervalSince1970
+        try database.inTransaction {
+            for name in names {
+                try database.run("DELETE FROM trashed_kept_copies WHERE name = ?") { SQLiteDatabase.bind($0, 1, name) }
+            }
+            guard putBack else { return }
+            for (digest, count) in returned {
+                try database.run("""
+                    INSERT INTO kept_copies(digest, copies, decided) VALUES (?, ?, ?)
+                    ON CONFLICT(digest) DO UPDATE SET copies = copies + excluded.copies, decided = excluded.decided
+                    """) { statement in
+                    SQLiteDatabase.bind(statement, 1, digest)
+                    sqlite3_bind_int64(statement, 2, Int64(count))
+                    sqlite3_bind_double(statement, 3, now)
+                }
+            }
+        }
+        guard putBack else { return }
+        for (digest, count) in returned { remembered.copies[digest, default: 0] += count }
     }
 
     func queueReview(path: String) throws {
@@ -202,10 +245,14 @@ final class VaultDistinctPairs {
         }
     }
 
+    /// A look left behind by a file that was deleted or trashed under `newPath` is replaced, not collided with.
     func moveCachedLook(from oldPath: String, to newPath: String) throws {
-        try database.run("UPDATE cached_looks SET path = ? WHERE path = ?") { statement in
-            SQLiteDatabase.bind(statement, 1, newPath)
-            SQLiteDatabase.bind(statement, 2, oldPath)
+        try database.inTransaction {
+            try database.run("DELETE FROM cached_looks WHERE path = ?") { SQLiteDatabase.bind($0, 1, newPath) }
+            try database.run("UPDATE cached_looks SET path = ? WHERE path = ?") { statement in
+                SQLiteDatabase.bind(statement, 1, newPath)
+                SQLiteDatabase.bind(statement, 2, oldPath)
+            }
         }
     }
 

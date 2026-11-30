@@ -147,15 +147,28 @@ extension VaultModel {
         return found
     }
 
-    func noteCopiesLeft(_ items: [VaultItem], digests: [VaultItem.ID: String]) {
+    /// `trashNames`: where each item went in the vault's Trash, for copies that can still be put back.
+    func noteCopiesLeft(_ items: [VaultItem], digests: [VaultItem.ID: String], trashNames: [VaultItem.ID: String] = [:]) {
         guard !digests.isEmpty, !items.isEmpty, let store = duplicatesStore else { return }
         var counts: [String: Int] = [:]
+        var trashed: [String: String] = [:]
         for item in items {
-            if let hex = digests[item.id] { counts[hex, default: 0] += 1 }
+            guard let hex = digests[item.id] else { continue }
+            counts[hex, default: 0] += 1
+            if let name = trashNames[item.id] { trashed[name] = hex }
         }
         guard !counts.isEmpty else { return }
         do {
             try store.lowerKeptCopies(by: counts)
+            try store.noteTrashed(trashed)
+        } catch {
+            VaultLog.failure("Vault duplicates memory failed", error)
+        }
+    }
+
+    func settleTrashedCopies(names: Set<String>, putBack: Bool) {
+        do {
+            try duplicatesStore?.settleTrashed(names: names, putBack: putBack)
         } catch {
             VaultLog.failure("Vault duplicates memory failed", error)
         }

@@ -239,25 +239,64 @@ final class VaultMatchCacheTests: XCTestCase {
         XCTAssertEqual(try reopened.loadLooks(), saved)
     }
 
-    func testLoweringKeptCopiesUpdatesCountAndDropsAtOne() throws {
+    func testLoweringKeptCopiesKeepsACountOfOneAndDropsAtZero() throws {
         let store = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
         let digest = Data([1, 2, 3, 4])
         let hex = digest.hexString
         try store.keepTogether([digest, digest, digest])
         XCTAssertEqual(store.remembered.copies[hex], 3)
 
-        try store.lowerKeptCopies(by: [hex: 1])
-        XCTAssertEqual(store.remembered.copies[hex], 2)
+        try store.lowerKeptCopies(by: [hex: 2])
+        XCTAssertEqual(store.remembered.copies[hex], 1)
+        XCTAssertFalse(store.remembered.hides(digest, digest, count: 2), "a count of one hid a new identical copy")
         store.close()
 
         let reopened = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
-        XCTAssertEqual(reopened.remembered.copies[hex], 2)
+        XCTAssertEqual(reopened.remembered.copies[hex], 1)
         try reopened.lowerKeptCopies(by: [hex: 1])
-        XCTAssertNil(reopened.remembered.copies[hex], "row should be dropped once only one copy remains")
+        XCTAssertNil(reopened.remembered.copies[hex], "row should be dropped once no copy remains")
         reopened.close()
 
         let final = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
         defer { final.close() }
         XCTAssertNil(final.remembered.copies[hex])
+    }
+
+    func testCopiesPutBackFromTheTrashCountAsKeptAgainAndEmptiedOnesAreForgotten() throws {
+        let store = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
+        defer { store.close() }
+        let digest = Data([5, 6, 7, 8])
+        let hex = digest.hexString
+        try store.keepTogether([digest, digest])
+        try store.lowerKeptCopies(by: [hex: 2])
+        try store.noteTrashed(["a.png": hex, "b.png": hex])
+        XCTAssertNil(store.remembered.copies[hex])
+
+        try store.settleTrashed(names: ["a.png", "b.png"], putBack: true)
+        XCTAssertEqual(store.remembered.copies[hex], 2)
+
+        try store.lowerKeptCopies(by: [hex: 1])
+        try store.noteTrashed(["a.png": hex])
+        try store.settleTrashed(names: ["a.png"], putBack: false)
+        try store.settleTrashed(names: ["a.png"], putBack: true)
+        XCTAssertEqual(store.remembered.copies[hex], 1, "an emptied copy was counted again")
+    }
+
+    func testRenamingOntoTheNameOfAGoneFileReplacesItsStaleLook() async throws {
+        let imagesRoot = root.appendingPathComponent("renamed-looks")
+        try FileManager.default.createDirectory(at: imagesRoot, withIntermediateDirectories: true)
+        _ = try VaultTestMedia.uniquePhoto(at: imagesRoot.appendingPathComponent("p1.png"))
+        _ = try VaultTestMedia.uniquePhoto(at: imagesRoot.appendingPathComponent("p2.png"))
+        let store = try VaultDistinctPairs(privateFolder: imagesRoot.appendingPathComponent(".toolbox"))
+        defer { store.close() }
+        _ = await VaultMatchCache().groups(in: VaultLibrary.items(in: imagesRoot), lengths: [:], remembered: store, vaultRoot: imagesRoot)
+        let saved = try store.loadLooks()
+        let moved = try XCTUnwrap(saved["p1.png"])
+
+        try store.moveCachedLook(from: "p1.png", to: "p2.png")
+
+        let after = try store.loadLooks()
+        XCTAssertEqual(Set(after.keys), ["p2.png"])
+        XCTAssertEqual(after["p2.png"], moved, "the renamed file kept the gone file's look")
     }
 }

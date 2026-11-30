@@ -256,16 +256,17 @@ final class VaultModel {
         let keptDigests = await rememberedDigests(of: doomed)
         guard lockCount == generation, !isLocking else { return [] }
         var trashed: [VaultItem] = []
+        var trashNames: [VaultItem.ID: String] = [:]
         for item in doomed {
             do {
-                try VaultTrash.move(item.url, privateFolder: privateFolder)
+                trashNames[item.id] = try VaultTrash.move(item.url, privateFolder: privateFolder).lastPathComponent
                 trashed.append(item)
                 await thumbnails?.remove(item)
             } catch {
                 VaultLog.failure("Vault trash failed", error, file: item.url)
             }
         }
-        noteCopiesLeft(trashed, digests: keptDigests)
+        noteCopiesLeft(trashed, digests: keptDigests, trashNames: trashNames)
         VaultPlayable.remove(trashed, privateFolder: privateFolder)
         let failed = doomed.count - trashed.count
         if failed > 0 { message = failed == 1 ? "1 item couldn't be moved to the Trash." : "\(failed) items couldn't be moved to the Trash." }
@@ -279,16 +280,24 @@ final class VaultModel {
 
     func putBackTrash() {
         guard !moves.isRunning else { return }
+        let before = trashNames()
         let failures = VaultTrash.putBackAll(privateFolder: privateFolder, into: root)
+        settleTrashedCopies(names: before.subtracting(trashNames()), putBack: true)
         for (file, error) in failures { VaultLog.failure("Vault put back failed", error, file: file) }
         if !failures.isEmpty { message = failures.count == 1 ? "1 item couldn't be put back." : "\(failures.count) items couldn't be put back." }
         reload()
         refreshIndex()
     }
 
+    private func trashNames() -> Set<String> {
+        Set(VaultTrash.contents(in: privateFolder).map(\.lastPathComponent))
+    }
+
     func emptyTrash() {
         guard !moves.isRunning else { return }
+        let before = trashNames()
         let failures = VaultTrash.empty(privateFolder: privateFolder)
+        settleTrashedCopies(names: before.subtracting(trashNames()), putBack: false)
         for (file, error) in failures { VaultLog.failure("Vault empty trash failed", error, file: file) }
         if !failures.isEmpty { message = failures.count == 1 ? "1 item couldn't be deleted." : "\(failures.count) items couldn't be deleted." }
         trash = VaultTrash.summary(in: privateFolder)

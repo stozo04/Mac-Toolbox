@@ -83,6 +83,23 @@ final class VaultComparisonTests: XCTestCase {
         review.end()
     }
 
+    func testCancelAfterAConfirmedKeepStillReturnsTheKeep() async throws {
+        let review = comparison()
+        let shown = group(vault: ["a.png"], incoming: ["b.png"])
+        let choice = Task { await review.choose(shown, number: 1, of: 2) }
+        try await waitUntil("the set is shown") { review.group != nil }
+
+        review.toggle(item("a.png").id)
+        review.confirm()
+        review.cancel()
+
+        let decision = await choice.value
+        XCTAssertEqual(decision, .keep([item("a.png").id]), "Cancel dropped a keep that was already confirmed")
+        let later = await review.choose(group(vault: ["c.png"], incoming: ["d.png"]), number: 2, of: 2)
+        XCTAssertEqual(later, .stop, "Cancel did not stop the sets after it")
+        review.end()
+    }
+
     func testKeepAllTicksEveryCopy() async throws {
         let review = comparison()
         let shown = group(vault: ["a.png", "b.png"], incoming: ["c.png"])

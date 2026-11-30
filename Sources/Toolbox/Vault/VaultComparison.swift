@@ -124,7 +124,7 @@ final class VaultComparison {
             answer.give(.stop)
         }
         if self.answer === answer { self.answer = nil }
-        return stopRequested ? .stop : decision
+        return decision
     }
 
     func toggle(_ id: VaultItem.ID) {
