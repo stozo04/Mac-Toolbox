@@ -129,7 +129,11 @@ final class VaultIndex {
                   let modality = Modality(rawValue: SQLiteDatabase.text(statement, 1)) else { return }
             out.paths.append(SQLiteDatabase.text(statement, 0))
             out.modalities.append(modality)
-            out.matrix.append(contentsOf: UnsafeBufferPointer(start: blob.assumingMemoryBound(to: Float.self), count: dimension))
+            var values = [Float](repeating: 0, count: dimension)
+            values.withUnsafeMutableBytes { dst in
+                dst.copyMemory(from: UnsafeRawBufferPointer(start: blob, count: bytes))
+            }
+            out.matrix.append(contentsOf: values)
         }
         return out
     }

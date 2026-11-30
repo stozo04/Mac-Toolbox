@@ -38,13 +38,23 @@ struct YtDlpDownloader: Downloader {
         }
         let result = try await run(arguments) { lines.feed($0) }
         guard let saved = Self.savedFile(in: result.out) else { throw DownloadError.failed("yt-dlp finished but did not report a file.") }
-        return URL(fileURLWithPath: saved)
+        let file = URL(fileURLWithPath: saved)
+        guard Self.isInside(file, folder: folder) else { throw DownloadError.failed("yt-dlp reported a file outside the downloads folder.") }
+        return file
     }
 
     static func savedFile(in output: String) -> String? {
         output.split(whereSeparator: \.isNewline).lazy.compactMap { line -> String? in
             if case .file(let path) = YtDlpCommand.parse(String(line)) { path } else { nil }
         }.last
+    }
+
+    static func isInside(_ file: URL, folder: URL) -> Bool {
+        let root = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        let resolvedParent = file.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let resolvedFile = resolvedParent.appendingPathComponent(file.lastPathComponent).standardizedFileURL.path
+        return resolvedFile.hasPrefix(prefix)
     }
 
     private func run(_ arguments: [String], onOutput: (@Sendable (String) -> Void)? = nil) async throws -> Shell.Result {

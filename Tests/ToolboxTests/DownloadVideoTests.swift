@@ -31,7 +31,9 @@ final class DownloadVideoTests: XCTestCase {
     func testUnfinishedFilesGoToThePartialsFolderAndTheSourceStaysLast() {
         let a = args(DownloadOptions())
         XCTAssertEqual(a.indices.filter { a[$0] == "-P" }.map { a[$0 + 1] }, ["/tmp/out", "temp:/tmp/partials"])
-        XCTAssertEqual(a.last, url.absoluteString)
+        XCTAssertEqual(Array(a.suffix(2)), ["--", url.absoluteString])
+        let probe = YtDlpCommand.probeArguments(url: url, jsRuntime: nil)
+        XCTAssertEqual(Array(probe.suffix(2)), ["--", url.absoluteString])
     }
 
     func testMostCompatibleSortsH264First() {
@@ -187,6 +189,33 @@ final class YtDlpDownloaderTests: XCTestCase {
         let args = try String(contentsOf: argsLog, encoding: .utf8)
         XCTAssertTrue(args.contains("-f top"), args)
         XCTAssertTrue(args.contains("--load-info-json"), args)
+    }
+
+    func testRejectsFilesReportedOutsideTheDownloadsFolder() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tbx-outside-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertTrue(YtDlpDownloader.isInside(dir.appendingPathComponent("clip.mp4"), folder: dir))
+        XCTAssertFalse(YtDlpDownloader.isInside(dir.appendingPathComponent("../escape.mp4"), folder: dir))
+        let sibling = URL(fileURLWithPath: dir.path + "-other").appendingPathComponent("clip.mp4")
+        XCTAssertFalse(YtDlpDownloader.isInside(sibling, folder: dir))
+
+        let script = dir.appendingPathComponent("yt-dlp")
+        try """
+        #!/bin/sh
+        echo 'TBX_FILE|/etc/hosts'
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let downloader = YtDlpDownloader(executable: script, ffmpeg: nil)
+        do {
+            _ = try await downloader.download(url: try XCTUnwrap(URL(string: "https://example.com/v")),
+                                              options: DownloadOptions(format: .audio), into: dir) { _ in }
+            XCTFail("A path outside the downloads folder should have been rejected")
+        } catch {
+            XCTAssertEqual(error as? DownloadError, .failed("yt-dlp reported a file outside the downloads folder."))
+        }
     }
 }
 

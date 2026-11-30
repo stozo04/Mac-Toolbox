@@ -250,7 +250,7 @@ final class VaultModel {
     }
 
     func playableURL(for item: VaultItem) async -> URL {
-        await VaultPlayable.url(for: item, privateFolder: privateFolder)
+        await VaultPlayable.url(for: item, privateFolder: privateFolder, gate: thumbnails?.gate)
     }
 
     @discardableResult
