@@ -1,0 +1,26 @@
+name: Tag version
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: tag-version-${{ github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag this commit with its app version, unless the tag exists (AGENTS.md, "Versioning")
+        env:
+          COMMIT: ${{ github.sha }}
+        run: .github/scripts/tag-version.sh "$COMMIT"
