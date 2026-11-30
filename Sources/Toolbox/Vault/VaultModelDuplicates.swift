@@ -233,12 +233,17 @@ extension VaultModel {
                 if mode == .duplicates { findDuplicates() }
                 moves.end()
             }
-            if self.comparison === comparison { self.comparison = nil }
-            if lockCount == generation, !isLocking, downloadCheckWaiting {
-                downloadCheckWaiting = false
-                checkDownloads()
-            }
+            close(comparison)
         }
+    }
+
+    /// Takes the screen down and runs a download check that waited for it, whichever review it was.
+    func close(_ shown: VaultComparison) {
+        guard comparison === shown else { return }
+        comparison = nil
+        guard downloadCheckWaiting, phase == .open, !isLocking else { return }
+        downloadCheckWaiting = false
+        checkDownloads()
     }
 
     /// How many copies went to the Trash, and whether the whole choice was carried out.

@@ -106,7 +106,7 @@ extension VaultModel {
         }
         comparison.end()
         await comparison.waitForLoad()
-        if self.comparison === comparison { self.comparison = nil }
+        close(comparison)
     }
 
     private func carryOut(_ kept: Set<VaultItem.ID>, on group: VaultComparison.Group, id: UUID,

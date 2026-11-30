@@ -555,6 +555,23 @@ final class VaultAddDuplicatesTests: XCTestCase {
         XCTAssertEqual(model.duplicatesStore?.remembered.copies[hex], 3, "put back copies were not counted as kept again")
     }
 
+    func testADownloadQueuedDuringAnAddReviewIsCheckedOnceTheAddIsDone() async throws {
+        let model = try await openVault()
+        try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png")),
+                                       VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("b.png"), red: 40)])
+        let twin = try copy(of: "a.png", from: model.root, as: "twin.png")
+        let review = try await addAndShowReview(model, [twin])
+
+        let downloaded = model.root.appendingPathComponent("downloaded.png")
+        try FileManager.default.copyItem(at: model.root.appendingPathComponent("b.png"), to: downloaded)
+        await model.queueDuplicateCheck(of: downloaded)
+        XCTAssertTrue(model.downloadMatches.isEmpty, "a download check ran while the add review was on screen")
+
+        review.cancel()
+        try await waitUntilDone(model)
+        try await waitUntil(timeout: .seconds(30), "the held download check ran after the add") { model.downloadMatches.count == 1 }
+    }
+
     func testADownloadQueuedDuringADownloadReviewIsCheckedOnlyAfterIt() async throws {
         let model = try await openVault()
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png")),
