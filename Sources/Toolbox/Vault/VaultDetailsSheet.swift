@@ -70,7 +70,7 @@ private struct VaultDetailsContent: View {
     @ViewBuilder private var infoSection: some View {
         if let details {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                ForEach(details.lines) { line in
+                ForEach(Array(details.lines.enumerated()), id: \.offset) { _, line in
                     GridRow {
                         Text(line.label).foregroundStyle(.secondary).frame(width: Self.labelWidth, alignment: .leading)
                         Text(line.value).textSelection(.enabled)

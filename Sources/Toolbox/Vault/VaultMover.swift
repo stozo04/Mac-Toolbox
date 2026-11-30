@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 enum VaultMoveError: LocalizedError, Equatable {
     case unsupportedType
@@ -238,6 +239,7 @@ enum VaultMover {
         case .image:
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   CGImageSourceGetStatus(source) == .statusComplete, CGImageSourceGetCount(source) > 0 else { return false }
+            if CGImageSourceGetType(source) as String? == UTType.png.identifier, !hasPNGEndChunk(url) { return false }
             let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                             kCGImageSourceThumbnailMaxPixelSize: decodeCheckPixels]
             return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) != nil
@@ -246,6 +248,27 @@ enum VaultMover {
         case nil:
             return false
         }
+    }
+
+    /// ImageIO reports a truncated PNG as complete and makes a thumbnail from the rows it has; walking chunks to `IEND`
+    /// proves the file was not cut off.
+    private static func hasPNGEndChunk(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        guard let signature = try? handle.read(upToCount: 8), Array(signature) == pngSignature else { return false }
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        var offset: UInt64 = 8
+        while offset + 12 <= fileSize {
+            guard (try? handle.seek(toOffset: offset)) != nil,
+                  let header = try? handle.read(upToCount: 8), header.count == 8 else { return false }
+            let bytes = Array(header)
+            let length = UInt64(bytes[0]) << 24 | UInt64(bytes[1]) << 16 | UInt64(bytes[2]) << 8 | UInt64(bytes[3])
+            guard length <= fileSize - offset - 12 else { return false }
+            if bytes[4] == 0x49, bytes[5] == 0x45, bytes[6] == 0x4E, bytes[7] == 0x44 { return true }
+            offset += 12 + length
+        }
+        return false
     }
 
     private static func fileSize(_ url: URL) throws -> Int {

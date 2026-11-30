@@ -11,6 +11,26 @@ struct VaultDownloadMatch: Equatable {
 /// The Duplicates view and the downloads waiting for a look: both choose on the comparison screen among copies already
 /// in the vault, so an unticked one goes to the vault's Trash.
 extension VaultModel {
+    private static let duplicatePause: Duration = .milliseconds(400)
+
+    var visibleDuplicateGroups: [VaultDuplicates.Group]? {
+        duplicateGroups.map { VaultDuplicates.filtered($0, by: filter) }
+    }
+
+    func findDuplicates() {
+        duplicateTask?.cancel()
+        let generation = openGeneration
+        duplicateTask = Task {
+            try? await Task.sleep(for: Self.duplicatePause)
+            guard !Task.isCancelled else { return }
+            let snapshot = items
+            let lengths = await lengths(of: snapshot)
+            guard !Task.isCancelled, generation == openGeneration else { return }
+            guard let groups = await matchCache.groups(in: snapshot, lengths: lengths, remembered: duplicatesStore, vaultRoot: root) else { return }
+            duplicateGroups = groups
+        }
+    }
+
     /// Walks `groups` on the comparison screen, one set at a time.
     func review(_ groups: [VaultDuplicates.Group]) {
         guard phase == .open, !moves.isRunning, comparison == nil, !groups.isEmpty else { return }
@@ -23,18 +43,27 @@ extension VaultModel {
     /// Checks the downloads Download Video put in without asking, in the background, so the library can offer to
     /// compare the ones that have a copy already. Downloads with none are done with.
     func checkDownloads() {
-        guard phase == .open || phase == .opening, let store = duplicatesStore else { return }
+        guard phase == .open || phase == .opening, !isLocking, let store = duplicatesStore else { return }
+        downloadCheckTask?.cancel()
         let generation = lockCount
-        Task {
-            let pending = (try? store.pendingReviews()) ?? []
-            guard !pending.isEmpty else { return }
+        downloadCheckTask = Task {
+            let pending: [String]
+            do {
+                pending = try store.pendingReviews()
+            } catch {
+                if lockCount == generation, !isLocking { VaultLog.failure("Vault duplicates memory failed", error) }
+                return
+            }
+            guard !pending.isEmpty, !Task.isCancelled, lockCount == generation, !isLocking else { return }
             let lengths = await lengths(of: items)
+            guard !Task.isCancelled, lockCount == generation, !isLocking else { return }
+            let byPath = VaultLibrary.itemsByRelativePath(items, in: root)
             var found: [VaultDownloadMatch] = []
             var clear: [String] = []
             var queued: [VaultItem.ID: String] = [:]
             var downloads: [(path: String, item: VaultItem)] = []
             for path in pending {
-                if let item = items.first(where: { VaultLibrary.relativePath(of: $0.url, in: root) == path }) {
+                if let item = byPath[path] {
                     queued[item.id] = path
                     downloads.append((path, item))
                 } else {
@@ -43,9 +72,9 @@ extension VaultModel {
             }
             var shown = Set<VaultItem.ID>()
             for (path, downloaded) in downloads where !shown.contains(downloaded.id) {
-                guard lockCount == generation else { return }
+                guard !Task.isCancelled, lockCount == generation, !isLocking else { return }
                 guard let groups = await matchCache.matches(for: [downloaded], in: items.filter { $0 != downloaded },
-                                                            lengths: lengths, remembered: duplicatesStore), !groups.isEmpty else {
+                                                            lengths: lengths, remembered: duplicatesStore, vaultRoot: root), !groups.isEmpty else {
                     clear.append(path)
                     continue
                 }
@@ -57,7 +86,7 @@ extension VaultModel {
                                                     queuedPaths: downloadsHere.compactMap { queued[$0.id] }))
                 }
             }
-            guard lockCount == generation else { return }
+            guard !Task.isCancelled, lockCount == generation, !isLocking else { return }
             finishReviews(clear)
             downloadMatches = found
         }
@@ -79,6 +108,7 @@ extension VaultModel {
         guard let from = queuedPath, let to = VaultLibrary.relativePath(of: renamed.url, in: root) else { return }
         do {
             try duplicatesStore?.movePendingReview(from: from, to: to)
+            try duplicatesStore?.moveCachedLook(from: from, to: to)
         } catch {
             VaultLog.failure("Vault duplicates memory failed", error)
         }
@@ -98,6 +128,39 @@ extension VaultModel {
         }
     }
 
+    /// Reads digests before items leave the vault, only when identical copies are remembered, so we can lower their counts.
+    func rememberedDigests(of items: [VaultItem]) async -> [VaultItem.ID: String] {
+        guard let store = duplicatesStore, !store.remembered.copies.isEmpty else { return [:] }
+        var found: [VaultItem.ID: String] = [:]
+        for item in items {
+            do {
+                if let digest = try await matchCache.digests(of: [item]).first {
+                    let hex = digest.hexString
+                    if store.remembered.copies[hex] != nil { found[item.id] = hex }
+                }
+            } catch is CancellationError {
+                return found
+            } catch {
+                VaultLog.failure("Vault duplicates memory failed", error, file: item.url)
+            }
+        }
+        return found
+    }
+
+    func noteCopiesLeft(_ items: [VaultItem], digests: [VaultItem.ID: String]) {
+        guard !digests.isEmpty, !items.isEmpty, let store = duplicatesStore else { return }
+        var counts: [String: Int] = [:]
+        for item in items {
+            if let hex = digests[item.id] { counts[hex, default: 0] += 1 }
+        }
+        guard !counts.isEmpty else { return }
+        do {
+            try store.lowerKeptCopies(by: counts)
+        } catch {
+            VaultLog.failure("Vault duplicates memory failed", error)
+        }
+    }
+
     /// Runs as the vault's move (`moves.task`), so a lock or quit waits for a choice being carried out before it ejects,
     /// and no add starts while the comparison is on screen.
     private func walk(_ groups: [VaultComparison.Group], origin: VaultComparison.Origin,
@@ -106,14 +169,10 @@ extension VaultModel {
         self.comparison = comparison
         let generation = lockCount
         moves.task = Task {
-            defer {
-                comparison.end()
-                if self.comparison === comparison { self.comparison = nil }
-                if lockCount == generation { moves.end() }
-            }
             var trashed = 0
             var carriedOut = Set<Int>()
             for (number, group) in groups.enumerated() {
+                guard lockCount == generation, phase == .open, !isLocking, !Task.isCancelled else { break }
                 let present = group.copies.filter { FileManager.default.fileExists(atPath: $0.item.url.path) }
                 guard present.count > 1 else {
                     carriedOut.insert(number)
@@ -121,20 +180,25 @@ extension VaultModel {
                 }
                 let current = VaultComparison.Group(copies: present, match: group.match)
                 guard case .keep(let kept) = await comparison.choose(current, number: number + 1, of: groups.count),
-                      lockCount == generation, phase == .open else { break }
-                let outcome = await carryOut(kept, on: current)
+                      lockCount == generation, phase == .open, !isLocking, !Task.isCancelled else { break }
+                let outcome = await carryOut(kept, on: current, generation: generation)
                 trashed += outcome.trashed
                 if outcome.done { carriedOut.insert(number) }
             }
-            guard lockCount == generation else { return }
-            await whenDone(carriedOut)
-            if trashed > 0 { notice = trashed == 1 ? "1 copy moved to the vault's Trash." : "\(trashed) copies moved to the vault's Trash." }
-            if mode == .duplicates { findDuplicates() }
+            comparison.end()
+            if self.comparison === comparison { self.comparison = nil }
+            await comparison.waitForLoad()
+            if lockCount == generation, !isLocking {
+                await whenDone(carriedOut)
+                if trashed > 0 { notice = trashed == 1 ? "1 copy moved to the vault's Trash." : "\(trashed) copies moved to the vault's Trash." }
+                if mode == .duplicates { findDuplicates() }
+                moves.end()
+            }
         }
     }
 
     /// How many copies went to the Trash, and whether the whole choice was carried out.
-    private func carryOut(_ kept: Set<VaultItem.ID>, on group: VaultComparison.Group) async -> (trashed: Int, done: Bool) {
+    private func carryOut(_ kept: Set<VaultItem.ID>, on group: VaultComparison.Group, generation: Int) async -> (trashed: Int, done: Bool) {
         let copies = group.copies.map(\.item)
         guard VaultDuplicates.isStillIntact(copies) else {
             message = "These copies changed since they were compared. Look again before choosing."
@@ -142,8 +206,9 @@ extension VaultModel {
         }
         if kept.count == copies.count {
             await rememberKeptTogether(copies)
-            return (0, true)
+            return (0, lockCount == generation && !isLocking && !Task.isCancelled)
         }
+        guard lockCount == generation, !isLocking, !Task.isCancelled else { return (0, false) }
         guard copies.contains(where: { kept.contains($0.id) }) else { return (0, false) }
         let unwanted = copies.filter { !kept.contains($0.id) }
         let trashed = await moveToTrash(unwanted).count

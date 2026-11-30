@@ -69,13 +69,14 @@ final class VaultSyncedPlayback {
         guard !players.isEmpty else { return }
         let load = loads
         stop()
-        if position >= length - Self.endSlack { position = 0 }
+        let chosen = index.flatMap { players.indices.contains($0) ? [$0] : nil } ?? Array(players.indices)
+        let watched = chosen.max { (lengths.dropFirst($0).first ?? 0) < (lengths.dropFirst($1).first ?? 0) } ?? 0
+        let watchedEnd = lengths.dropFirst(watched).first ?? length
+        if watchedEnd > 0, position >= watchedEnd - Self.endSlack { position = 0 }
         await syncToPosition()
         guard load == loads else { return }
         solo = index
-        let chosen = index.flatMap { players.indices.contains($0) ? [$0] : nil } ?? Array(players.indices)
         if let index { soundFrom = index } else { applySound() }
-        let watched = chosen.max { (lengths.dropFirst($0).first ?? 0) < (lengths.dropFirst($1).first ?? 0) } ?? 0
         observe(watched)
         if chosen.count == 1 {
             players[watched].play()

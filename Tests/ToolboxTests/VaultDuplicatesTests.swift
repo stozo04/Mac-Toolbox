@@ -127,6 +127,16 @@ final class VaultDuplicatesTests: XCTestCase {
         XCTAssertTrue(model.selection.isEmpty, "Copies picked for the vault Trash must not carry over to permanent delete")
     }
 
+    func testOutsideCloseDuringReviewDoesNotClaimFilesWereNotMoved() {
+        var tracker = VaultMoveTracker()
+        tracker.task = Task {}
+        defer { tracker.task?.cancel() }
+
+        let close = tracker.closedFromOutside()
+
+        XCTAssertEqual(close.notice, VaultNotices.closedFromOutside(duringImport: false, unconfirmed: 0))
+    }
+
     private func write(_ text: String, to name: String) throws {
         try Data(text.utf8).write(to: root.appendingPathComponent(name))
     }

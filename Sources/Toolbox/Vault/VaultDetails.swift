@@ -69,10 +69,9 @@ enum VaultSearchStatus: Equatable {
 }
 
 struct VaultFileDetails: Equatable {
-    struct Line: Equatable, Identifiable {
+    struct Line: Equatable {
         let label: String
         let value: String
-        var id: String { label }
     }
 
     var lines: [Line]

@@ -96,4 +96,108 @@ final class VaultComparisonTests: XCTestCase {
         XCTAssertEqual(kept, .keep(Set(shown.copies.map(\.id))))
         review.end()
     }
+
+    func testConfirmingAgainWhileCarryingOutLeavesTheExactPatternUnchanged() async throws {
+        let review = comparison()
+        let first = group(vault: ["a.png"], incoming: ["a copy.png"])
+        let choice = Task { await review.choose(first, number: 1, of: 2) }
+        try await waitUntil("the set is shown") { review.group != nil }
+        review.toggle(item("a.png").id)
+        review.repeatsExactChoice = true
+        review.confirm()
+        _ = await choice.value
+
+        XCTAssertTrue(review.isCarryingOut)
+        XCTAssertFalse(review.canConfirm)
+        review.toggle(item("a.png").id)
+        review.toggle(item("a copy.png").id)
+        review.keepAll()
+        review.confirm()
+
+        XCTAssertEqual(review.lastExactPattern, .keepVaultOnly, "a stale confirmation flipped the pattern")
+        let next = await review.choose(group(vault: ["b.png"], incoming: ["b copy.png"]), number: 2, of: 2)
+        XCTAssertEqual(next, .keep([item("b.png").id]))
+        review.end()
+    }
+
+    func testCancellingBetweenRepeatedExactSetsStopsTheNextChoice() async throws {
+        let review = comparison()
+        let first = group(vault: ["a.png"], incoming: ["a copy.png"])
+        let choice = Task { await review.choose(first, number: 1, of: 3) }
+        try await waitUntil("the set is shown") { review.group != nil }
+        review.toggle(item("a.png").id)
+        review.repeatsExactChoice = true
+        review.confirm()
+        _ = await choice.value
+
+        review.cancel()
+        let next = await review.choose(group(vault: ["b.png"], incoming: ["b copy.png"]), number: 2, of: 3)
+
+        XCTAssertEqual(next, .stop, "Cancel between two repeated exact sets was lost")
+        review.end()
+    }
+
+    func testEndingTheComparisonCancelsAnInFlightPlayableLoad() async throws {
+        let started = Locked(false)
+        let sawCancel = Locked(false)
+        let pending = Locked<CheckedContinuation<Void, Never>?>(nil)
+        let review = VaultComparison(origin: .vault) { item in
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    var alreadyCancelled = false
+                    pending.update { slot in
+                        started.set(true)
+                        if sawCancel.value {
+                            alreadyCancelled = true
+                        } else {
+                            slot = continuation
+                        }
+                    }
+                    if alreadyCancelled { continuation.resume() }
+                }
+            } onCancel: {
+                var waiting: CheckedContinuation<Void, Never>?
+                pending.update { slot in
+                    sawCancel.set(true)
+                    waiting = slot
+                    slot = nil
+                }
+                waiting?.resume()
+            }
+            return item.url
+        }
+        let shown = group(vault: ["a.png", "b.png"], incoming: [])
+        let choice = Task { await review.choose(shown, number: 1, of: 1) }
+        try await waitUntil("playable load started") { started.value }
+
+        review.end()
+        await review.waitForLoad()
+        let decision = await choice.value
+
+        XCTAssertEqual(decision, .stop)
+        XCTAssertTrue(sawCancel.value, "ending the comparison did not cancel the background load")
+    }
+
+    func testAShorterVideoCanBeReplayedAloneAfterReachingItsEnd() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vault-playback-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let short = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("short.mp4"), scene: .stripes,
+                                                        seconds: 1, width: 160, height: 160, bitrate: 300_000)
+        let long = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("long.mp4"), scene: .stripes,
+                                                       seconds: 3, width: 160, height: 160, bitrate: 300_000)
+        let playback = VaultSyncedPlayback()
+        defer { playback.release() }
+        playback.load([short, long])
+        try await waitUntil(timeout: .seconds(10), "lengths loaded") { playback.length >= 2.5 }
+
+        await playback.play(only: 0)
+        try await waitUntil(timeout: .seconds(10), "short copy reached its end") { !playback.isPlaying && playback.position > 0.5 }
+
+        playback.togglePlay(only: 0)
+        try await waitUntil(timeout: .seconds(10), "short copy rewound and started playing") { playback.isPlaying && playback.position < 0.5 }
+        try await pause(for: .milliseconds(250), because: "solo replay must stay playing past the first periodic observer tick")
+
+        XCTAssertTrue(playback.isPlaying, "short copy stopped immediately instead of replaying from the start")
+    }
 }

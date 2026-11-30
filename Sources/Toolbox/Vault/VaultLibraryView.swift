@@ -55,6 +55,9 @@ struct VaultLibraryView: View {
             Text("They're deleted for good. This can't be undone.")
         }
         .onChange(of: vault.mode) { selecting = false }
+        .onAppear {
+            if vault.phase == .open, !vault.isLocking, vault.comparison == nil { vault.checkDownloads() }
+        }
         .sheet(isPresented: $changingPassword) { ChangePasswordSheet() }
         .sheet(isPresented: detailsShown) {
             VaultDetailsSheet()

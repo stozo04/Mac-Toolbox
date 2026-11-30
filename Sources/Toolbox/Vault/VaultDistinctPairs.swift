@@ -47,6 +47,12 @@ final class VaultDistinctPairs {
         }
     }
 
+    struct CachedLook: Equatable {
+        let bytes: Int64
+        let modified: Double
+        let look: VaultLook
+    }
+
     init(privateFolder: URL) throws {
         try FileManager.default.createDirectory(at: privateFolder, withIntermediateDirectories: true)
         database = try SQLiteDatabase(at: privateFolder.appendingPathComponent(Self.fileName)) { VaultDuplicatesStoreError(reason: $0) }
@@ -55,6 +61,8 @@ final class VaultDistinctPairs {
                                                       PRIMARY KEY(first, second));
             CREATE TABLE IF NOT EXISTS kept_copies(digest TEXT PRIMARY KEY, copies INTEGER NOT NULL, decided REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS pending_reviews(path TEXT PRIMARY KEY, queued REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS cached_looks(path TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified REAL NOT NULL,
+                                                    aspect REAL NOT NULL, seconds BLOB NOT NULL, frames BLOB NOT NULL);
             """)
         var found = Remembered()
         try database.query("SELECT first, second FROM distinct_pairs") { row in
@@ -97,6 +105,36 @@ final class VaultDistinctPairs {
         remembered.copies.merge(counts) { max($0, $1) }
     }
 
+    /// Lowers the remembered copy count when copies leave the vault (deleted or moved to Trash), dropping rows at or below 1.
+    func lowerKeptCopies(by removed: [String: Int]) throws {
+        let affected = removed.compactMap { digest, count -> (String, Int)? in
+            guard count > 0, let current = remembered.copies[digest] else { return nil }
+            return (digest, current - count)
+        }
+        guard !affected.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        try database.inTransaction {
+            for (digest, remaining) in affected {
+                if remaining <= 1 {
+                    try database.run("DELETE FROM kept_copies WHERE digest = ?") { SQLiteDatabase.bind($0, 1, digest) }
+                } else {
+                    try database.run("UPDATE kept_copies SET copies = ?, decided = ? WHERE digest = ?") { statement in
+                        sqlite3_bind_int64(statement, 1, Int64(remaining))
+                        sqlite3_bind_double(statement, 2, now)
+                        SQLiteDatabase.bind(statement, 3, digest)
+                    }
+                }
+            }
+        }
+        for (digest, remaining) in affected {
+            if remaining <= 1 {
+                remembered.copies.removeValue(forKey: digest)
+            } else {
+                remembered.copies[digest] = remaining
+            }
+        }
+    }
+
     func queueReview(path: String) throws {
         try database.run("INSERT OR REPLACE INTO pending_reviews(path, queued) VALUES (?, ?)") { statement in
             SQLiteDatabase.bind(statement, 1, path)
@@ -125,6 +163,64 @@ final class VaultDistinctPairs {
                 try database.run("DELETE FROM pending_reviews WHERE path = ?") { SQLiteDatabase.bind($0, 1, path) }
             }
         }
+    }
+
+    func loadLooks() throws -> [String: CachedLook] {
+        var found: [String: CachedLook] = [:]
+        try database.query("SELECT path, bytes, modified, aspect, seconds, frames FROM cached_looks") { row in
+            let path = SQLiteDatabase.text(row, 0)
+            let bytes = sqlite3_column_int64(row, 1)
+            let modified = sqlite3_column_double(row, 2)
+            let aspect = sqlite3_column_double(row, 3)
+            let seconds = Self.blob(row, 4)
+            let frames = Self.blob(row, 5)
+            if let look = VaultLook(aspect: aspect, secondsData: seconds, framesData: frames) {
+                found[path] = CachedLook(bytes: bytes, modified: modified, look: look)
+            }
+        }
+        return found
+    }
+
+    func saveLooks(_ entries: [(path: String, bytes: Int64, modified: Double, look: VaultLook)]) throws {
+        guard !entries.isEmpty else { return }
+        try database.inTransaction {
+            for entry in entries {
+                let seconds = entry.look.encodedSeconds
+                let frames = entry.look.encodedFrames
+                try database.run("""
+                    INSERT OR REPLACE INTO cached_looks(path, bytes, modified, aspect, seconds, frames)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """) { statement in
+                    SQLiteDatabase.bind(statement, 1, entry.path)
+                    sqlite3_bind_int64(statement, 2, entry.bytes)
+                    sqlite3_bind_double(statement, 3, entry.modified)
+                    sqlite3_bind_double(statement, 4, entry.look.aspect)
+                    Self.bindBlob(statement, 5, seconds)
+                    Self.bindBlob(statement, 6, frames)
+                }
+            }
+        }
+    }
+
+    func moveCachedLook(from oldPath: String, to newPath: String) throws {
+        try database.run("UPDATE cached_looks SET path = ? WHERE path = ?") { statement in
+            SQLiteDatabase.bind(statement, 1, newPath)
+            SQLiteDatabase.bind(statement, 2, oldPath)
+        }
+    }
+
+    private static func bindBlob(_ statement: SQLiteDatabase.Statement, _ index: Int32, _ data: Data) {
+        if data.isEmpty {
+            sqlite3_bind_zeroblob(statement, index, 0)
+        } else {
+            data.withUnsafeBytes { SQLiteDatabase.bind(statement, index, bytes: $0) }
+        }
+    }
+
+    private static func blob(_ statement: SQLiteDatabase.Statement, _ column: Int32) -> Data {
+        let count = Int(sqlite3_column_bytes(statement, column))
+        guard count > 0, let pointer = sqlite3_column_blob(statement, column) else { return Data() }
+        return Data(bytes: pointer, count: count)
     }
 }
 

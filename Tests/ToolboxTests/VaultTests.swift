@@ -198,7 +198,7 @@ final class VaultTests: XCTestCase {
     func testTruncatedPhotoIsRefusedAndKept() async throws {
         let whole = try Data(contentsOf: try makePhoto("whole.png"))
         let truncated = source.appendingPathComponent("truncated.png")
-        try whole.prefix(whole.count / 4).write(to: truncated)
+        try whole.prefix(whole.count / 2).write(to: truncated)
         await assertMoveFails(truncated, with: .unreadable)
         XCTAssertTrue(FileManager.default.fileExists(atPath: truncated.path))
         XCTAssertTrue(VaultLibrary.items(in: vault).isEmpty)

@@ -74,6 +74,7 @@ struct VaultComparisonView: View {
                 }
                 .toggleStyle(.checkbox)
                 .focusable(false)
+                .disabled(comparison.isCarryingOut)
                 Text(placeLabel(copy, in: group)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if isBest { badge("Higher quality", color: .green) }
@@ -147,12 +148,19 @@ struct VaultComparisonView: View {
             if group.match == .exact && comparison.counter.total > comparison.counter.current {
                 Toggle("Do the same for the remaining Exact matches", isOn: $comparison.repeatsExactChoice)
                     .toggleStyle(.checkbox)
-                    .disabled(comparison.whyNoRepeat != nil)
+                    .disabled(comparison.whyNoRepeat != nil || comparison.isCarryingOut)
                     .help(comparison.whyNoRepeat ?? "The same choice is made for every later set of exact copies in this review")
             }
-            Text(qualityNote).font(.callout).foregroundStyle(.secondary)
+            if comparison.isCarryingOut {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(carryingOutNote).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                }
+            } else {
+                Text(qualityNote).font(.callout).foregroundStyle(.secondary)
+            }
             Spacer()
-            Button("Keep All") { comparison.keepAll() }
+            Button("Keep All") { comparison.keepAll() }.disabled(comparison.isCarryingOut)
             Button("Cancel", role: .cancel) { comparison.cancel() }.keyboardShortcut(.cancelAction)
             Button("Keep \(comparison.ticked.count) of \(group.copies.count)") { comparison.confirm() }
                 .keyboardShortcut(.return, modifiers: .command)
@@ -161,6 +169,12 @@ struct VaultComparisonView: View {
                 .help(comparison.canConfirm ? "Unticked copies already in the vault go to its Trash; unticked new files stay where they are"
                       : "Tick at least one copy to keep")
         }
+    }
+
+    private var carryingOutNote: String {
+        comparison.counter.total > 1
+            ? "Applying choice for set \(comparison.counter.current) of \(comparison.counter.total)…"
+            : "Applying choice…"
     }
 
     private var qualityNote: String {

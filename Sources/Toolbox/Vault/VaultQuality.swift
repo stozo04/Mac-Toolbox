@@ -41,12 +41,14 @@ struct VaultQuality: Equatable {
 
     /// `playable` is the lossless copy the vault plays, for a file whose sound AVFoundation can't read.
     static func read(_ item: VaultItem, inVault: Bool, playable: URL? = nil) async -> VaultQuality {
+        let extra = fileLines(item, inVault: inVault)
+        let reserved = Set(extra.map(\.label) + ["Kind"])
         var quality: VaultQuality
         switch item.kind {
-        case .video: quality = await video(item.url, playable: playable ?? item.url)
+        case .video: quality = await video(item.url, playable: playable ?? item.url, reserved: reserved)
         case .image: quality = image(item.url)
         }
-        quality.lines += fileLines(item, inVault: inVault)
+        quality.lines += extra
         return quality
     }
 
@@ -56,10 +58,15 @@ struct VaultQuality: Equatable {
         return steps.first { short >= $0.0 }?.1 ?? "\(short)p"
     }
 
-    private static func video(_ url: URL, playable: URL) async -> VaultQuality {
+    private static func video(_ url: URL, playable: URL, reserved: Set<String>) async -> VaultQuality {
         guard let report = try? await MediaInspector.inspect(url) else {
             return VaultQuality(lines: [Line(label: "Video", value: "Can't be read")])
         }
+        let sound = await soundLines(report, original: url, playable: playable)
+        return videoQuality(from: report, sound: sound, reserved: reserved)
+    }
+
+    static func videoQuality(from report: MediaReport, sound: [Line] = [], reserved: Set<String> = []) -> VaultQuality {
         var quality = VaultQuality(lines: [], bitrate: report.overallBitrate)
         if let video = report.videoTracks.first {
             let (width, height) = (video.width, video.height)
@@ -82,14 +89,17 @@ struct VaultQuality: Equatable {
             quality.lines.append(Line(label: "Video bitrate", value: MediaFormat.bitrate(trackBitrate), score: trackBitrate,
                                       tolerance: bitrateTolerance))
         }
-        quality.lines += await soundLines(report, original: url, playable: playable)
+        quality.lines += sound
         quality.lines.append(Line(label: "Length", value: VaultTime.label(report.duration)))
         quality.lines.append(Line(label: "Container", value: report.container))
         if let created = report.creationDate {
             quality.lines.append(Line(label: "Recorded", value: created.formatted(date: .abbreviated, time: .shortened)))
         }
         quality.lines.append(Line(label: "Location", value: report.location == nil ? "None" : "Included"))
-        quality.lines += report.metadata.map { Line(label: $0.label, value: $0.value) }
+        var taken = reserved.union(quality.lines.map(\.label))
+        for item in report.metadata where taken.insert(item.label).inserted {
+            quality.lines.append(Line(label: item.label, value: item.value))
+        }
         return quality
     }
 

@@ -74,6 +74,7 @@ final class VaultComparison {
     private(set) var group: Group?
     private(set) var counter = (current: 0, total: 0)
     private(set) var qualities: [VaultQuality]?
+    private(set) var isCarryingOut = false
     var ticked: Set<VaultItem.ID> = []
     var focus = 0 {
         didSet { playback.follow(focus) }
@@ -83,6 +84,8 @@ final class VaultComparison {
     let playback = VaultSyncedPlayback()
     let zoom = VaultZoomGroup()
     @ObservationIgnored private var answer: VaultComparisonAnswer?
+    @ObservationIgnored private var stopRequested = false
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private let playableURL: (VaultItem) async -> URL
 
     init(origin: Origin, playableURL: @escaping (VaultItem) async -> URL) {
@@ -95,7 +98,7 @@ final class VaultComparison {
         return VaultQualityComparison(qualities, kind: group.kind)
     }
 
-    var canConfirm: Bool { !ticked.isEmpty }
+    var canConfirm: Bool { !ticked.isEmpty && !isCarryingOut }
 
     /// Why the "do the same" box can't be ticked for the choice on screen, or nil when it can.
     var whyNoRepeat: String? {
@@ -106,7 +109,12 @@ final class VaultComparison {
 
     /// Waits for the choice on `group`. A cancelled task gets `.stop`, so a lock never waits on the screen.
     func choose(_ group: Group, number: Int, of total: Int) async -> Decision {
-        if group.match == .exact, repeatsExactChoice, let kept = lastExactPattern?.keeps(in: group) { return .keep(kept) }
+        if stopRequested || Task.isCancelled { return .stop }
+        if group.match == .exact, repeatsExactChoice, let kept = lastExactPattern?.keeps(in: group) {
+            counter = (number, total)
+            isCarryingOut = true
+            return .keep(kept)
+        }
         show(group, number: number, of: total)
         let answer = VaultComparisonAnswer()
         self.answer = answer
@@ -116,15 +124,16 @@ final class VaultComparison {
             answer.give(.stop)
         }
         if self.answer === answer { self.answer = nil }
-        return decision
+        return stopRequested ? .stop : decision
     }
 
     func toggle(_ id: VaultItem.ID) {
+        guard !isCarryingOut else { return }
         if ticked.contains(id) { ticked.remove(id) } else { ticked.insert(id) }
     }
 
     func toggleFocused() {
-        guard let copy = group?.copies.dropFirst(focus).first else { return }
+        guard !isCarryingOut, let copy = group?.copies.dropFirst(focus).first else { return }
         toggle(copy.id)
     }
 
@@ -133,19 +142,29 @@ final class VaultComparison {
         focus = min(max(focus + step, 0), count - 1)
     }
 
-    func keepAll() { ticked = Set(group?.copies.map(\.id) ?? []) }
+    func keepAll() {
+        guard !isCarryingOut else { return }
+        ticked = Set(group?.copies.map(\.id) ?? [])
+    }
 
     func confirm() {
         guard canConfirm, let group else { return }
+        isCarryingOut = true
         if group.match == .exact { lastExactPattern = Pattern(keeping: ticked, of: group) }
         if lastExactPattern == nil { repeatsExactChoice = false }
         answer?.give(.keep(ticked))
     }
 
-    func cancel() { answer?.give(.stop) }
+    func cancel() {
+        stopRequested = true
+        answer?.give(.stop)
+    }
 
     /// Closes the screen and lets go of every player: the vault is about to lock, or the review is over.
     func end() {
+        stopRequested = true
+        isCarryingOut = false
+        loadTask?.cancel()
         answer?.give(.stop)
         answer = nil
         group = nil
@@ -153,7 +172,16 @@ final class VaultComparison {
         playback.release()
     }
 
+    /// Waits for any cancelled metadata or playable-copy load to stop reading vault files.
+    func waitForLoad() async {
+        let loading = loadTask
+        loadTask = nil
+        await loading?.value
+    }
+
     private func show(_ group: Group, number: Int, of total: Int) {
+        loadTask?.cancel()
+        isCarryingOut = false
         self.group = group
         counter = (number, total)
         ticked = []
@@ -161,18 +189,20 @@ final class VaultComparison {
         qualities = nil
         playback.release()
         zoom.reset()
-        Task { await load(group) }
+        loadTask = Task { await load(group) }
     }
 
     private func load(_ group: Group) async {
         var urls: [URL] = []
         var read: [VaultQuality] = []
         for copy in group.copies {
+            guard !Task.isCancelled, self.group == group else { return }
             let playable = copy.isIncoming ? copy.item.url : await playableURL(copy.item)
+            guard !Task.isCancelled, self.group == group else { return }
             urls.append(playable)
             read.append(await VaultQuality.read(copy.item, inVault: !copy.isIncoming, playable: playable))
         }
-        guard self.group == group else { return }
+        guard !Task.isCancelled, self.group == group else { return }
         qualities = read
         if group.kind == .video { playback.load(urls) }
     }

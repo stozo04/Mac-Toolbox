@@ -41,7 +41,14 @@ extension VaultModel {
         guard phase == .open, let incoming = VaultLibrary.item(at: file) else { return false }
         let sameSize = items.filter { $0.bytes == incoming.bytes }
         guard !sameSize.isEmpty else { return false }
-        guard let digests = try? await matchCache.digests(of: [incoming] + sameSize), let own = digests.first else { return false }
+        let digests: [Data]
+        do {
+            digests = try await matchCache.digests(of: [incoming] + sameSize)
+        } catch {
+            if !(error is CancellationError) { VaultLog.failure("Vault duplicate check failed", error, file: file) }
+            return false
+        }
+        guard let own = digests.first else { return false }
         return digests.dropFirst().contains(own)
     }
 
@@ -52,7 +59,9 @@ extension VaultModel {
             try store.queueReview(path: path)
         } catch {
             VaultLog.failure("Vault duplicate check could not be queued", error, file: inVault)
+            return
         }
+        if phase == .open, !isLocking, !openedForDownloads { checkDownloads() }
     }
 
     /// Puts the file first in line for the search index and waits for it, at most `limit` (`searchWaitLimit` when not given).

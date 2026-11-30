@@ -344,8 +344,227 @@ final class VaultAddDuplicatesTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(model.duplicatesStore).pendingReviews(), [], "the renamed download stayed queued")
     }
 
-    private func openVault(lockedByTest: Bool = false) async throws -> VaultModel {
-        let model = VaultModel(location: VaultLocation(folder: dir.appendingPathComponent("vault")), watchesSystem: false)
+    func testLockingWhileCheckingQueuedDownloadsStopsReadsAndWaitsForTheCheck() async throws {
+        let block = Locked(false)
+        let reading = Locked(false)
+        let lockStarted = Locked(false)
+        let readsAfterLock = Locked(0)
+        let mayFinish = DispatchSemaphore(value: 0)
+        let model = try await openVault(lockedByTest: true) { item in
+            if lockStarted.value { readsAfterLock.update { $0 += 1 } }
+            if block.value && !reading.value {
+                reading.set(true)
+                mayFinish.wait()
+            }
+            return try VaultMover.sha256(item.url)
+        }
+        try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
+        for name in ["d1.png", "d2.png"] {
+            let downloaded = model.root.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: model.root.appendingPathComponent("a.png"), to: downloaded)
+            model.reload()
+            await model.queueDuplicateCheck(of: downloaded)
+        }
+        await model.lock()
+
+        block.set(true)
+        await model.unlock(password: "dupes-pass")
+        model.finishOpening()
+        try await waitUntil(timeout: .seconds(30), "download check entered digest") { reading.value }
+
+        lockStarted.set(true)
+        let locking = model.lockImmediately()
+        try await pause(for: .milliseconds(100), because: "lock must wait for the blocked download check before ejecting")
+        XCTAssertTrue(model.isLocking, "lock finished while the download check was still reading")
+        mayFinish.signal()
+        await locking.value
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertEqual(readsAfterLock.value, 0, "download check started another file read after lock began")
+    }
+
+    func testLockingDuringCarryOutDoesNotStartAnotherMove() async throws {
+        let model = try await openVault(lockedByTest: true)
+        let first = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
+        let second = try copy(of: "a.png", from: source, as: "b.png")
+        let moveCalls = Locked(0)
+        let enteredFirst = Locked(false)
+        let gate = AsyncGate()
+        model.moveFile = { file, root in
+            var call = 0
+            moveCalls.update {
+                $0 += 1
+                call = $0
+            }
+            if call == 1 {
+                enteredFirst.set(true)
+                await gate.wait()
+            }
+            return try await VaultMover.move(file, into: root)
+        }
+
+        let review = try await addAndShowReview(model, [first, second])
+        review.keepAll()
+        review.confirm()
+        try await waitUntil(timeout: .seconds(30), "first move started") { enteredFirst.value }
+
+        let locking = model.lockImmediately()
+        gate.open()
+        await locking.value
+
+        XCTAssertEqual(moveCalls.value, 1, "carryOut started a second move after lock began")
+        XCTAssertEqual(model.phase, .locked)
+    }
+
+    func testAFailedLockReopensTheVaultWithItsDuplicatesStoreWorking() async throws {
+        let stand = DoorStandIn()
+        let model = try await openVault(tool: stand.tool)
+        try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
+        stand.play("eject", as: .fails("busy"))
+        stand.play("detach", as: .fails("hdiutil: couldn't unmount \"disk9\" - Resource busy"))
+
+        await model.lock()
+
+        XCTAssertEqual(model.phase, .open)
+        XCTAssertNotNil(model.duplicatesStore, "failed lock reopened without its duplicates store")
+        let twin = try copy(of: "a.png", from: model.root, in: "again")
+        let review = try await addAndShowReview(model, [twin])
+        review.keepAll()
+        review.confirm()
+        try await waitUntilDone(model)
+
+        stand.play("eject", as: .real)
+        stand.play("detach", as: .real)
+        await model.lock()
+        await model.unlock(password: "dupes-pass")
+        model.finishOpening()
+        model.mode = .duplicates
+        try await waitUntil(timeout: .seconds(30), "duplicates checked") { model.duplicateGroups != nil }
+
+        XCTAssertEqual(model.duplicateGroups, [], "Keep All after a failed lock was not remembered")
+    }
+
+    func testLockingDuringRememberKeptTogetherLeavesNoErrorMessageOrFailureLog() async throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let block = Locked(false)
+        let entered = Locked(false)
+        let release = DispatchSemaphore(value: 0)
+        let model = try await openVault(lockedByTest: true) { item in
+            if block.value && !entered.value {
+                entered.set(true)
+                release.wait()
+            }
+            return try VaultMover.sha256(item.url)
+        }
+        let id = "7468015357786148128"
+        let first = try await VaultTestMedia.video(at: source.appendingPathComponent("first [\(id)].mp4"), seconds: 1)
+        try await addAndSettle(model, [first])
+        let second = try await VaultTestMedia.video(at: source.appendingPathComponent("second [\(id)].mp4"), seconds: 2)
+        // Two different sizes with the same post ID (within 2 s) form a likely set whose digests are not cached yet.
+        let review = try await addAndShowReview(model, [second])
+        block.set(true)
+        review.keepAll()
+        review.confirm()
+        try await waitUntil(timeout: .seconds(30), "rememberKeptTogether entered digest") { entered.value }
+
+        let locking = model.lockImmediately()
+        release.signal()
+        await locking.value
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertNil(model.message, "locking during rememberKeptTogether showed an error on the lock screen")
+        XCTAssertEqual(sink.events.filter { $0.category == VaultLog.category && $0.message.contains("duplicates") }.map(\.message), [])
+    }
+
+    func testLockingDuringCarryOutTrashDoesNotRefillItemsOrReload() async throws {
+        let model = try await openVault(lockedByTest: true)
+        let original = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
+        try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a.png"))
+        try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a copy.png"))
+        model.reload()
+        let incoming = try copy(of: "a.png", from: source, in: "new")
+        let entered = Locked(false)
+        let gate = AsyncGate()
+        model.moveFile = { file, root in
+            entered.set(true)
+            await gate.wait()
+            return try await VaultMover.move(file, into: root)
+        }
+
+        let review = try await addAndShowReview(model, [incoming])
+        let shown = try XCTUnwrap(review.group)
+        review.toggle(try XCTUnwrap(shown.copies.first { !$0.isIncoming }).id)
+        review.toggle(try XCTUnwrap(shown.copies.first(where: \.isIncoming)).id)
+        review.confirm()
+        try await waitUntil(timeout: .seconds(30), "move started") { entered.value }
+
+        let locking = model.lockImmediately()
+        let reloadsAtLock = model.libraryReloads
+        gate.open()
+        await locking.value
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(model.items.isEmpty, "items refilled during lock")
+        XCTAssertEqual(model.libraryReloads, reloadsAtLock, "reload ran after lock began")
+    }
+
+    func testDeletingRememberedCopiesLowersTheCountSoAddingAgainAsks() async throws {
+        let model = try await openVault()
+        let original = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
+        try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a.png"))
+        try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a 2.png"))
+        model.reload()
+        let third = try copy(of: "a.png", from: source, as: "a 3.png")
+        let review = try await addAndShowReview(model, [third])
+        review.keepAll()
+        review.confirm()
+        try await waitUntilDone(model)
+
+        let toDelete = Set(model.items.filter { $0.name != "a.png" }.map(\.id))
+        await model.delete(toDelete)
+        XCTAssertEqual(model.items.map(\.name), ["a.png"])
+
+        let fourth = try copy(of: "a.png", from: source, as: "fourth.png")
+        let again = try await addAndShowReview(model, [fourth])
+        XCTAssertEqual(again.group?.copies.count, 2, "deleted copies kept the count at 3 and hid the new duplicate")
+        again.cancel()
+        try await waitUntilDone(model)
+    }
+
+    func testQueueingADownloadOnAnAlreadyOpenVaultChecksItWithoutRelocking() async throws {
+        let model = try await openVault()
+        try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
+        let downloaded = model.root.appendingPathComponent("downloaded.png")
+        try FileManager.default.copyItem(at: model.root.appendingPathComponent("a.png"), to: downloaded)
+        model.reload()
+
+        await model.queueDuplicateCheck(of: downloaded)
+
+        try await waitUntil(timeout: .seconds(30), "queued download was checked while vault stayed open") {
+            model.downloadMatches.count == 1
+        }
+    }
+
+    func testHoldsExactCopyLogsWhenReadingFails() async throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let model = try await openVault { _ in throw CocoaError(.fileReadUnknown) }
+        try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
+        let candidate = try copy(of: "a.png", from: model.root, as: "same-size.png")
+
+        let holds = await model.holdsExactCopy(of: candidate)
+
+        XCTAssertFalse(holds)
+        XCTAssertTrue(sink.events.contains { $0.category == VaultLog.category && $0.message == "Vault duplicate check failed" })
+    }
+
+    private func openVault(lockedByTest: Bool = false, tool: VaultTool = .system,
+                           digest: @escaping @Sendable (VaultItem) throws -> Data = { try VaultMover.sha256($0.url) }) async throws -> VaultModel {
+        let model = VaultModel(location: VaultLocation(folder: dir.appendingPathComponent("vault")), watchesSystem: false,
+                               tool: tool, digest: digest)
         await model.create(password: "dupes-pass", confirmation: "dupes-pass")
         model.finishOpening()
         if !lockedByTest { addTeardownBlock { @MainActor in await model.lock() } }
@@ -381,5 +600,32 @@ final class VaultAddDuplicatesTests: XCTestCase {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         return [url.path, String(values.fileSize ?? -1), String(values.contentModificationDate?.timeIntervalSince1970 ?? 0),
                 try VaultMover.sha256(url).base64EncodedString()]
+    }
+}
+
+private final class AsyncGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock {
+                if opened { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            opened = true
+            let all = waiters
+            waiters = []
+            return all
+        }
+        pending.forEach { $0.resume() }
     }
 }

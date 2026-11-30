@@ -55,6 +55,7 @@ extension VaultModel {
     /// Moves one file in and shows it. Nil when it is not in the vault; a copy whose original couldn't be deleted is in.
     @discardableResult
     func moveOne(_ file: URL, id: UUID) async -> URL? {
+        guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return nil }
         moves.takeUp(file)
         var inside: URL?
         do {
@@ -76,33 +77,36 @@ extension VaultModel {
         guard !incoming.isEmpty else { return [] }
         let vault = items
         let lengths = await lengths(of: vault + incoming)
-        let groups = await matchCache.matches(for: incoming, in: vault, lengths: lengths, remembered: duplicatesStore)
+        guard !Task.isCancelled, !isLocking else { return [] }
+        let groups = await matchCache.matches(for: incoming, in: vault, lengths: lengths, remembered: duplicatesStore, vaultRoot: root)
         return groups ?? []
     }
 
     private func review(_ groups: [VaultDuplicates.Group], incoming: Set<URL>, id: UUID, tally: inout VaultAddTally) async {
         let comparison = VaultComparison(origin: .adding) { [weak self] in await self?.playableURL(for: $0) ?? $0.url }
         self.comparison = comparison
-        defer {
-            comparison.end()
-            if self.comparison === comparison { self.comparison = nil }
-        }
         for (number, group) in groups.enumerated() {
-            guard moves.isCurrent(id), disk.isOpen else { return }
+            guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { break }
             let present = group.copies.filter { FileManager.default.fileExists(atPath: $0.url.path) }
             let copies = present.filter { !incoming.contains($0.url) }.map { VaultComparison.Copy(item: $0, place: .vault) }
                 + present.filter { incoming.contains($0.url) }.map { VaultComparison.Copy(item: $0, place: .incoming) }
             let arriving = copies.filter(\.isIncoming)
             guard !arriving.isEmpty else { continue }
             guard copies.count > 1 else {
-                for copy in arriving where await moveOne(copy.item.url, id: id) != nil { tally.added += 1 }
+                for copy in arriving {
+                    guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { break }
+                    if await moveOne(copy.item.url, id: id) != nil { tally.added += 1 }
+                }
                 continue
             }
             let shown = VaultComparison.Group(copies: copies, match: group.match)
             guard case .keep(let kept) = await comparison.choose(shown, number: number + 1, of: groups.count),
-                  moves.isCurrent(id) else { return }
+                  moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { break }
             await carryOut(kept, on: shown, id: id, tally: &tally)
         }
+        comparison.end()
+        if self.comparison === comparison { self.comparison = nil }
+        await comparison.waitForLoad()
     }
 
     private func carryOut(_ kept: Set<VaultItem.ID>, on group: VaultComparison.Group, id: UUID,
@@ -112,10 +116,14 @@ extension VaultModel {
             group.copies.filter(\.isIncoming).forEach { moves.settled($0.item.url) }
             return
         }
-        if kept.count == group.copies.count { await rememberKeptTogether(group.copies.map(\.item)) }
+        if kept.count == group.copies.count {
+            await rememberKeptTogether(group.copies.map(\.item))
+            guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return }
+        }
         var keptInside = group.copies.contains { !$0.isIncoming && kept.contains($0.id) }
         var arrived = 0
         for copy in group.copies where copy.isIncoming {
+            guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return }
             guard kept.contains(copy.id) else {
                 moves.settled(copy.item.url)
                 tally.keptAsTheyWere += 1
@@ -126,6 +134,7 @@ extension VaultModel {
                 arrived += 1
             }
         }
+        guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return }
         let unwanted = group.copies.filter { !$0.isIncoming && !kept.contains($0.id) }.map(\.item)
         let trashed = keptInside && !unwanted.isEmpty ? await moveToTrash(unwanted) : []
         if !group.copies.contains(where: { !$0.isIncoming }) {
@@ -138,10 +147,28 @@ extension VaultModel {
     }
 
     func rememberKeptTogether(_ copies: [VaultItem]) async {
-        guard let duplicatesStore else { return }
+        let generation = lockCount
+        let hashes: [Data]
         do {
-            try duplicatesStore.keepTogether(try await matchCache.digests(of: copies))
+            hashes = try await matchCache.digests(of: copies)
+        } catch is CancellationError {
+            return
         } catch {
+            guard lockCount == generation, !isLocking, !Task.isCancelled else { return }
+            VaultLog.failure("Vault duplicates memory failed", error)
+            message = "Kept them all, but the vault couldn't remember this choice, so they may be suggested again."
+            return
+        }
+        guard lockCount == generation, !isLocking, !Task.isCancelled else { return }
+        guard let store = duplicatesStore else {
+            Log.error("Vault duplicates memory unavailable", category: VaultLog.category)
+            message = "Kept them all, but the vault couldn't remember this choice, so they may be suggested again."
+            return
+        }
+        do {
+            try store.keepTogether(hashes)
+        } catch {
+            guard lockCount == generation, !isLocking, !Task.isCancelled else { return }
             VaultLog.failure("Vault duplicates memory failed", error)
             message = "Kept them all, but the vault couldn't remember this choice, so they may be suggested again."
         }

@@ -25,27 +25,23 @@ enum VaultDuplicates {
     static let sameLookLengthTolerance = 1.5
 
     static func groups(in items: [VaultItem], digest: (VaultItem) throws -> Data,
-                       durations: [VaultItem: Double] = [:], looks: [VaultItem: VaultLook] = [:],
-                       isRemembered: (Pair) -> Bool = { _ in false }) -> [Group] {
+                       durations: [VaultItem: Double] = [:], looks: [VaultItem: VaultLook] = [:]) -> [Group] {
         let found = pairs(in: items, digest: digest, durations: durations, looks: looks)
-        return groups(joining: found.pairs.filter { !isRemembered($0) }, digests: found.digests)
+        return groups(joining: found.pairs, digests: found.digests)
     }
 
-    /// Every pair the rules find. With `touching`, only pairs that include one of those files, and only the files that
-    /// could pair with one of them are hashed.
+    /// Every pair the rules find. With `touching`, only pairs that include one of those files are compared or returned,
+    /// and only the files that could pair with one of them are hashed.
     static func pairs(in items: [VaultItem], digest: (VaultItem) throws -> Data, durations: [VaultItem: Double] = [:],
-                      looks: [VaultItem: VaultLook] = [:],
-                      touching: Set<VaultItem>? = nil) -> (pairs: [Pair], digests: [VaultItem: Data]) {
+                      looks: [VaultItem: VaultLook] = [:], touching: Set<VaultItem>? = nil,
+                      resembles: (VaultLook, VaultLook) -> Bool = { $0.resembles($1) }) -> (pairs: [Pair], digests: [VaultItem: Data]) {
         let usable = items.filter { $0.bytes > 0 }
         let digests = exactDigests(of: usable, touching: touching, digest: digest)
-        var found = exactPairs(usable, digests: digests)
-        found += samePostIDPairs(usable, durations: durations)
-        found += sameLookPairs(usable, durations: durations, looks: looks)
+        var found = exactPairs(usable, digests: digests, touching: touching)
+        found += samePostIDPairs(usable, durations: durations, touching: touching)
+        found += sameLookPairs(usable, durations: durations, looks: looks, touching: touching, resembles: resembles)
         var seen = Set<Set<VaultItem>>()
-        let unique = found.filter { pair in
-            guard touching.map({ $0.contains(pair.first) || $0.contains(pair.second) }) ?? true else { return false }
-            return seen.insert([pair.first, pair.second]).inserted
-        }
+        let unique = found.filter { seen.insert([$0.first, $0.second]).inserted }
         return (unique, digests)
     }
 
@@ -160,47 +156,88 @@ enum VaultDuplicates {
         return copies.allSatisfy { digests[$0] == first }
     }
 
-    private static func exactPairs(_ items: [VaultItem], digests: [VaultItem: Data]) -> [Pair] {
+    private static func exactPairs(_ items: [VaultItem], digests: [VaultItem: Data], touching: Set<VaultItem>?) -> [Pair] {
         let byDigest = Dictionary(grouping: items.filter { digests[$0] != nil }) { digests[$0] }
-        return byDigest.values.flatMap { copies in
-            pairs(Array(copies.indices)).map { Pair(first: copies[$0.0], second: copies[$0.1], match: .exact) }
+        var found: [Pair] = []
+        for copies in byDigest.values where copies.count > 1 {
+            forEachPair(in: copies, touching: touching) { a, b in
+                found.append(Pair(first: a, second: b, match: .exact))
+            }
         }
+        return found
     }
 
-    private static func samePostIDPairs(_ items: [VaultItem], durations: [VaultItem: Double]) -> [Pair] {
-        var byID: [String: [Int]] = [:]
-        for (index, item) in items.enumerated() where item.kind == .video {
-            if let id = postID(in: item.name) { byID[id, default: []].append(index) }
+    private static func samePostIDPairs(_ items: [VaultItem], durations: [VaultItem: Double], touching: Set<VaultItem>?) -> [Pair] {
+        var byID: [String: [VaultItem]] = [:]
+        for item in items where item.kind == .video {
+            if let id = postID(in: item.name) { byID[id, default: []].append(item) }
         }
-        return byID.values.flatMap { indexes in
-            pairs(indexes).filter { lengthsAgree(items[$0.0], items[$0.1], durations) }
-                .map { Pair(first: items[$0.0], second: items[$0.1], match: .likely) }
+        var found: [Pair] = []
+        for copies in byID.values where copies.count > 1 {
+            forEachPair(in: copies, touching: touching) { a, b in
+                if lengthsAgree(a, b, durations) { found.append(Pair(first: a, second: b, match: .likely)) }
+            }
         }
+        return found
     }
 
-    private static func sameLookPairs(_ items: [VaultItem], durations: [VaultItem: Double],
-                                      looks: [VaultItem: VaultLook]) -> [Pair] {
-        let looked = items.indices.filter { looks[items[$0]] != nil }
-        return pairs(looked).compactMap { a, b in
-            guard items[a].kind == items[b].kind, closeInLength(items[a], items[b], durations),
-                  let first = looks[items[a]], let second = looks[items[b]], first.resembles(second) else { return nil }
-            return Pair(first: items[a], second: items[b], match: .likely)
+    private static func sameLookPairs(_ items: [VaultItem], durations: [VaultItem: Double], looks: [VaultItem: VaultLook],
+                                      touching: Set<VaultItem>?, resembles: (VaultLook, VaultLook) -> Bool) -> [Pair] {
+        var found: [Pair] = []
+        let images = items.compactMap { item -> (item: VaultItem, look: VaultLook)? in
+            guard item.kind == .image, let look = looks[item] else { return nil }
+            return (item, look)
+        }
+        forEachPair(in: images, touching: touching, item: \.item) { a, b in
+            if resembles(a.look, b.look) { found.append(Pair(first: a.item, second: b.item, match: .likely)) }
+        }
+        let videos = items.compactMap { item -> (item: VaultItem, seconds: Double, look: VaultLook)? in
+            guard item.kind == .video, let seconds = durations[item], let look = looks[item] else { return nil }
+            return (item, seconds, look)
+        }.sorted { $0.seconds < $1.seconds }
+        for i in videos.indices {
+            let first = videos[i]
+            let firstTouched = touching?.contains(first.item) ?? true
+            var j = i + 1
+            while j < videos.count && videos[j].seconds - first.seconds <= sameLookLengthTolerance {
+                let second = videos[j]
+                let touches = firstTouched || (touching?.contains(second.item) ?? true)
+                if touches, resembles(first.look, second.look) {
+                    found.append(Pair(first: first.item, second: second.item, match: .likely))
+                }
+                j += 1
+            }
+        }
+        return found
+    }
+
+    private static func forEachPair(in copies: [VaultItem], touching: Set<VaultItem>?, visit: (VaultItem, VaultItem) -> Void) {
+        forEachPair(in: copies, touching: touching, item: { $0 }, visit: visit)
+    }
+
+    private static func forEachPair<T>(in entries: [T], touching: Set<VaultItem>?, item: (T) -> VaultItem, visit: (T, T) -> Void) {
+        guard entries.count > 1 else { return }
+        guard let touching else {
+            for i in 0..<(entries.count - 1) {
+                for j in (i + 1)..<entries.count { visit(entries[i], entries[j]) }
+            }
+            return
+        }
+        var anchors: [T] = []
+        var others: [T] = []
+        for entry in entries {
+            if touching.contains(item(entry)) { anchors.append(entry) } else { others.append(entry) }
+        }
+        guard !anchors.isEmpty else { return }
+        for i in 0..<anchors.count {
+            for j in (i + 1)..<anchors.count { visit(anchors[i], anchors[j]) }
+            for other in others { visit(anchors[i], other) }
         }
     }
 
     private static func lengthsAgree(_ a: VaultItem, _ b: VaultItem, _ durations: [VaultItem: Double]) -> Bool {
         guard let first = durations[a], let second = durations[b] else { return true }
         return abs(first - second) <= sameIDLengthTolerance
-    }
-
-    private static func closeInLength(_ a: VaultItem, _ b: VaultItem, _ durations: [VaultItem: Double]) -> Bool {
-        guard a.kind == .video else { return true }
-        guard let first = durations[a], let second = durations[b] else { return false }
-        return abs(first - second) <= sameLookLengthTolerance
-    }
-
-    private static func pairs(_ indexes: [Int]) -> [(Int, Int)] {
-        indexes.indices.flatMap { i in indexes[(i + 1)...].map { (indexes[i], $0) } }
     }
 
     private static func isOlder(_ a: VaultItem, _ b: VaultItem) -> Bool {

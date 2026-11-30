@@ -69,7 +69,7 @@ struct VaultMoveTracker {
 
     /// A file that is gone from where it was had already been copied in and checked when the vault closed.
     mutating func closedFromOutside() -> OutsideClose {
-        let duringImport = isRunning || !stillToMove.isEmpty
+        let duringImport = current != nil || !stillToMove.isEmpty
         let unconfirmed = stillToMove.filter { !FileManager.default.fileExists(atPath: $0.path) }
         let failures = stillToMove.map {
             VaultMoveFailure(name: $0.lastPathComponent,

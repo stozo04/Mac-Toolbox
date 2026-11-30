@@ -197,4 +197,67 @@ final class VaultMatchCacheTests: XCTestCase {
         XCTAssertEqual(names(groups), [["first [\(id)].mp4", "new [\(id)].mp4", "third [\(id)].mp4"]],
                        "the vault copy 3 s from the new one is the same set through the copy between them")
     }
+
+    func testAddingOneImageComparesLinearlyNotQuadratically() async throws {
+        let imagesRoot = root.appendingPathComponent("photos")
+        let outside = root.appendingPathComponent("outside-photos")
+        try FileManager.default.createDirectory(at: imagesRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        for index in 1...20 {
+            _ = try VaultTestMedia.uniquePhoto(at: imagesRoot.appendingPathComponent("p\(index).png"))
+        }
+        let addedURL = try VaultTestMedia.uniquePhoto(at: outside.appendingPathComponent("new.png"))
+        let vault = VaultLibrary.items(in: imagesRoot)
+        let incoming = try XCTUnwrap(VaultLibrary.item(at: addedURL))
+        let comparisons = Locked(0)
+        let finder = VaultMatchCache(resembles: { a, b in
+            comparisons.update { $0 += 1 }
+            return a.resembles(b)
+        })
+        _ = await finder.groups(in: vault, lengths: [:])
+        comparisons.set(0)
+
+        _ = await finder.matches(for: [incoming], in: vault, lengths: [:])
+
+        XCTAssertEqual(comparisons.value, vault.count, "adding one image compared vault pairs against each other")
+    }
+
+    func testLooksArePersistedInDuplicatesStoreAcrossUnlocks() async throws {
+        let imagesRoot = root.appendingPathComponent("persisted")
+        try FileManager.default.createDirectory(at: imagesRoot, withIntermediateDirectories: true)
+        _ = try VaultTestMedia.uniquePhoto(at: imagesRoot.appendingPathComponent("p1.png"))
+        _ = try VaultTestMedia.uniquePhoto(at: imagesRoot.appendingPathComponent("p2.png"))
+        let items = VaultLibrary.items(in: imagesRoot)
+        let store = try VaultDistinctPairs(privateFolder: imagesRoot.appendingPathComponent(".toolbox"))
+        _ = await VaultMatchCache().groups(in: items, lengths: [:], remembered: store, vaultRoot: imagesRoot)
+        let saved = try store.loadLooks()
+        store.close()
+
+        XCTAssertEqual(Set(saved.keys), ["p1.png", "p2.png"])
+        let reopened = try VaultDistinctPairs(privateFolder: imagesRoot.appendingPathComponent(".toolbox"))
+        defer { reopened.close() }
+        XCTAssertEqual(try reopened.loadLooks(), saved)
+    }
+
+    func testLoweringKeptCopiesUpdatesCountAndDropsAtOne() throws {
+        let store = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
+        let digest = Data([1, 2, 3, 4])
+        let hex = digest.hexString
+        try store.keepTogether([digest, digest, digest])
+        XCTAssertEqual(store.remembered.copies[hex], 3)
+
+        try store.lowerKeptCopies(by: [hex: 1])
+        XCTAssertEqual(store.remembered.copies[hex], 2)
+        store.close()
+
+        let reopened = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
+        XCTAssertEqual(reopened.remembered.copies[hex], 2)
+        try reopened.lowerKeptCopies(by: [hex: 1])
+        XCTAssertNil(reopened.remembered.copies[hex], "row should be dropped once only one copy remains")
+        reopened.close()
+
+        let final = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
+        defer { final.close() }
+        XCTAssertNil(final.remembered.copies[hex])
+    }
 }

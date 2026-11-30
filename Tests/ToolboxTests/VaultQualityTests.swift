@@ -111,4 +111,24 @@ final class VaultQualityTests: XCTestCase {
         XCTAssertEqual([shown.width, shown.height], [30, 40])
         XCTAssertEqual(quality.line("Dimensions")?.value, "30 × 40 · 30p")
     }
+
+    func testMetadataLabelsThatRepeatOrCollideWithFixedLabelsAreSkipped() {
+        let report = MediaReport(
+            fileName: "clip.mp4", sizeBytes: 100, container: "MPEG-4", duration: 5, overallBitrate: 160,
+            creationDate: nil, videoTracks: [], audioTracks: [], otherTracks: [], location: nil,
+            metadata: [
+                .init(label: "Name", value: "Paris"),
+                .init(label: "Identifier", value: "first-id"),
+                .init(label: "Identifier", value: "second-id"),
+                .init(label: "Encoder", value: "Lavf"),
+            ])
+        var quality = VaultQuality.videoQuality(from: report, reserved: ["Size", "Name", "Kind"])
+        quality.lines.append(.init(label: "Name", value: "clip.mp4"))
+
+        let labels = quality.lines.map(\.label)
+        XCTAssertEqual(Set(labels).count, labels.count, "duplicate labels were emitted")
+        XCTAssertEqual(quality.line("Name")?.value, "clip.mp4", "metadata overwrote the file name")
+        XCTAssertEqual(quality.line("Identifier")?.value, "first-id")
+        XCTAssertEqual(quality.line("Encoder")?.value, "Lavf")
+    }
 }
