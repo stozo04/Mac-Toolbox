@@ -141,7 +141,8 @@ final class BatchQueue<Item: BatchItem> {
 
     private func outputFolder() -> URL? {
         do {
-            let folder = try self.folder ?? BatchFiles.makeOutputFolder(named: tool.outputFolderName, in: outputParent)
+            let kept = self.folder.flatMap { BatchFiles.isFolder($0) ? $0 : nil }
+            let folder = try kept ?? BatchFiles.makeOutputFolder(named: tool.outputFolderName, in: outputParent)
             self.folder = folder
             notice = OutputFolderError.clearing(notice)
             return folder
@@ -157,12 +158,23 @@ final class BatchQueue<Item: BatchItem> {
             if Task.isCancelled || runID != run { break }
             guard let item = item(id) else { continue }
             let status = await outcome(of: work, on: item, into: folder, in: run, failureContext: failureContext)
-            guard runID == run else { return }
+            guard runID == run else { break }
             phase = UUID()
             update(id) { $0.status = status }
         }
+        removeIfEmpty(folder)
         guard runID == run else { return }
         isRunning = false
+    }
+
+    private func removeIfEmpty(_ folder: URL) {
+        guard BatchFiles.isEmptyFolder(folder) else { return }
+        do {
+            try FileManager.default.removeItem(at: folder)
+            if self.folder == folder { self.folder = nil }
+        } catch {
+            Log.warning("Empty output folder could not be removed", category: tool.logCategory, Log.details(error, file: folder))
+        }
     }
 
     private func outcome(of work: @escaping Work, on item: Item, into folder: URL, in run: UUID,
