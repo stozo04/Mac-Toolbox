@@ -23,6 +23,9 @@ final class VaultSyncedPlayback {
     @ObservationIgnored private var loads = 0
     /// The latest play, pause or seek: an older play still waiting on a seek must not start its copies.
     @ObservationIgnored private var requests = 0
+    /// Playing was asked for and not paused since, even while a play is still lining the copies up; a seek resumes it.
+    @ObservationIgnored private var wantsPlay = false
+    @ObservationIgnored private var wantedSolo: Int?
     @ObservationIgnored private var lengthsLoad: Task<Void, Never>?
 
     /// Time for every player to get its first frames ready, so they all start on the same host clock tick.
@@ -73,13 +76,19 @@ final class VaultSyncedPlayback {
     }
 
     func play(only index: Int?) async {
-        await play(only: index, request: newRequest())
+        await play(only: index, request: newPlayRequest(only: index))
     }
 
     /// Takes its turn now, not when the task runs, so a pause made right after it still wins.
     private func startPlaying(only index: Int?) {
-        let request = newRequest()
+        let request = newPlayRequest(only: index)
         Task { await play(only: index, request: request) }
+    }
+
+    private func newPlayRequest(only index: Int?) -> Int {
+        wantsPlay = !players.isEmpty
+        wantedSolo = index
+        return newRequest()
     }
 
     private func newRequest() -> Int {
@@ -120,17 +129,19 @@ final class VaultSyncedPlayback {
     /// Every copy stops and lines up at the same moment, so the next play starts them together.
     func pause() {
         _ = newRequest()
+        wantsPlay = false
         stop()
         Task { await syncToPosition() }
     }
 
     func seek(to seconds: Double) async {
-        let wasPlaying = isPlaying
+        let resumes = wantsPlay
+        let only = wantedSolo
         let request = newRequest()
         stop()
         position = seconds
         await syncToPosition()
-        if wasPlaying, request == requests { await play(only: solo, request: request) }
+        if resumes, request == requests { await play(only: only, request: request) }
     }
 
     func release() {
@@ -147,6 +158,7 @@ final class VaultSyncedPlayback {
         lengths = []
         isReady = false
         isPlaying = false
+        wantsPlay = false
         solo = nil
         length = 0
         position = 0
@@ -181,7 +193,10 @@ final class VaultSyncedPlayback {
                 let seconds = CMTimeGetSeconds(time)
                 self.position = seconds
                 let end = self.lengths.dropFirst(index).first ?? self.length
-                if end > 0, seconds >= end - Self.endSlack { self.stop() }
+                if end > 0, seconds >= end - Self.endSlack {
+                    self.stop()
+                    self.wantsPlay = false
+                }
             }
         }
         timeObserver = (player, token)

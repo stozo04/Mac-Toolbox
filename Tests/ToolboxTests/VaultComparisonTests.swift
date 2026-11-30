@@ -259,4 +259,23 @@ final class VaultComparisonTests: XCTestCase {
         XCTAssertFalse(playback.isPlaying)
         XCTAssertTrue(playback.players.allSatisfy { $0.rate == 0 }, "a copy kept playing after the pause")
     }
+
+    func testScrubbingRightAfterPlayKeepsPlayingFromTheNewTime() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vault-playback-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("first.mp4"), scene: .stripes,
+                                                        seconds: 3, width: 160, height: 160, bitrate: 300_000)
+        let second = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("second.mp4"), scene: .stripes,
+                                                         seconds: 3, width: 160, height: 160, bitrate: 300_000)
+        let playback = VaultSyncedPlayback()
+        defer { playback.release() }
+        playback.load([first, second])
+        try await waitUntil(timeout: .seconds(10), "lengths loaded") { playback.isReady }
+
+        playback.togglePlayAll()
+        await playback.seek(to: 1)
+
+        try await waitUntil(timeout: .seconds(10), "playback resumed after the scrub") { playback.isPlaying && playback.position > 1.2 }
+    }
 }
