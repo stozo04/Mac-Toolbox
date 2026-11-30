@@ -75,8 +75,10 @@ struct GGUFInfo: Equatable {
             return String(decoding: raw, as: UTF8.self)
         }
 
+        private static let maxArrayDepth = 8
+
         /// Steps over a value of the given GGUF type; false when it can't tell how long it is.
-        mutating func skipValue(_ type: UInt32) -> Bool {
+        mutating func skipValue(_ type: UInt32, depth: Int = 0) -> Bool {
             switch type {
             case 0, 1, 7: return bytes(1) != nil
             case 2, 3: return bytes(2) != nil
@@ -84,10 +86,10 @@ struct GGUFInfo: Equatable {
             case 10, 11, 12: return bytes(8) != nil
             case 8: return string() != nil
             case 9:
-                guard let element = u32(), let n = u64(), n < 1 << 24 else { return false }
+                guard depth < Self.maxArrayDepth, let element = u32(), let n = u64(), n < 1 << 24 else { return false }
                 var skipped: UInt64 = 0
                 while skipped < n {
-                    guard skipValue(element) else { return false }
+                    guard skipValue(element, depth: depth + 1) else { return false }
                     skipped += 1
                 }
                 return true

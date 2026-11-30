@@ -47,13 +47,19 @@ enum VaultRename {
         }
     }
 
-    static func move(_ item: VaultItem, to target: URL) throws {
+    static func move(_ item: VaultItem, to target: URL,
+                     moveFile: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }) throws {
         if target.lastPathComponent.lowercased() == item.name.lowercased() {
             let step = item.url.deletingLastPathComponent().appendingPathComponent(".rename-\(UUID().uuidString)")
-            try FileManager.default.moveItem(at: item.url, to: step)
-            try FileManager.default.moveItem(at: step, to: target)
+            try moveFile(item.url, step)
+            do {
+                try moveFile(step, target)
+            } catch {
+                try? moveFile(step, item.url)
+                throw error
+            }
         } else {
-            try FileManager.default.moveItem(at: item.url, to: target)
+            try moveFile(item.url, target)
         }
     }
 }

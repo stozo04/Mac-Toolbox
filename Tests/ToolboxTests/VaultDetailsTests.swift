@@ -50,6 +50,22 @@ final class VaultDetailsTests: XCTestCase {
         XCTAssertEqual(VaultLibrary.items(in: root).map(\.name), ["Clip.mp4"])
     }
 
+    func testCaseOnlyRenameRestoresOriginalWhenSecondStepFails() throws {
+        try write("A", to: "clip.mp4")
+        let clip = try XCTUnwrap(VaultLibrary.items(in: root).first)
+        let target = try XCTUnwrap(try VaultRename.destination(for: "Clip", renaming: clip).get())
+        var calls = 0
+
+        XCTAssertThrowsError(try VaultRename.move(clip, to: target) { from, to in
+            calls += 1
+            if calls == 2 { throw CocoaError(.fileWriteNoPermission) }
+            try FileManager.default.moveItem(at: from, to: to)
+        })
+        XCTAssertEqual(VaultLibrary.items(in: root).map(\.name), ["clip.mp4"])
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertEqual(entries, ["clip.mp4"])
+    }
+
     func testTheSearchEntryFollowsARenameWithoutReembedding() async throws {
         try write("VIDEO", to: "old.mp4")
         let old = try XCTUnwrap(VaultLibrary.items(in: root).first)

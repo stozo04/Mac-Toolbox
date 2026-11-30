@@ -199,7 +199,8 @@ final class VaultSearchEngine: @unchecked Sendable {
             let sounds: [MediaPiece]
             do {
                 let work = workFolder
-                sounds = try await VaultPlayable.readSound(of: item, privateFolder: privateFolder) {
+                sounds = try await VaultPlayable.readSound(of: item, privateFolder: privateFolder,
+                                                           requiresMountedVolume: requiresMountedVolume) {
                     try await MediaPieces.soundtrack(of: $0, to: work)
                 }
             } catch is CancellationError {

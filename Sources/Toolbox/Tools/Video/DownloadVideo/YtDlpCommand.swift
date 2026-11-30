@@ -12,7 +12,7 @@ enum YtDlpCommand {
     }
 
     static func probeArguments(url: URL, jsRuntime: JSRuntime?) -> [String] {
-        ["-J", "--no-playlist", "--no-warnings"] + runtimeArguments(jsRuntime) + [url.absoluteString]
+        ["-J", "--no-playlist", "--no-warnings"] + runtimeArguments(jsRuntime) + ["--", url.absoluteString]
     }
 
     static func arguments(source: Source, options: DownloadOptions, choice: FormatChoice?, folder: URL, partialsFolder: URL,
@@ -31,7 +31,7 @@ enum YtDlpCommand {
         if let ffmpegDirectory { a += ["--ffmpeg-location", ffmpegDirectory.path] }
         a += formatArguments(options: options, choice: choice, hasFFmpeg: hasFFmpeg)
         switch source {
-        case .link(let url): a.append(url.absoluteString)
+        case .link(let url): a += ["--", url.absoluteString]
         case .infoJSON(let file): a += ["--load-info-json", file.path]
         }
         return a

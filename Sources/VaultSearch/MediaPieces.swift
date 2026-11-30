@@ -97,11 +97,8 @@ public enum MediaPieces {
         while let sampleBuffer = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
             guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-            let length = CMBlockBufferGetDataLength(block)
-            var chunk = [Int16](repeating: 0, count: length / 2)
-            _ = chunk.withUnsafeMutableBytes {
-                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!)
-            }
+            let chunk = copyPCM16(from: block)
+            guard !chunk.isEmpty else { continue }
             buffer.append(contentsOf: chunk)
             while buffer.count >= windowSamples {
                 try emit(windowSamples)
@@ -113,6 +110,18 @@ public enum MediaPieces {
         let alreadyCovered = offset == 0 ? 0 : windowSamples - hopSamples
         if buffer.count - alreadyCovered >= Int(minimumAudioSeconds * sampleRate) { try emit(buffer.count) }
         return pieces
+    }
+
+    public static func copyPCM16(from block: CMBlockBuffer) -> [Int16] {
+        let sampleCount = CMBlockBufferGetDataLength(block) / MemoryLayout<Int16>.size
+        guard sampleCount > 0 else { return [] }
+        let byteCount = sampleCount * MemoryLayout<Int16>.size
+        var chunk = [Int16](repeating: 0, count: sampleCount)
+        let status = chunk.withUnsafeMutableBytes { raw -> OSStatus in
+            guard let base = raw.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
+            return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: byteCount, destination: base)
+        }
+        return status == kCMBlockBufferNoErr ? chunk : []
     }
 
     public static func averageHash(_ image: CGImage) -> UInt64 {
