@@ -12,6 +12,8 @@ final class VaultSyncedPlayback {
     private(set) var solo: Int?
     private(set) var length: Double = 0
     private(set) var position: Double = 0
+    /// Every copy's length is known, so Play All can follow the longest one and the timeline has its end.
+    private(set) var isReady = false
     var soundFrom = 0 {
         didSet { applySound() }
     }
@@ -19,6 +21,7 @@ final class VaultSyncedPlayback {
     @ObservationIgnored private var timeObserver: (player: AVPlayer, token: Any)?
     @ObservationIgnored private var lengths: [Double] = []
     @ObservationIgnored private var loads = 0
+    @ObservationIgnored private var lengthsLoad: Task<Void, Never>?
 
     /// Time for every player to get its first frames ready, so they all start on the same host clock tick.
     private static let startDelay = CMTime(seconds: 0.3, preferredTimescale: 600)
@@ -37,7 +40,8 @@ final class VaultSyncedPlayback {
         }
         soundFrom = 0
         applySound()
-        Task {
+        let players = players
+        lengthsLoad = Task {
             var found: [Double] = []
             for player in players {
                 let seconds = (try? await player.currentItem?.asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
@@ -46,6 +50,7 @@ final class VaultSyncedPlayback {
             guard load == loads else { return }
             lengths = found
             length = found.max() ?? 0
+            isReady = true
         }
     }
 
@@ -68,6 +73,8 @@ final class VaultSyncedPlayback {
     func play(only index: Int?) async {
         guard !players.isEmpty else { return }
         let load = loads
+        await lengthsLoad?.value
+        guard load == loads else { return }
         stop()
         let chosen = index.flatMap { players.indices.contains($0) ? [$0] : nil } ?? Array(players.indices)
         let watched = chosen.max { (lengths.dropFirst($0).first ?? 0) < (lengths.dropFirst($1).first ?? 0) } ?? 0
@@ -116,7 +123,10 @@ final class VaultSyncedPlayback {
             player.replaceCurrentItem(with: nil)
         }
         players = []
+        lengthsLoad?.cancel()
+        lengthsLoad = nil
         lengths = []
+        isReady = false
         isPlaying = false
         solo = nil
         length = 0

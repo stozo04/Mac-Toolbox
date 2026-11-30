@@ -74,6 +74,8 @@ final class VaultModel {
     private var downloadTask: Task<Void, Never>?
     var duplicateTask: Task<Void, Never>?
     var downloadCheckTask: Task<Void, Never>?
+    /// A download check asked for while a comparison was on screen, run once it closes.
+    var downloadCheckWaiting = false
     let matchCache: VaultMatchCache
     private(set) var duplicatesStore: VaultDistinctPairs?
     var comparison: VaultComparison?
@@ -575,6 +577,7 @@ final class VaultModel {
         duplicateTask = nil
         downloadCheckTask?.cancel()
         downloadCheckTask = nil
+        downloadCheckWaiting = false
         duplicateGroups = nil
         matchCache.forget()
         comparison?.end()

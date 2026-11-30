@@ -42,8 +42,13 @@ extension VaultModel {
 
     /// Checks the downloads Download Video put in without asking, in the background, so the library can offer to
     /// compare the ones that have a copy already. Downloads with none are done with.
+    /// Waits while a comparison is on screen: its sets and queue entries are still being decided.
     func checkDownloads() {
         guard phase == .open || phase == .opening, !isLocking, let store = duplicatesStore else { return }
+        guard comparison == nil else {
+            downloadCheckWaiting = true
+            return
+        }
         downloadCheckTask?.cancel()
         let generation = lockCount
         downloadCheckTask = Task {
@@ -87,6 +92,10 @@ extension VaultModel {
                 }
             }
             guard !Task.isCancelled, lockCount == generation, !isLocking else { return }
+            guard comparison == nil else {
+                downloadCheckWaiting = true
+                return
+            }
             finishReviews(clear)
             downloadMatches = found
         }
@@ -225,6 +234,10 @@ extension VaultModel {
                 moves.end()
             }
             if self.comparison === comparison { self.comparison = nil }
+            if lockCount == generation, !isLocking, downloadCheckWaiting {
+                downloadCheckWaiting = false
+                checkDownloads()
+            }
         }
     }
 

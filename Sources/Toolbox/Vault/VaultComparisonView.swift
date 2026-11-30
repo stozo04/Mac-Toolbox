@@ -214,9 +214,11 @@ private struct VaultPlaybackBar: View {
             }
             .focusable(false)
             .help("Play or pause the selected copy (Space)")
+            .disabled(!playback.isReady)
             Button(playback.isPlaying && playback.solo == nil ? "Pause All" : "Play All") { playback.togglePlayAll() }
                 .focusable(false)
                 .help("Play every copy together, with the sound of the one whose speaker is on")
+                .disabled(!playback.isReady)
             Slider(value: Binding(get: { scrubbing ?? playback.position }, set: { scrubbing = $0 }),
                    in: 0...max(playback.length, 0.1)) { editing in
                 guard !editing, let target = scrubbing else { return }
@@ -225,6 +227,7 @@ private struct VaultPlaybackBar: View {
                     scrubbing = nil
                 }
             }
+            .disabled(!playback.isReady)
             Text("\(VaultTime.label(scrubbing ?? playback.position)) / \(VaultTime.label(playback.length))")
                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }

@@ -217,4 +217,24 @@ final class VaultComparisonTests: XCTestCase {
 
         XCTAssertTrue(playback.isPlaying, "short copy stopped immediately instead of replaying from the start")
     }
+
+    func testPlayAllRightAfterLoadingFollowsTheLongestCopy() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vault-playback-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let short = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("short.mp4"), scene: .stripes,
+                                                        seconds: 1, width: 160, height: 160, bitrate: 300_000)
+        let long = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("long.mp4"), scene: .stripes,
+                                                       seconds: 3, width: 160, height: 160, bitrate: 300_000)
+        let playback = VaultSyncedPlayback()
+        defer { playback.release() }
+        playback.load([short, long])
+
+        await playback.play(only: nil)
+
+        XCTAssertTrue(playback.isReady)
+        XCTAssertGreaterThanOrEqual(playback.length, 2.5, "Play All started before the lengths were known")
+        try await waitUntil(timeout: .seconds(10), "Play All went past the short copy's end") { playback.position > 1.5 }
+        XCTAssertTrue(playback.isPlaying, "Play All stopped at the short first copy's end")
+    }
 }

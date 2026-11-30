@@ -555,6 +555,36 @@ final class VaultAddDuplicatesTests: XCTestCase {
         XCTAssertEqual(model.duplicatesStore?.remembered.copies[hex], 3, "put back copies were not counted as kept again")
     }
 
+    func testADownloadQueuedDuringADownloadReviewIsCheckedOnlyAfterIt() async throws {
+        let model = try await openVault()
+        try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png")),
+                                       VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("b.png"), red: 40)])
+        let first = model.root.appendingPathComponent("first.png")
+        try FileManager.default.copyItem(at: model.root.appendingPathComponent("a.png"), to: first)
+        model.reload()
+        await model.queueDuplicateCheck(of: first)
+        try await waitUntil(timeout: .seconds(30), "the first download was checked") { model.downloadMatches.count == 1 }
+        model.reviewDownloads()
+        try await waitUntil(timeout: .seconds(30), "the first download is shown") { model.comparison?.group != nil }
+        let review = try XCTUnwrap(model.comparison)
+
+        let second = model.root.appendingPathComponent("second.png")
+        try FileManager.default.copyItem(at: model.root.appendingPathComponent("b.png"), to: second)
+        model.reload()
+        await model.queueDuplicateCheck(of: second)
+        try await pause(for: .milliseconds(500), because: "a check that ran during the review would have filled the matches by now")
+        XCTAssertTrue(model.downloadMatches.isEmpty, "a download check ran while the review was on screen")
+
+        let shown = try XCTUnwrap(review.group)
+        review.toggle(try XCTUnwrap(shown.copies.first { $0.place == .vault }).id)
+        review.confirm()
+        try await waitUntil(timeout: .seconds(30), "the second download is offered after the review") {
+            model.comparison == nil && model.downloadMatches.count == 1
+        }
+        let offered = try XCTUnwrap(model.downloadMatches.first)
+        XCTAssertEqual(offered.queuedPaths, ["second.png"], "the reviewed download came back, or the new one was lost")
+    }
+
     func testQueueingADownloadOnAnAlreadyOpenVaultChecksItWithoutRelocking() async throws {
         let model = try await openVault()
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
