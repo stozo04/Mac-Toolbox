@@ -1,0 +1,48 @@
+import AppKit
+import XCTest
+@testable import Toolbox
+
+@MainActor
+final class AppQuitTests: XCTestCase {
+    private var windows: [NSWindow] = []
+
+    override func tearDown() async throws {
+        windows.forEach { $0.close() }
+        windows = []
+        try await super.tearDown()
+    }
+
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        windows.append(window)
+        return window
+    }
+
+    func testASheetIsEndedSoTheQuitCanReachTheAppDelegate() async throws {
+        let window = makeWindow()
+        window.beginSheet(makeWindow(), completionHandler: nil)
+        try await waitUntil("the sheet is attached") { window.attachedSheet != nil }
+
+        XCTAssertEqual(AppQuit.endSheets(in: [window]), 1)
+        try await waitUntil("the sheet is gone") { window.attachedSheet == nil }
+    }
+
+    func testASheetOnASheetIsEndedToo() async throws {
+        let window = makeWindow()
+        let sheet = makeWindow()
+        window.beginSheet(sheet, completionHandler: nil)
+        try await waitUntil("the sheet is attached") { window.attachedSheet != nil }
+        sheet.beginSheet(makeWindow(), completionHandler: nil)
+        try await waitUntil("the inner sheet is attached") { sheet.attachedSheet != nil }
+
+        XCTAssertEqual(AppQuit.endSheets(in: windows), 2)
+        try await waitUntil("both sheets are gone") { window.attachedSheet == nil && sheet.attachedSheet == nil }
+    }
+
+    func testWindowsWithoutSheetsAreLeftAlone() {
+        let window = makeWindow()
+        XCTAssertEqual(AppQuit.endSheets(in: [window]), 0)
+        XCTAssertNil(window.attachedSheet)
+    }
+}

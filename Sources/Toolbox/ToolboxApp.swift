@@ -36,5 +36,6 @@ struct ToolboxApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 760)
+        .commands { QuitCommand() }
     }
 }
