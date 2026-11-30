@@ -55,7 +55,7 @@ enum VaultNotices {
         switch moveError {
         case .copyDiffers, .unreadable, .vaultNotOpen, .notSaved, .originalKept: return true
         case .interrupted, .changedWhileMoving, .busy: return false
-        case .unsupportedType, .insidePhotosLibrary, .notDownloaded, .alreadyInVault, .link: return false
+        case .unsupportedType, .insidePhotosLibrary, .notDownloaded, .alreadyInVault, .link, .holdsOnlySound, .notOpenable: return false
         }
     }
 

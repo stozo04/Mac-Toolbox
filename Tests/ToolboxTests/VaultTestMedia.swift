@@ -43,6 +43,21 @@ enum VaultTestMedia {
     }
 
     /// A small PNG with random pixels, so no two photos made here are copies of each other or look alike.
+    /// A short WAV recording, whatever extension `url` gives it.
+    static func sound(at url: URL) throws -> URL {
+        let sampleRate: UInt32 = 8000
+        let samples = Data((0..<Int(sampleRate) / 4).flatMap { step -> [UInt8] in
+            let level = UInt16(bitPattern: Int16(sin(Double(step) / 6) * 12000))
+            return [UInt8(level & 0xFF), UInt8(level >> 8)]
+        })
+        func bytes<Number: FixedWidthInteger>(_ number: Number) -> Data { withUnsafeBytes(of: number.littleEndian) { Data($0) } }
+        var wav = Data("RIFF".utf8) + bytes(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
+        wav += bytes(UInt32(16)) + bytes(UInt16(1)) + bytes(UInt16(1)) + bytes(sampleRate) + bytes(sampleRate * 2)
+        wav += bytes(UInt16(2)) + bytes(UInt16(16)) + Data("data".utf8) + bytes(UInt32(samples.count)) + samples
+        try wav.write(to: url)
+        return url
+    }
+
     static func uniquePhoto(at url: URL, red: UInt8 = 200) throws -> URL {
         let side = 8
         var pixels = [UInt8](repeating: 255, count: side * side * 4)

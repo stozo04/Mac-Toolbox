@@ -199,7 +199,7 @@ final class VaultTests: XCTestCase {
         let whole = try Data(contentsOf: try makePhoto("whole.png"))
         let truncated = source.appendingPathComponent("truncated.png")
         try whole.prefix(whole.count / 2).write(to: truncated)
-        await assertMoveFails(truncated, with: .unreadable)
+        await assertMoveFails(truncated, with: .notOpenable)
         XCTAssertTrue(FileManager.default.fileExists(atPath: truncated.path))
         XCTAssertTrue(VaultLibrary.items(in: vault).isEmpty)
     }
@@ -272,8 +272,9 @@ final class VaultTests: XCTestCase {
 
     func testACopyThatRunsOutOfSpaceLeavesNothingBehind() async throws {
         let tiny = try await attachTinyVolume()
-        let big = source.appendingPathComponent("big.png")
-        try Data((0..<24 * 1024 * 1024).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) }).write(to: big)
+        let big = try makePhoto("big.png")
+        let padding = Data((0..<24 * 1024 * 1024).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) })
+        try (Data(contentsOf: big) + padding).write(to: big)
         let before = try FileManager.default.contentsOfDirectory(atPath: tiny.path).sorted()
 
         do {
