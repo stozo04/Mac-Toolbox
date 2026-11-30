@@ -29,7 +29,7 @@ enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
         Release(version: "0.17.1", date: "2026-11-30", changes: [
-            .init(kind: .fixed, text: "Quitting while a window such as the Vault's Details or Change Password is open now closes it and quits, locking the Vault, instead of doing nothing. This covers the menu, ⌘Q, the Dock and logging out."),
+            .init(kind: .fixed, text: "Quitting while a window such as the Vault's Details or Change Password is open now closes it and quits, locking the Vault, instead of doing nothing. This covers the Quit menu, ⌘Q and Quit in the Dock."),
         ]),
         Release(version: "0.17.0", date: "2026-11-25", changes: [
             .init(kind: .new, text: "Vault checks the files you add for copies it already holds, and shows every copy side by side so you tick the ones to keep. Copies you don't keep go to the Vault's Trash; new files you don't keep stay where they were."),

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Toolbox
 
@@ -38,6 +39,34 @@ final class AppQuitTests: XCTestCase {
 
         XCTAssertEqual(AppQuit.endSheets(in: windows), 2)
         try await waitUntil("both sheets are gone") { window.attachedSheet == nil && sheet.attachedSheet == nil }
+    }
+
+    private func hostingWindow(_ view: some View) -> NSWindow {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view.frame(width: 300, height: 200)))
+        window.isReleasedWhenClosed = false
+        windows.append(window)
+        window.orderFront(nil)
+        return window
+    }
+
+    func testASwiftUISheetIsEnded() async throws {
+        let window = hostingWindow(Text("Vault").sheet(isPresented: .constant(true)) { Text("Details") })
+        try await waitUntil("the sheet is attached") { window.attachedSheet != nil }
+
+        XCTAssertEqual(AppQuit.endSheets(in: [window]), 1)
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    func testEndingAConfirmationDialogDoesNotRunItsDestructiveButton() async throws {
+        let deleted = Locked(false)
+        let window = hostingWindow(Text("Vault").confirmationDialog("Delete?", isPresented: .constant(true)) {
+            Button("Delete", role: .destructive) { deleted.set(true) }
+        })
+        try await waitUntil("the dialog is attached") { window.attachedSheet != nil }
+
+        XCTAssertEqual(AppQuit.endSheets(in: [window]), 1)
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertFalse(deleted.value)
     }
 
     func testWindowsWithoutSheetsAreLeftAlone() {
