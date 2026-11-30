@@ -393,6 +393,8 @@ final class VaultDoor: @unchecked Sendable {
     }
 
     private func changeImagePassword(from old: String, to new: String) async -> VaultError? {
+        if VaultDisk.hasInvalidPasswordCharacter(old) { return .wrongPassword }
+        if VaultDisk.hasInvalidPasswordCharacter(new) { return .passwordHasInvalidCharacters }
         let borrowed = guardLock.withLock { ownership == nil }
         if borrowed, !takeOwnership() { return .openInAnotherCopy }
         defer { if borrowed { guardLock.withLock { releaseOwnership() } } }

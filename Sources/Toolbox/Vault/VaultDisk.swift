@@ -27,6 +27,7 @@ struct VaultLocation: Equatable, Sendable {
 enum VaultError: LocalizedError, Equatable {
     case wrongPassword
     case passwordTooShort
+    case passwordHasInvalidCharacters
     case passwordsDiffer
     case alreadyExists
     case filesLeftOutside(count: Int, folder: String)
@@ -39,6 +40,7 @@ enum VaultError: LocalizedError, Equatable {
         switch self {
         case .wrongPassword: "That password doesn't open the vault."
         case .passwordTooShort: "Use at least \(Self.minimumPasswordLength) characters."
+        case .passwordHasInvalidCharacters: "Passwords can't contain line breaks."
         case .passwordsDiffer: "The two passwords don't match."
         case .alreadyExists: "A vault already exists."
         case .openInAnotherCopy: "The vault is open in another copy of Toolbox. Lock it there first."
@@ -80,8 +82,13 @@ struct VaultDisk: Sendable {
         return values?.isVolume == true
     }
 
+    static func hasInvalidPasswordCharacter(_ password: String) -> Bool {
+        password.contains { $0.isNewline || $0 == "\0" }
+    }
+
     static func validateNewPassword(_ password: String, confirmation: String) throws {
         guard password.count >= VaultError.minimumPasswordLength else { throw VaultError.passwordTooShort }
+        guard !hasInvalidPasswordCharacter(password) else { throw VaultError.passwordHasInvalidCharacters }
         guard password == confirmation else { throw VaultError.passwordsDiffer }
     }
 

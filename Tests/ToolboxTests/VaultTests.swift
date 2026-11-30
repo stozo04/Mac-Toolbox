@@ -594,6 +594,12 @@ final class VaultTests: XCTestCase {
         XCTAssertThrowsError(try VaultDisk.validateNewPassword("short", confirmation: "short")) {
             XCTAssertEqual($0 as? VaultError, .passwordTooShort)
         }
+        XCTAssertThrowsError(try VaultDisk.validateNewPassword("line1\nline2", confirmation: "line1\nline2")) {
+            XCTAssertEqual($0 as? VaultError, .passwordHasInvalidCharacters)
+        }
+        XCTAssertThrowsError(try VaultDisk.validateNewPassword("zero\0byte", confirmation: "zero\0byte")) {
+            XCTAssertEqual($0 as? VaultError, .passwordHasInvalidCharacters)
+        }
         XCTAssertThrowsError(try VaultDisk.validateNewPassword("long enough", confirmation: "different")) {
             XCTAssertEqual($0 as? VaultError, .passwordsDiffer)
         }
