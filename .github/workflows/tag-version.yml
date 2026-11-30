@@ -20,7 +20,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Tag this commit with its app version, unless the tag exists (AGENTS.md, "Versioning")
+        with:
+          fetch-depth: 0
+      - name: Tag the app version of this commit, unless the tag exists (AGENTS.md, "Versioning")
         env:
           COMMIT: ${{ github.sha }}
         run: .github/scripts/tag-version.sh "$COMMIT"
