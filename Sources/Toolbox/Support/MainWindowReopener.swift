@@ -63,7 +63,8 @@ final class MainWindowReopener: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        quitPreparation.terminateReply { [weak self] mayQuit in
+        AppQuit.delegateWasAsked()
+        return quitPreparation.terminateReply { [weak self] mayQuit in
             sender.reply(toApplicationShouldTerminate: mayQuit)
             if !mayQuit { self?.showWhyTheQuitWasRefused(sender) }
         }

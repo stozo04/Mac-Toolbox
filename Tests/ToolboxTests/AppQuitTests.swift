@@ -69,9 +69,51 @@ final class AppQuitTests: XCTestCase {
         XCTAssertFalse(deleted.value)
     }
 
+    func testQuitWithASheetOpenClosesItAndAsksTheAppDelegate() async throws {
+        let shown = SheetFlag()
+        let window = hostingWindow(QuitClosableSheetHost(flag: shown))
+        try await waitUntil("the sheet is attached") { window.attachedSheet != nil }
+        let recorder = TerminationRecorder()
+        let appDelegate = NSApplication.shared.delegate
+        NSApplication.shared.delegate = recorder
+        defer { NSApplication.shared.delegate = appDelegate }
+
+        AppQuit.quit(.shared)
+
+        try await waitUntil("the app delegate's late answer reaches AppKit") { recorder.answered }
+        XCTAssertFalse(shown.isShown)
+        XCTAssertNil(window.attachedSheet)
+    }
+
     func testWindowsWithoutSheetsAreLeftAlone() {
         let window = makeWindow()
         XCTAssertEqual(AppQuit.endSheets(in: [window]), 0)
         XCTAssertNil(window.attachedSheet)
+    }
+}
+
+private final class SheetFlag: ObservableObject {
+    @Published var isShown = true
+}
+
+private struct QuitClosableSheetHost: View {
+    @ObservedObject var flag: SheetFlag
+
+    var body: some View {
+        Text("Vault").quitClosableSheet(isPresented: $flag.isShown) { Text("Details") }
+    }
+}
+
+@MainActor
+private final class TerminationRecorder: NSObject, NSApplicationDelegate {
+    private(set) var answered = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        AppQuit.delegateWasAsked()
+        Task { @MainActor in
+            sender.reply(toApplicationShouldTerminate: false)
+            self.answered = true
+        }
+        return .terminateLater
     }
 }
