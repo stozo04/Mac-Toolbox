@@ -28,11 +28,15 @@ struct VaultLook: Hashable, Sendable {
         guard aspect.isFinite, aspect > 0,
               secondsData.count.isMultiple(of: doubleStride),
               framesData.count >= frameBytes, framesData.count.isMultiple(of: frameBytes) else { return nil }
-        let seconds: [Double] = secondsData.isEmpty ? [] : secondsData.withUnsafeBytes { raw in
-            Array(raw.bindMemory(to: Double.self))
+        var seconds = [Double](repeating: 0, count: secondsData.count / doubleStride)
+        if !seconds.isEmpty {
+            seconds.withUnsafeMutableBytes { dst in
+                secondsData.withUnsafeBytes { dst.copyMemory(from: $0) }
+            }
         }
-        let words: [UInt64] = framesData.withUnsafeBytes { raw in
-            Array(raw.bindMemory(to: UInt64.self))
+        var words = [UInt64](repeating: 0, count: framesData.count / wordStride)
+        words.withUnsafeMutableBytes { dst in
+            framesData.withUnsafeBytes { dst.copyMemory(from: $0) }
         }
         let frameCount = words.count / Self.wordsPerFrame
         guard seconds.isEmpty || seconds.count == frameCount else { return nil }

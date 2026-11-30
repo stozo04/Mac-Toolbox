@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.17.0"
+    static let current = "0.17.1"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,13 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.17.1", date: "2026-11-30", changes: [
+            .init(kind: .fixed, text: "Vault: playable video copies are never written outside the vault if the disk closes mid-check, and a failed case-only rename restores the original name."),
+            .init(kind: .fixed, text: "Vault: passwords containing line breaks are rejected before creating a vault or changing its password."),
+            .init(kind: .improved, text: "AI Models: moving a model across disks checks its full SHA-256 hash and flushes it to disk before removing the original, and keeps files safe if making the link fails."),
+            .init(kind: .fixed, text: "AI Models: malformed GGUF model headers and rapid file-watcher shutdowns can no longer crash the app."),
+            .init(kind: .improved, text: "Download Video: downloaded file paths are checked to stay inside the chosen downloads folder."),
+        ]),
         Release(version: "0.17.0", date: "2026-11-25", changes: [
             .init(kind: .new, text: "Vault checks the files you add for copies it already holds, and shows every copy side by side so you tick the ones to keep. Copies you don't keep go to the Vault's Trash; new files you don't keep stay where they were."),
             .init(kind: .new, text: "The comparison shows each copy's resolution, codec, bitrate, sound and more, marks what is better and which copy is higher quality, plays videos one at a time or together, and zooms photos together."),

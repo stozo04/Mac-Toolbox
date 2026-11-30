@@ -201,6 +201,33 @@ final class VaultSearchTests: XCTestCase {
         XCTAssertEqual(VaultTime.label(3725), "1:02:05")
     }
 
+    func testCopyPCM16HandlesEmptyAndOddByteBuffers() throws {
+        var emptyBlock: CMBlockBuffer?
+        XCTAssertEqual(CMBlockBufferCreateEmpty(allocator: nil, capacity: 0, flags: 0, blockBufferOut: &emptyBlock), kCMBlockBufferNoErr)
+        XCTAssertEqual(MediaPieces.copyPCM16(from: try XCTUnwrap(emptyBlock)), [])
+
+        var bytes: [UInt8] = [0x01, 0x00, 0xFE, 0xFF, 0x7F]
+        var oddBlock: CMBlockBuffer?
+        let status = bytes.withUnsafeMutableBytes { raw in
+            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: raw.baseAddress, blockLength: raw.count,
+                                               blockAllocator: kCFAllocatorNull, customBlockSource: nil,
+                                               offsetToData: 0, dataLength: raw.count, flags: 0, blockBufferOut: &oddBlock)
+        }
+        XCTAssertEqual(status, kCMBlockBufferNoErr)
+        XCTAssertEqual(MediaPieces.copyPCM16(from: try XCTUnwrap(oddBlock)), [1, -2])
+    }
+
+    func testVaultLookDecodesUnalignedByteSlices() throws {
+        let original = VaultLook(frames: [[1, 2, 3, 4], [5, 6, 7, 8]], seconds: [0.25, 1.0], aspect: 1.5)
+        let paddedSeconds = Data([0xAA]) + original.encodedSeconds
+        let paddedFrames = Data([0xBB]) + original.encodedFrames
+        let unalignedSeconds = paddedSeconds.dropFirst()
+        let unalignedFrames = paddedFrames.dropFirst()
+
+        let decoded = try XCTUnwrap(VaultLook(aspect: original.aspect, secondsData: unalignedSeconds, framesData: unalignedFrames))
+        XCTAssertEqual(decoded, original)
+    }
+
     @MainActor
     func testClosingAfterASearchIsQuickFromTheMainThread() async throws {
         guard let model = EmbeddingModel.locate() else { throw XCTSkip("EmbeddingGemma 2 isn't on this Mac") }

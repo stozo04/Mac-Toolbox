@@ -4,11 +4,13 @@ import Foundation
 enum VaultPlayableError: LocalizedError {
     case soundHiddenFromAVFoundation(codec: String)
     case remuxFailed(String)
+    case notMounted
 
     var errorDescription: String? {
         switch self {
         case .soundHiddenFromAVFoundation(let codec): "AVFoundation sees no sound track, but the file has \(codec) sound"
         case .remuxFailed(let reason): "Making a playable copy failed: \(reason)"
+        case .notMounted: "The vault is not open."
         }
     }
 }
@@ -45,36 +47,46 @@ enum VaultPlayable {
 
     /// The file to play and to read sound from: the playable copy when the original's sound is hidden from
     /// AVFoundation, otherwise the original.
-    static func url(for item: VaultItem, privateFolder: URL, tools: MediaTools? = MediaTools.find()) async -> URL {
-        switch await resolve(item, privateFolder: privateFolder, tools: tools) {
+    static func url(for item: VaultItem, privateFolder: URL, tools: MediaTools? = MediaTools.find(),
+                    requiresMountedVolume: Bool = true, gate: VaultWriteGate? = nil) async -> URL {
+        switch await resolve(item, privateFolder: privateFolder, tools: tools,
+                             requiresMountedVolume: requiresMountedVolume, gate: gate) {
         case .copy(let copy): copy
         case .original: item.url
         }
     }
 
-    static func resolve(_ item: VaultItem, privateFolder: URL, tools: MediaTools?) async -> Outcome {
+    static func resolve(_ item: VaultItem, privateFolder: URL, tools: MediaTools?,
+                        requiresMountedVolume: Bool = true, gate: VaultWriteGate? = nil) async -> Outcome {
         guard item.kind == .video else { return .original }
         let copy = copyURL(for: item, privateFolder: privateFolder)
         if FileManager.default.fileExists(atPath: copy.path) { return .copy(copy) }
-        guard !isSettled(item, privateFolder: privateFolder), let tools else { return .original }
-        guard let hears = await avFoundationHearsSound(item.url) else { return unanswered(item, privateFolder: privateFolder) }
+        guard !isSettled(item, privateFolder: privateFolder), let tools,
+              canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else { return .original }
+        guard let hears = await avFoundationHearsSound(item.url) else {
+            return unanswered(item, privateFolder: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate)
+        }
         if hears {
-            mark(item, privateFolder: privateFolder, as: checkedExtension)
+            mark(item, privateFolder: privateFolder, as: checkedExtension, requiresMountedVolume: requiresMountedVolume, gate: gate)
             return .original
         }
-        guard let probe = await soundStream(item.url, tools: tools) else { return unanswered(item, privateFolder: privateFolder) }
+        guard let probe = await soundStream(item.url, tools: tools) else {
+            return unanswered(item, privateFolder: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate)
+        }
         guard let codec = probe else {
-            mark(item, privateFolder: privateFolder, as: checkedExtension)
+            mark(item, privateFolder: privateFolder, as: checkedExtension, requiresMountedVolume: requiresMountedVolume, gate: gate)
             return .original
         }
         Log.info("Vault video sound hidden from AVFoundation", category: VaultLog.category,
                  VaultLog.details(VaultPlayableError.soundHiddenFromAVFoundation(codec: codec), file: item.url))
         do {
-            try await makeCopy(of: item.url, to: copy, tools: tools)
+            try await makeCopy(of: item.url, to: copy, tools: tools, requiresMountedVolume: requiresMountedVolume, gate: gate)
             return .copy(copy)
+        } catch VaultPlayableError.notMounted {
+            return .original
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return .original }
-            mark(item, privateFolder: privateFolder, as: failedExtension)
+            mark(item, privateFolder: privateFolder, as: failedExtension, requiresMountedVolume: requiresMountedVolume, gate: gate)
             VaultLog.failure("Vault playable copy failed", error, file: item.url)
             return .original
         }
@@ -82,8 +94,11 @@ enum VaultPlayable {
 
     /// A check that couldn't answer: nothing is remembered when it was cancelled, otherwise it counts as failed
     /// so the file isn't probed (and re-indexed) on every pass.
-    private static func unanswered(_ item: VaultItem, privateFolder: URL) -> Outcome {
-        if !Task.isCancelled { mark(item, privateFolder: privateFolder, as: failedExtension) }
+    private static func unanswered(_ item: VaultItem, privateFolder: URL,
+                                   requiresMountedVolume: Bool, gate: VaultWriteGate?) -> Outcome {
+        if !Task.isCancelled {
+            mark(item, privateFolder: privateFolder, as: failedExtension, requiresMountedVolume: requiresMountedVolume, gate: gate)
+        }
         return .original
     }
 
@@ -106,16 +121,18 @@ enum VaultPlayable {
     /// Reads a video's sound for search, from its playable copy when it has one. A read from the copy is recorded
     /// whether it worked or not (only cancelling is not), so search tries a copy once instead of on every pass.
     static func readSound<Piece>(of item: VaultItem, privateFolder: URL, tools: MediaTools? = MediaTools.find(),
+                                 requiresMountedVolume: Bool = true, gate: VaultWriteGate? = nil,
                                  read: (URL) async throws -> [Piece]) async throws -> [Piece] {
-        let source = await url(for: item, privateFolder: privateFolder, tools: tools)
+        let source = await url(for: item, privateFolder: privateFolder, tools: tools,
+                               requiresMountedVolume: requiresMountedVolume, gate: gate)
         guard source != item.url else { return try await read(source) }
         do {
             let pieces = try await read(source)
-            mark(item, privateFolder: privateFolder, as: soundReadExtension)
+            mark(item, privateFolder: privateFolder, as: soundReadExtension, requiresMountedVolume: requiresMountedVolume, gate: gate)
             return pieces
         } catch {
             if !(error is CancellationError), !Task.isCancelled {
-                mark(item, privateFolder: privateFolder, as: soundReadExtension)
+                mark(item, privateFolder: privateFolder, as: soundReadExtension, requiresMountedVolume: requiresMountedVolume, gate: gate)
             }
             throw error
         }
@@ -127,10 +144,35 @@ enum VaultPlayable {
         }
     }
 
-    private static func mark(_ item: VaultItem, privateFolder: URL, as ext: String) {
-        let file = record(for: item, privateFolder: privateFolder, extension: ext)
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: file.path, contents: Data())
+    private static func canWrite(in privateFolder: URL, requiresMountedVolume: Bool, gate: VaultWriteGate?) -> Bool {
+        if gate?.isClosed == true { return false }
+        return !requiresMountedVolume || VaultThumbnails.isMountedVolume(privateFolder.deletingLastPathComponent().path)
+    }
+
+    private static func ensureFolders(for privateFolder: URL) throws {
+        try createDirectoryIfNeeded(privateFolder)
+        try createDirectoryIfNeeded(folder(in: privateFolder))
+    }
+
+    private static func createDirectoryIfNeeded(_ url: URL) throws {
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw error }
+        }
+    }
+
+    private static func mark(_ item: VaultItem, privateFolder: URL, as ext: String,
+                             requiresMountedVolume: Bool, gate: VaultWriteGate?) {
+        let write = {
+            guard canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else { return }
+            let file = record(for: item, privateFolder: privateFolder, extension: ext)
+            try? ensureFolders(for: privateFolder)
+            guard FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path) else { return }
+            FileManager.default.createFile(atPath: file.path, contents: Data())
+        }
+        if let gate { gate.write(write) } else { write() }
     }
 
     /// nil when AVFoundation could not answer (the file didn't load, or the task was cancelled).
@@ -161,13 +203,31 @@ enum VaultPlayable {
          "-f", "mov", destination.path]
     }
 
-    static func makeCopy(of source: URL, to destination: URL, tools: MediaTools) async throws {
-        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+    static func makeCopy(of source: URL, to destination: URL, tools: MediaTools,
+                         requiresMountedVolume: Bool = true, gate: VaultWriteGate? = nil) async throws {
+        let privateFolder = destination.deletingLastPathComponent().deletingLastPathComponent()
+        var prepared = false
+        var preparedError: Error?
+        let prepare = {
+            guard canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else { return }
+            do {
+                try ensureFolders(for: privateFolder)
+                prepared = true
+            } catch {
+                preparedError = error
+            }
+        }
+        if let gate { gate.write(prepare) } else { prepare() }
+        if let preparedError { throw preparedError }
+        guard prepared else { throw VaultPlayableError.notMounted }
         let partial = destination.deletingLastPathComponent()
             .appendingPathComponent(partialPrefix + UUID().uuidString).appendingPathExtension(copyExtension)
         defer { try? FileManager.default.removeItem(at: partial) }
         let result = try await Shell.run(tools.ffmpeg.path, remuxArguments(from: source, to: partial), timeout: .untilCancelled)
         try Task.checkCancellation()
+        guard canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else {
+            throw VaultPlayableError.notMounted
+        }
         guard result.succeeded else {
             let scrubbed = VaultLog.hideName(of: source, in: VaultLog.hideName(of: partial, in: result.err))
             throw VaultPlayableError.remuxFailed(String(scrubbed.suffix(stderrKept)))
@@ -176,11 +236,22 @@ enum VaultPlayable {
             try Task.checkCancellation()
             throw VaultPlayableError.remuxFailed("the copy's sound still can't be read")
         }
-        do {
-            try FileManager.default.moveItem(at: partial, to: destination)
-        } catch where FileManager.default.fileExists(atPath: destination.path) {
-            return
+        var moved = false
+        var moveError: Error?
+        let finish = {
+            guard canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else { return }
+            do {
+                try FileManager.default.moveItem(at: partial, to: destination)
+                moved = true
+            } catch where FileManager.default.fileExists(atPath: destination.path) {
+                moved = true
+            } catch {
+                moveError = error
+            }
         }
+        if let gate { gate.write(finish) } else { finish() }
+        if let moveError { throw moveError }
+        guard moved else { throw VaultPlayableError.notMounted }
     }
 
     static func remove(_ items: [VaultItem], privateFolder: URL) {

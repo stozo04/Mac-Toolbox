@@ -35,14 +35,14 @@ final class VaultPlayableTests: XCTestCase {
         XCTAssertEqual(avFoundationHearsTheOriginal, false, "The fixture should reproduce the silent-video bug")
         XCTAssertTrue(VaultPlayable.needsLook(item, privateFolder: privateFolder))
 
-        let playable = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools)
+        let playable = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools, requiresMountedVolume: false)
 
         XCTAssertEqual(playable, VaultPlayable.copyURL(for: item, privateFolder: privateFolder))
         let hearsTheCopy = await VaultPlayable.avFoundationHearsSound(playable)
         XCTAssertEqual(hearsTheCopy, true)
         XCTAssertEqual(try VaultMover.sha256(item.url), before)
         XCTAssertFalse(VaultPlayable.needsLook(item, privateFolder: privateFolder))
-        let again = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools)
+        let again = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools, requiresMountedVolume: false)
         XCTAssertEqual(again, playable)
     }
 
@@ -53,7 +53,7 @@ final class VaultPlayableTests: XCTestCase {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
 
         let fromOriginal = try await MediaPieces.soundtrack(of: item.url, to: work)
-        let playable = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools)
+        let playable = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools, requiresMountedVolume: false)
         let fromCopy = try await MediaPieces.soundtrack(of: playable, to: work)
 
         XCTAssertTrue(fromOriginal.isEmpty)
@@ -65,7 +65,7 @@ final class VaultPlayableTests: XCTestCase {
         _ = try await VaultTestMedia.video(at: root.appendingPathComponent("quiet.mov"), seconds: 1)
         let item = try XCTUnwrap(VaultLibrary.items(in: root).first)
 
-        let playable = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools)
+        let playable = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools, requiresMountedVolume: false)
 
         XCTAssertEqual(playable, item.url)
         XCTAssertFalse(FileManager.default.fileExists(atPath: VaultPlayable.copyURL(for: item, privateFolder: privateFolder).path))
@@ -77,11 +77,11 @@ final class VaultPlayableTests: XCTestCase {
         let broken = MediaTools(ffmpeg: URL(fileURLWithPath: "/usr/bin/false"), ffprobe: real.ffprobe)
         let item = try placeFixture()
 
-        let first = await VaultPlayable.resolve(item, privateFolder: privateFolder, tools: broken)
+        let first = await VaultPlayable.resolve(item, privateFolder: privateFolder, tools: broken, requiresMountedVolume: false)
         XCTAssertEqual(first, .original)
         XCTAssertFalse(VaultPlayable.needsLook(item, privateFolder: privateFolder))
 
-        let second = await VaultPlayable.resolve(item, privateFolder: privateFolder, tools: real)
+        let second = await VaultPlayable.resolve(item, privateFolder: privateFolder, tools: real, requiresMountedVolume: false)
         XCTAssertEqual(second, .original)
         XCTAssertFalse(FileManager.default.fileExists(atPath: VaultPlayable.copyURL(for: item, privateFolder: privateFolder).path))
     }
@@ -93,7 +93,7 @@ final class VaultPlayableTests: XCTestCase {
 
         let outcome = await Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await VaultPlayable.resolve(item, privateFolder: folder, tools: tools)
+            return await VaultPlayable.resolve(item, privateFolder: folder, tools: tools, requiresMountedVolume: false)
         }.value
 
         XCTAssertEqual(outcome, .original)
@@ -105,8 +105,8 @@ final class VaultPlayableTests: XCTestCase {
         let item = try placeFixture()
         let folder = privateFolder
 
-        async let first = VaultPlayable.resolve(item, privateFolder: folder, tools: tools)
-        async let second = VaultPlayable.resolve(item, privateFolder: folder, tools: tools)
+        async let first = VaultPlayable.resolve(item, privateFolder: folder, tools: tools, requiresMountedVolume: false)
+        async let second = VaultPlayable.resolve(item, privateFolder: folder, tools: tools, requiresMountedVolume: false)
         let copy = VaultPlayable.copyURL(for: item, privateFolder: folder)
 
         let outcomes = await [first, second]
@@ -118,11 +118,12 @@ final class VaultPlayableTests: XCTestCase {
     func testASoundReadFromTheCopyIsTriedOnceEvenWhenItFails() async throws {
         let tools = try Self.tools()
         let item = try placeFixture()
-        _ = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools)
+        _ = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools, requiresMountedVolume: false)
         XCTAssertTrue(VaultPlayable.needsSoundRead(item, privateFolder: privateFolder))
 
         do {
-            let _: [Int] = try await VaultPlayable.readSound(of: item, privateFolder: privateFolder, tools: tools) { _ in
+            let _: [Int] = try await VaultPlayable.readSound(of: item, privateFolder: privateFolder, tools: tools,
+                                                             requiresMountedVolume: false) { _ in
                 throw CocoaError(.fileReadCorruptFile)
             }
             XCTFail("The read error should come through")
@@ -136,13 +137,37 @@ final class VaultPlayableTests: XCTestCase {
     func testACancelledSoundReadIsTriedAgain() async throws {
         let tools = try Self.tools()
         let item = try placeFixture()
-        _ = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools)
+        _ = await VaultPlayable.url(for: item, privateFolder: privateFolder, tools: tools, requiresMountedVolume: false)
 
-        let _: [Int]? = try? await VaultPlayable.readSound(of: item, privateFolder: privateFolder, tools: tools) { _ in
+        let _: [Int]? = try? await VaultPlayable.readSound(of: item, privateFolder: privateFolder, tools: tools,
+                                                           requiresMountedVolume: false) { _ in
             throw CancellationError()
         }
 
         XCTAssertTrue(VaultPlayable.needsSoundRead(item, privateFolder: privateFolder))
+    }
+
+    func testNothingIsWrittenWhenTheVaultIsNotMounted() async throws {
+        let tools = try Self.tools()
+        let item = try placeFixture()
+
+        let outcome = await VaultPlayable.resolve(item, privateFolder: privateFolder, tools: tools)
+
+        XCTAssertEqual(outcome, .original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: privateFolder.path))
+    }
+
+    func testClosedWriteGatePreventsPlayableWrites() async throws {
+        let tools = try Self.tools()
+        let item = try placeFixture()
+        let gate = VaultWriteGate()
+        gate.close()
+
+        let outcome = await VaultPlayable.resolve(item, privateFolder: privateFolder, tools: tools,
+                                                  requiresMountedVolume: false, gate: gate)
+
+        XCTAssertEqual(outcome, .original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: privateFolder.path))
     }
 
     func testCopiesOfRemovedVideosArePruned() throws {
