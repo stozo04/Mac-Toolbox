@@ -555,6 +555,26 @@ final class VaultAddDuplicatesTests: XCTestCase {
         XCTAssertEqual(model.duplicatesStore?.remembered.copies[hex], 3, "put back copies were not counted as kept again")
     }
 
+    func testKeepAllRemembersOnlyTheCopiesThatWentIn() async throws {
+        let model = try await openVault()
+        try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
+        let arriving = try copy(of: "a.png", from: model.root, as: "arriving.png")
+        let refused = try copy(of: "a.png", from: model.root, as: "refused.png")
+        model.moveFile = { file, root in
+            if file.lastPathComponent == "refused.png" { throw CocoaError(.fileWriteNoPermission) }
+            return try await VaultMover.move(file, into: root)
+        }
+
+        let review = try await addAndShowReview(model, [arriving, refused])
+        review.keepAll()
+        review.confirm()
+        try await waitUntilDone(model)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: refused.path))
+        let hex = try VaultMover.sha256(model.root.appendingPathComponent("a.png")).hexString
+        XCTAssertEqual(model.duplicatesStore?.remembered.copies[hex], 2, "a copy that never went in was counted as kept")
+    }
+
     func testADownloadQueuedDuringAnAddReviewIsCheckedOnceTheAddIsDone() async throws {
         let model = try await openVault()
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png")),

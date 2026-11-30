@@ -259,19 +259,22 @@ final class VaultModel {
         let keptDigests = await rememberedDigests(of: doomed)
         guard lockCount == generation, !isLocking else { return [] }
         var trashed: [VaultItem] = []
-        var trashNames: [VaultItem.ID: String] = [:]
+        var failed = 0
         for item in doomed {
+            // Each file is counted out of the duplicates memory as it leaves, before the next await: a lock between
+            // them would close the store and the count would stay too high.
+            guard lockCount == generation, !isLocking else { break }
             do {
-                trashNames[item.id] = try VaultTrash.move(item.url, privateFolder: privateFolder).lastPathComponent
+                let name = try VaultTrash.move(item.url, privateFolder: privateFolder).lastPathComponent
                 trashed.append(item)
+                noteCopiesLeft([item], digests: keptDigests, trashNames: [item.id: name])
                 await thumbnails?.remove(item)
             } catch {
+                failed += 1
                 VaultLog.failure("Vault trash failed", error, file: item.url)
             }
         }
-        noteCopiesLeft(trashed, digests: keptDigests, trashNames: trashNames)
         VaultPlayable.remove(trashed, privateFolder: privateFolder)
-        let failed = doomed.count - trashed.count
         if failed > 0 { message = failed == 1 ? "1 item couldn't be moved to the Trash." : "\(failed) items couldn't be moved to the Trash." }
         guard !isLocking else { return trashed }
         selection.subtract(trashed.map(\.id))
@@ -341,17 +344,19 @@ final class VaultModel {
         let keptDigests = await rememberedDigests(of: doomed)
         guard lockCount == generation, !isLocking else { return }
         var failed = 0
+        var removed: [VaultItem] = []
         for item in doomed {
+            guard lockCount == generation, !isLocking else { break }
             do {
                 try FileManager.default.removeItem(at: item.url)
+                removed.append(item)
+                noteCopiesLeft([item], digests: keptDigests)
                 await thumbnails?.remove(item)
             } catch {
                 failed += 1
                 VaultLog.failure("Vault delete failed", error, file: item.url)
             }
         }
-        let removed = doomed.filter { !FileManager.default.fileExists(atPath: $0.url.path) }
-        noteCopiesLeft(removed, digests: keptDigests)
         if failed > 0 { message = failed == 1 ? "1 item couldn't be deleted." : "\(failed) items couldn't be deleted." }
         VaultPlayable.remove(removed, privateFolder: privateFolder)
         guard !isLocking else { return }

@@ -116,14 +116,15 @@ extension VaultModel {
             group.copies.filter(\.isIncoming).forEach { moves.settled($0.item.url) }
             return
         }
-        if kept.count == group.copies.count {
-            await rememberKeptTogether(group.copies.map(\.item))
-            guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return }
-        }
+        let keepsAll = kept.count == group.copies.count
+        // Read before the moves, from where the files are now; only the copies that end up inside are remembered.
+        let keptHashes = keepsAll ? await keptDigests(of: group.copies.map(\.item)) : nil
+        if keepsAll { guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return } }
         var keptInside = group.copies.contains { !$0.isIncoming && kept.contains($0.id) }
         var arrived = 0
+        var inside = Set(group.copies.filter { !$0.isIncoming }.map(\.id))
         for copy in group.copies where copy.isIncoming {
-            guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return }
+            guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { break }
             guard kept.contains(copy.id) else {
                 moves.settled(copy.item.url)
                 tally.keptAsTheyWere += 1
@@ -132,7 +133,12 @@ extension VaultModel {
             if await moveOne(copy.item.url, id: id) != nil {
                 keptInside = true
                 arrived += 1
+                inside.insert(copy.id)
             }
+        }
+        if let keptHashes {
+            let remembered = zip(group.copies, keptHashes).filter { inside.contains($0.0.id) }
+            if remembered.count > 1 { remember(remembered.map(\.1), sizes: remembered.map(\.0.item.bytes)) }
         }
         guard moves.isCurrent(id), !Task.isCancelled, !isLocking, disk.isOpen else { return }
         let unwanted = group.copies.filter { !$0.isIncoming && !kept.contains($0.id) }.map(\.item)
@@ -147,28 +153,38 @@ extension VaultModel {
     }
 
     func rememberKeptTogether(_ copies: [VaultItem]) async {
+        guard let hashes = await keptDigests(of: copies) else { return }
+        remember(hashes, sizes: copies.map(\.bytes))
+    }
+
+    /// Nil when they couldn't be read (the person is told) or the vault locked meanwhile.
+    private func keptDigests(of copies: [VaultItem]) async -> [Data]? {
         let generation = lockCount
         let hashes: [Data]
         do {
             hashes = try await matchCache.digests(of: copies)
         } catch is CancellationError {
-            return
+            return nil
         } catch {
-            guard lockCount == generation, !isLocking, !Task.isCancelled else { return }
+            guard lockCount == generation, !isLocking, !Task.isCancelled else { return nil }
             VaultLog.failure("Vault duplicates memory failed", error)
             message = "Kept them all, but the vault couldn't remember this choice, so they may be suggested again."
-            return
+            return nil
         }
-        guard lockCount == generation, !isLocking, !Task.isCancelled else { return }
+        guard lockCount == generation, !isLocking, !Task.isCancelled else { return nil }
+        return hashes
+    }
+
+    private func remember(_ hashes: [Data], sizes: [Int64]) {
+        guard phase == .open, !isLocking else { return }
         guard let store = duplicatesStore else {
             Log.error("Vault duplicates memory unavailable", category: VaultLog.category)
             message = "Kept them all, but the vault couldn't remember this choice, so they may be suggested again."
             return
         }
         do {
-            try store.keepTogether(hashes, sizes: copies.map(\.bytes))
+            try store.keepTogether(hashes, sizes: sizes)
         } catch {
-            guard lockCount == generation, !isLocking, !Task.isCancelled else { return }
             VaultLog.failure("Vault duplicates memory failed", error)
             message = "Kept them all, but the vault couldn't remember this choice, so they may be suggested again."
         }

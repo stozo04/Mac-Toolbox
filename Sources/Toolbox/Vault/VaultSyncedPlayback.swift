@@ -21,6 +21,8 @@ final class VaultSyncedPlayback {
     @ObservationIgnored private var timeObserver: (player: AVPlayer, token: Any)?
     @ObservationIgnored private var lengths: [Double] = []
     @ObservationIgnored private var loads = 0
+    /// The latest play, pause or seek: an older play still waiting on a seek must not start its copies.
+    @ObservationIgnored private var requests = 0
     @ObservationIgnored private var lengthsLoad: Task<Void, Never>?
 
     /// Time for every player to get its first frames ready, so they all start on the same host clock tick.
@@ -56,32 +58,47 @@ final class VaultSyncedPlayback {
 
     /// Plays or pauses the copy at `index` on its own. While all play together, it switches to that copy alone.
     func togglePlay(only index: Int) {
-        if isPlaying && solo != nil { pause() } else { Task { await play(only: index) } }
+        if isPlaying && solo != nil { pause() } else { startPlaying(only: index) }
     }
 
     /// Plays or pauses every copy together. While one plays alone, it switches to all of them.
     func togglePlayAll() {
-        if isPlaying && solo == nil { pause() } else { Task { await play(only: nil) } }
+        if isPlaying && solo == nil { pause() } else { startPlaying(only: nil) }
     }
 
     /// While one copy plays on its own, selecting another carries on with that one from the same moment.
     func follow(_ index: Int) {
         guard isPlaying, solo != nil, solo != index else { return }
-        Task { await play(only: index) }
+        startPlaying(only: index)
     }
 
     func play(only index: Int?) async {
+        await play(only: index, request: newRequest())
+    }
+
+    /// Takes its turn now, not when the task runs, so a pause made right after it still wins.
+    private func startPlaying(only index: Int?) {
+        let request = newRequest()
+        Task { await play(only: index, request: request) }
+    }
+
+    private func newRequest() -> Int {
+        requests += 1
+        return requests
+    }
+
+    private func play(only index: Int?, request: Int) async {
         guard !players.isEmpty else { return }
         let load = loads
         await lengthsLoad?.value
-        guard load == loads else { return }
+        guard load == loads, request == requests else { return }
         stop()
         let chosen = index.flatMap { players.indices.contains($0) ? [$0] : nil } ?? Array(players.indices)
         let watched = chosen.max { (lengths.dropFirst($0).first ?? 0) < (lengths.dropFirst($1).first ?? 0) } ?? 0
         let watchedEnd = lengths.dropFirst(watched).first ?? length
         if watchedEnd > 0, position >= watchedEnd - Self.endSlack { position = 0 }
         await syncToPosition()
-        guard load == loads else { return }
+        guard load == loads, request == requests else { return }
         solo = index
         if let index { soundFrom = index } else { applySound() }
         observe(watched)
@@ -102,16 +119,18 @@ final class VaultSyncedPlayback {
 
     /// Every copy stops and lines up at the same moment, so the next play starts them together.
     func pause() {
+        _ = newRequest()
         stop()
         Task { await syncToPosition() }
     }
 
     func seek(to seconds: Double) async {
         let wasPlaying = isPlaying
+        let request = newRequest()
         stop()
         position = seconds
         await syncToPosition()
-        if wasPlaying { await play(only: solo) }
+        if wasPlaying, request == requests { await play(only: solo, request: request) }
     }
 
     func release() {

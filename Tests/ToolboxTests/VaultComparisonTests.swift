@@ -237,4 +237,26 @@ final class VaultComparisonTests: XCTestCase {
         try await waitUntil(timeout: .seconds(10), "Play All went past the short copy's end") { playback.position > 1.5 }
         XCTAssertTrue(playback.isPlaying, "Play All stopped at the short first copy's end")
     }
+
+    func testAPauseRightAfterTwoPlaysLeavesEveryCopyStopped() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vault-playback-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("first.mp4"), scene: .stripes,
+                                                        seconds: 3, width: 160, height: 160, bitrate: 300_000)
+        let second = try await VaultTestMedia.sceneVideo(at: dir.appendingPathComponent("second.mp4"), scene: .stripes,
+                                                         seconds: 3, width: 160, height: 160, bitrate: 300_000)
+        let playback = VaultSyncedPlayback()
+        defer { playback.release() }
+        playback.load([first, second])
+        try await waitUntil(timeout: .seconds(10), "lengths loaded") { playback.isReady }
+
+        playback.togglePlay(only: 0)
+        playback.togglePlayAll()
+        playback.pause()
+        try await pause(for: .milliseconds(800), because: "a play still waiting on its seek would have started a copy by now")
+
+        XCTAssertFalse(playback.isPlaying)
+        XCTAssertTrue(playback.players.allSatisfy { $0.rate == 0 }, "a copy kept playing after the pause")
+    }
 }
