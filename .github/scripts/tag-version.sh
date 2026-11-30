@@ -63,5 +63,5 @@ if git push "$REMOTE" "$TARGET:$REF"; then
 fi
 
 EXISTING="$(tagged_commit)"
-[ -n "$EXISTING" ] || error "Could not push $TAG to $REMOTE."
+[ -n "$EXISTING" ] || error "Could not push $TAG to $REMOTE. If this token may not create it, push it from a Mac: git push $REMOTE $TARGET:$REF"
 echo "$TAG was created on $REMOTE (at $EXISTING) while this ran; nothing to do."
