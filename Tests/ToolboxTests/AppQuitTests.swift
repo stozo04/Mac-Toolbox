@@ -99,11 +99,22 @@ final class AppQuitTests: XCTestCase {
     private func quitFromTheRunLoop() {
         let quit = Timer(timeInterval: 0, repeats: false) { _ in
             MainActor.assumeIsolated {
-                AppQuit.closeSheets(in: .shared)
-                NSApplication.shared.terminate(nil)
+                AppQuit.terminate(.shared) { NSApplication.shared.terminate(nil) }
             }
         }
         RunLoop.main.add(quit, forMode: .common)
+    }
+
+    func testAConfirmationDialogEndedForQuitStaysClosed() async throws {
+        let shown = SheetFlag()
+        let window = hostingWindow(ConfirmationDialogHost(flag: shown))
+        try await waitUntil("the dialog is attached") { window.attachedSheet != nil }
+
+        AppQuit.closeSheets(in: .shared)
+
+        try await waitUntil("SwiftUI clears the dialog's binding") { !shown.isShown }
+        try await pause(for: .milliseconds(500), because: "SwiftUI would put a dialog it still thinks is shown back")
+        XCTAssertNil(window.attachedSheet)
     }
 
     func testWindowsWithoutSheetsAreLeftAlone() {
@@ -125,6 +136,14 @@ private struct QuitClosableSheetHost: View {
     }
 }
 
+private struct ConfirmationDialogHost: View {
+    @ObservedObject var flag: SheetFlag
+
+    var body: some View {
+        Text("Vault").confirmationDialog("Delete?", isPresented: $flag.isShown) { Button("Delete", role: .destructive) {} }
+    }
+}
+
 @MainActor
 private final class TerminationRecorder: NSObject, NSApplicationDelegate {
     private(set) var answered = false
@@ -132,6 +151,7 @@ private final class TerminationRecorder: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         AppQuit.delegateWasAsked()
         Task { @MainActor in
+            AppQuit.delegateAnswered()
             sender.reply(toApplicationShouldTerminate: false)
             self.answered = true
         }

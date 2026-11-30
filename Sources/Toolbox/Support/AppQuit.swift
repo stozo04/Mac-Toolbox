@@ -6,9 +6,7 @@ import SwiftUI
 /// and logging out send the quit Apple Event, which AppKit handles in `_handleAEQuit` without calling `terminate`.
 final class ToolboxApplication: NSApplication {
     override func terminate(_ sender: Any?) {
-        MainActor.assumeIsolated { _ = AppQuit.closeSheets(in: self) }
-        super.terminate(sender)
-        MainActor.assumeIsolated { AppQuit.reportIfDropped(by: self) }
+        MainActor.assumeIsolated { AppQuit.terminate(self) { super.terminate(sender) } }
     }
 }
 
@@ -26,9 +24,7 @@ final class QuitEventForwarder: NSObject {
     @objc func handleQuit(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
         let app = NSApplication.shared
         guard app.responds(to: Self.appKitHandler) else { return app.terminate(nil) }
-        AppQuit.closeSheets(in: app)
-        app.perform(Self.appKitHandler)
-        AppQuit.reportIfDropped(by: app)
+        AppQuit.terminate(app) { app.perform(Self.appKitHandler) }
     }
 }
 
@@ -36,23 +32,33 @@ final class QuitEventForwarder: NSObject {
 enum AppQuit {
     static let willQuit = Notification.Name("ToolboxWillQuit")
     private static var delegateAsked = false
+    private static var answerPending = false
 
-    static func delegateWasAsked() { delegateAsked = true }
+    static func delegateWasAsked() {
+        delegateAsked = true
+        answerPending = true
+    }
+
+    static func delegateAnswered() { answerPending = false }
+
+    /// A second quit while the delegate is still deciding is ignored by AppKit on purpose, so it is not reported.
+    static func terminate(_ app: NSApplication, appKitQuit: () -> Void) {
+        guard !answerPending else { return appKitQuit() }
+        delegateAsked = false
+        closeSheets(in: app)
+        appKitQuit()
+        guard !delegateAsked else { return }
+        Log.error("Quit did not reach the app delegate", category: "app", ["windows_with_sheets": "\(windowsWithSheets(app))"])
+    }
 
     /// SwiftUI puts back a sheet whose binding still says it is shown, so the bindings are cleared before AppKit ends it.
     @discardableResult
     static func closeSheets(in app: NSApplication) -> Int {
-        delegateAsked = false
         guard windowsWithSheets(app) > 0 else { return 0 }
         NotificationCenter.default.post(name: willQuit, object: nil)
         let ended = endSheets(in: app.windows)
         Log.info("Closed open sheets to quit", category: "app", ["sheets": "\(ended)"])
         return ended
-    }
-
-    static func reportIfDropped(by app: NSApplication) {
-        guard !delegateAsked else { return }
-        Log.error("Quit did not reach the app delegate", category: "app", ["windows_with_sheets": "\(windowsWithSheets(app))"])
     }
 
     static func checkInstalled(_ app: NSApplication) {
