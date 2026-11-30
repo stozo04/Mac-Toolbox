@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import CryptoKit
 import Foundation
@@ -10,6 +11,8 @@ enum VaultMoveError: LocalizedError, Equatable {
     case notDownloaded
     case alreadyInVault
     case link
+    case holdsOnlySound(named: String)
+    case notOpenable
     case copyDiffers
     case interrupted
     case changedWhileMoving
@@ -32,6 +35,8 @@ enum VaultMoveError: LocalizedError, Equatable {
         case .notDownloaded: "It's in iCloud and not downloaded to this Mac yet."
         case .alreadyInVault: "It's already in the vault."
         case .link: "It's a link to a file stored somewhere else. Add the file itself."
+        case .holdsOnlySound(let named): "It's named .\(named) but holds only sound, not a photo or video, so it wasn't added."
+        case .notOpenable: "It can't be opened as a photo or video, so it wasn't added. It may be damaged or have the wrong file extension."
         case .changedWhileMoving: "It changed while it was being moved, so the original was kept. Try again."
         case .interrupted: "Moving stopped when the vault locked, so the original was kept."
         case .copyDiffers: "The copy in the vault didn't match the original, so the original was kept."
@@ -87,6 +92,7 @@ enum VaultMover {
     @concurrent static func move(_ source: URL, into vaultRoot: URL, requiresMountedVolume: Bool = true,
                                  flush: @Sendable (URL) throws -> Void = flushToDisk) async throws -> URL {
         try check(source, vaultRoot: vaultRoot)
+        try await requireOpens(source)
         let vaultVolume = try requiresMountedVolume ? mountedVolume(at: vaultRoot) : nil
         let before = try fingerprint(source)
         let destination = uniqueDestination(for: visibleName(source.lastPathComponent), in: vaultRoot)
@@ -216,6 +222,18 @@ enum VaultMover {
         guard try fileSize(copy) == fileSize(original), try sha256(copy) == sha256(original) else {
             throw VaultMoveError.copyDiffers
         }
+    }
+
+    static func requireOpens(_ source: URL) async throws {
+        if await opens(source) { return }
+        throw holdsSound(source) ? VaultMoveError.holdsOnlySound(named: source.pathExtension.lowercased()) : VaultMoveError.notOpenable
+    }
+
+    private static func holdsSound(_ url: URL) -> Bool {
+        var file: AudioFileID?
+        guard AudioFileOpenURL(url as CFURL, .readPermission, 0, &file) == noErr, let file else { return false }
+        AudioFileClose(file)
+        return true
     }
 
     static func isLink(_ url: URL) -> Bool {

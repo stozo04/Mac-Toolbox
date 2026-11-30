@@ -97,6 +97,20 @@ final class VaultAddDuplicatesTests: XCTestCase {
         XCTAssertEqual(model.notice, "1 added, 0 replaced with a better copy, 1 kept as they were, 0 kept both")
     }
 
+    func testIdenticalFilesTheVaultCannotOpenAreRefusedWithoutBeingCompared() async throws {
+        let model = try await openVault()
+        let first = try VaultTestMedia.sound(at: source.appendingPathComponent("a.mp4"))
+        let second = try copy(of: "a.mp4", from: source, as: "b.mp4")
+
+        try await addAndSettle(model, [first, second])
+
+        XCTAssertNil(model.notice, "files that cannot go in were offered as copies of each other")
+        XCTAssertEqual(model.moveFailures.map(\.name), ["a.mp4", "b.mp4"])
+        XCTAssertEqual(Set(model.moveFailures.map(\.reason)), [VaultMoveError.holdsOnlySound(named: "mp4").localizedDescription])
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.path) && FileManager.default.fileExists(atPath: second.path))
+    }
+
     func testCancellingLeavesEveryFileNotReachedWhereItWasWithoutCallingItAFailure() async throws {
         let model = try await openVault()
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])

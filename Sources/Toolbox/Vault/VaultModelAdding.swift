@@ -73,7 +73,11 @@ extension VaultModel {
     }
 
     private func duplicatesOfIncoming(_ files: [URL]) async -> [VaultDuplicates.Group] {
-        let incoming = files.filter { (try? VaultMover.check($0, vaultRoot: root)) != nil }.compactMap(VaultLibrary.item(at:))
+        var incoming: [VaultItem] = []
+        for file in files where (try? VaultMover.check(file, vaultRoot: root)) != nil {
+            guard await VaultMover.opens(file), let item = VaultLibrary.item(at: file) else { continue }
+            incoming.append(item)
+        }
         guard !incoming.isEmpty else { return [] }
         let vault = items
         let lengths = await lengths(of: vault + incoming)
