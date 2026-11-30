@@ -213,7 +213,6 @@ extension VaultModel {
                 if outcome.done { carriedOut.insert(number) }
             }
             comparison.end()
-            if self.comparison === comparison { self.comparison = nil }
             await comparison.waitForLoad()
             if lockCount == generation, !isLocking {
                 await whenDone(carriedOut)
@@ -221,6 +220,7 @@ extension VaultModel {
                 if mode == .duplicates { findDuplicates() }
                 moves.end()
             }
+            if self.comparison === comparison { self.comparison = nil }
         }
     }
 
