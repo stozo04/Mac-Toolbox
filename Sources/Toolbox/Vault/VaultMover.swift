@@ -36,7 +36,7 @@ enum VaultMoveError: LocalizedError, Equatable {
         case .alreadyInVault: "It's already in the vault."
         case .link: "It's a link to a file stored somewhere else. Add the file itself."
         case .holdsOnlySound(let named): "It's named .\(named) but holds only sound, not a photo or video, so it wasn't added."
-        case .notOpenable: "It can't be opened as a photo or video, so it wasn't added. It may be damaged or have the wrong file extension."
+        case .notOpenable: "This Mac can't open it as a photo or video, so it wasn't added. It may be a format macOS can't play, damaged, or have the wrong file extension."
         case .changedWhileMoving: "It changed while it was being moved, so the original was kept. Try again."
         case .interrupted: "Moving stopped when the vault locked, so the original was kept."
         case .copyDiffers: "The copy in the vault didn't match the original, so the original was kept."

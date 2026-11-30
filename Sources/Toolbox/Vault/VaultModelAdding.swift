@@ -75,6 +75,7 @@ extension VaultModel {
     private func duplicatesOfIncoming(_ files: [URL]) async -> [VaultDuplicates.Group] {
         var incoming: [VaultItem] = []
         for file in files where (try? VaultMover.check(file, vaultRoot: root)) != nil {
+            if Task.isCancelled { return [] }
             guard await VaultMover.opens(file), let item = VaultLibrary.item(at: file) else { continue }
             incoming.append(item)
         }
