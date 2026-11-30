@@ -211,6 +211,7 @@ final class VaultDoorTests: XCTestCase {
         let stand = DoorStandIn()
         let door = try await makeOpenDoor(in: folder("stuck-eject"), tool: stand.tool, bounds: VaultDoor.Bounds(lockStep: 3))
         stand.play("eject", as: .hangs)
+        stand.play("detach", as: .realWithRoomToFinish)
 
         let locked = await door.lock()
 
