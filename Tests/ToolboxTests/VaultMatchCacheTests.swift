@@ -299,4 +299,24 @@ final class VaultMatchCacheTests: XCTestCase {
         XCTAssertEqual(Set(after.keys), ["p2.png"])
         XCTAssertEqual(after["p2.png"], moved, "the renamed file kept the gone file's look")
     }
+
+    func testKeptCopySizePersistsAcrossReopenAndPutBack() throws {
+        let store = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
+        let digest = Data([9, 8, 7, 6])
+        let hex = digest.hexString
+        try store.keepTogether([digest, digest], sizes: [1234, 1234])
+        XCTAssertTrue(store.remembered.couldMatchKeptCopy(bytes: 1234))
+        XCTAssertFalse(store.remembered.couldMatchKeptCopy(bytes: 9999))
+        store.close()
+
+        let reopened = try VaultDistinctPairs(privateFolder: root.appendingPathComponent(".toolbox"))
+        XCTAssertTrue(reopened.remembered.couldMatchKeptCopy(bytes: 1234))
+        XCTAssertFalse(reopened.remembered.couldMatchKeptCopy(bytes: 9999))
+        try reopened.lowerKeptCopies(by: [hex: 2])
+        try reopened.noteTrashed(["a.png": hex, "b.png": hex], sizesByName: ["a.png": 1234, "b.png": 1234])
+        try reopened.settleTrashed(names: ["a.png", "b.png"], putBack: true)
+        XCTAssertTrue(reopened.remembered.couldMatchKeptCopy(bytes: 1234))
+        XCTAssertFalse(reopened.remembered.couldMatchKeptCopy(bytes: 9999))
+        reopened.close()
+    }
 }

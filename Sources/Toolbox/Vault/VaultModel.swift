@@ -84,6 +84,7 @@ final class VaultModel {
     private var lengthTasks: [(id: UUID, items: Set<VaultItem>, task: Task<Void, Never>)] = []
     var openGeneration = 0
     @ObservationIgnored var moveFile: @Sendable (_ file: URL, _ vaultRoot: URL) async throws -> URL = { try await VaultMover.move($0, into: $1) }
+    @ObservationIgnored var readDurations: @Sendable ([VaultItem]) async -> [VaultItem: Double] = { await VaultBrowse.durations(of: $0) }
     @ObservationIgnored private(set) var libraryReloads = 0
     private static let typingPause: Duration = .milliseconds(250)
 
@@ -316,12 +317,12 @@ final class VaultModel {
         let generation = openGeneration
         let id = UUID()
         let task = Task {
-            let found = await VaultBrowse.durations(of: missing)
+            let found = await readDurations(missing)
             guard generation == openGeneration else { return }
             lengthTasks.removeAll { $0.id == id }
             lengthsInFlight.subtract(missingSet)
             durations.merge(found) { _, new in new }
-            unreadableLengths.formUnion(missing.filter { found[$0] == nil })
+            if !Task.isCancelled { unreadableLengths.formUnion(missing.filter { found[$0] == nil }) }
         }
         lengthTasks.append((id, missingSet, task))
     }
@@ -674,11 +675,11 @@ extension VaultModel {
         let inVaultMissing = missing.filter { present.contains($0) }
         lengthsInFlight.formUnion(inVaultMissing)
         let generation = openGeneration
-        let found = await VaultBrowse.durations(of: missing)
+        let found = await readDurations(missing)
         guard generation == openGeneration else { return found }
         lengthsInFlight.subtract(inVaultMissing)
         durations.merge(found.filter { present.contains($0.key) }) { _, new in new }
-        unreadableLengths.formUnion(inVaultMissing.filter { found[$0] == nil })
+        if !Task.isCancelled { unreadableLengths.formUnion(inVaultMissing.filter { found[$0] == nil }) }
         return durations.merging(found) { _, new in new }
     }
 

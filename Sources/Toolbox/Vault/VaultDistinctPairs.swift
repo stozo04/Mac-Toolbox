@@ -37,6 +37,8 @@ final class VaultDistinctPairs {
         var pairs: Set<Key> = []
         /// Digest in hex → how many identical copies were kept together.
         var copies: [String: Int] = [:]
+        /// Digest in hex → byte size (-1 when unknown, e.g. from an earlier schema).
+        var copySizes: [String: Int64] = [:]
 
         var isEmpty: Bool { pairs.isEmpty && copies.isEmpty }
 
@@ -44,6 +46,15 @@ final class VaultDistinctPairs {
         func hides(_ a: Data, _ b: Data, count: Int) -> Bool {
             guard a == b else { return pairs.contains(Key(a, b)) }
             return (copies[a.hexString] ?? 0) >= count
+        }
+
+        /// True when a file of `bytes` could match a remembered identical copy (or any legacy entry has unknown size).
+        func couldMatchKeptCopy(bytes: Int64) -> Bool {
+            guard !copies.isEmpty else { return false }
+            return copies.keys.contains { digest in
+                guard let known = copySizes[digest], known >= 0 else { return true }
+                return known == bytes
+            }
         }
     }
 
@@ -59,29 +70,52 @@ final class VaultDistinctPairs {
         try database.execute("""
             CREATE TABLE IF NOT EXISTS distinct_pairs(first TEXT NOT NULL, second TEXT NOT NULL, decided REAL NOT NULL,
                                                       PRIMARY KEY(first, second));
-            CREATE TABLE IF NOT EXISTS kept_copies(digest TEXT PRIMARY KEY, copies INTEGER NOT NULL, decided REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS kept_copies(digest TEXT PRIMARY KEY, copies INTEGER NOT NULL, decided REAL NOT NULL,
+                                                   bytes INTEGER NOT NULL DEFAULT -1);
             CREATE TABLE IF NOT EXISTS pending_reviews(path TEXT PRIMARY KEY, queued REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS cached_looks(path TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified REAL NOT NULL,
                                                     aspect REAL NOT NULL, seconds BLOB NOT NULL, frames BLOB NOT NULL);
-            CREATE TABLE IF NOT EXISTS trashed_kept_copies(name TEXT PRIMARY KEY, digest TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS trashed_kept_copies(name TEXT PRIMARY KEY, digest TEXT NOT NULL,
+                                                           bytes INTEGER NOT NULL DEFAULT -1);
             """)
+        try Self.ensureBytesColumn(in: "kept_copies", database: database)
+        try Self.ensureBytesColumn(in: "trashed_kept_copies", database: database)
         var found = Remembered()
         try database.query("SELECT first, second FROM distinct_pairs") { row in
             found.pairs.insert(Key(first: SQLiteDatabase.text(row, 0), second: SQLiteDatabase.text(row, 1)))
         }
-        try database.query("SELECT digest, copies FROM kept_copies") { row in
-            found.copies[SQLiteDatabase.text(row, 0)] = Int(sqlite3_column_int64(row, 1))
+        try database.query("SELECT digest, copies, bytes FROM kept_copies") { row in
+            let digest = SQLiteDatabase.text(row, 0)
+            found.copies[digest] = Int(sqlite3_column_int64(row, 1))
+            found.copySizes[digest] = sqlite3_column_int64(row, 2)
         }
         remembered = found
+    }
+
+    private static func ensureBytesColumn(in table: String, database: SQLiteDatabase) throws {
+        var hasBytes = false
+        try database.query("PRAGMA table_info(\(table))") { row in
+            if SQLiteDatabase.text(row, 1) == "bytes" { hasBytes = true }
+        }
+        if !hasBytes {
+            try database.execute("ALTER TABLE \(table) ADD COLUMN bytes INTEGER NOT NULL DEFAULT -1")
+        }
     }
 
     func close() { database.close() }
 
     /// Remembers a set kept whole: every pair of different files, and for identical files how many were kept.
-    func keepTogether(_ digests: [Data]) throws {
+    func keepTogether(_ digests: [Data], sizes: [Int64] = []) throws {
         let keys = Set(digests.indices.flatMap { i in digests[(i + 1)...].map { (digests[i], $0) } }
             .filter { $0.0 != $0.1 }.map { Key($0.0, $0.1) })
-        let counts = Dictionary(grouping: digests.map(\.hexString), by: { $0 }).mapValues(\.count).filter { $0.value > 1 }
+        var counts: [String: Int] = [:]
+        var sizeByDigest: [String: Int64] = [:]
+        for (index, digest) in digests.enumerated() {
+            let hex = digest.hexString
+            counts[hex, default: 0] += 1
+            if index < sizes.count { sizeByDigest[hex] = sizes[index] }
+        }
+        counts = counts.filter { $0.value > 1 }
         let now = Date().timeIntervalSince1970
         try database.inTransaction {
             for key in keys {
@@ -92,18 +126,27 @@ final class VaultDistinctPairs {
                 }
             }
             for (digest, copies) in counts {
+                let bytes = sizeByDigest[digest] ?? -1
                 try database.run("""
-                    INSERT INTO kept_copies(digest, copies, decided) VALUES (?, ?, ?)
-                    ON CONFLICT(digest) DO UPDATE SET copies = max(copies, excluded.copies), decided = excluded.decided
+                    INSERT INTO kept_copies(digest, copies, decided, bytes) VALUES (?, ?, ?, ?)
+                    ON CONFLICT(digest) DO UPDATE SET
+                        copies = max(copies, excluded.copies),
+                        decided = excluded.decided,
+                        bytes = CASE WHEN excluded.bytes >= 0 THEN excluded.bytes ELSE kept_copies.bytes END
                     """) { statement in
                     SQLiteDatabase.bind(statement, 1, digest)
                     sqlite3_bind_int64(statement, 2, Int64(copies))
                     sqlite3_bind_double(statement, 3, now)
+                    sqlite3_bind_int64(statement, 4, bytes)
                 }
             }
         }
         remembered.pairs.formUnion(keys)
         remembered.copies.merge(counts) { max($0, $1) }
+        for digest in counts.keys {
+            let bytes = sizeByDigest[digest] ?? -1
+            if bytes >= 0 || remembered.copySizes[digest] == nil { remembered.copySizes[digest] = bytes }
+        }
     }
 
     /// Lowers the remembered copy count when copies leave the vault (deleted or moved to Trash). A count of 1 hides
@@ -131,6 +174,7 @@ final class VaultDistinctPairs {
         for (digest, remaining) in affected {
             if remaining <= 0 {
                 remembered.copies.removeValue(forKey: digest)
+                remembered.copySizes.removeValue(forKey: digest)
             } else {
                 remembered.copies[digest] = remaining
             }
@@ -138,13 +182,15 @@ final class VaultDistinctPairs {
     }
 
     /// Names in the vault's Trash → digests of remembered identical copies, so Put Back can count them again.
-    func noteTrashed(_ digestsByName: [String: String]) throws {
+    func noteTrashed(_ digestsByName: [String: String], sizesByName: [String: Int64] = [:]) throws {
         guard !digestsByName.isEmpty else { return }
         try database.inTransaction {
             for (name, digest) in digestsByName {
-                try database.run("INSERT OR REPLACE INTO trashed_kept_copies(name, digest) VALUES (?, ?)") { statement in
+                let bytes = sizesByName[name] ?? remembered.copySizes[digest] ?? -1
+                try database.run("INSERT OR REPLACE INTO trashed_kept_copies(name, digest, bytes) VALUES (?, ?, ?)") { statement in
                     SQLiteDatabase.bind(statement, 1, name)
                     SQLiteDatabase.bind(statement, 2, digest)
+                    sqlite3_bind_int64(statement, 3, bytes)
                 }
             }
         }
@@ -154,8 +200,13 @@ final class VaultDistinctPairs {
     func settleTrashed(names: Set<String>, putBack: Bool) throws {
         guard !names.isEmpty else { return }
         var returned: [String: Int] = [:]
-        try database.query("SELECT name, digest FROM trashed_kept_copies") { row in
-            if names.contains(SQLiteDatabase.text(row, 0)) { returned[SQLiteDatabase.text(row, 1), default: 0] += 1 }
+        var returnedSizes: [String: Int64] = [:]
+        try database.query("SELECT name, digest, bytes FROM trashed_kept_copies") { row in
+            guard names.contains(SQLiteDatabase.text(row, 0)) else { return }
+            let digest = SQLiteDatabase.text(row, 1)
+            let bytes = sqlite3_column_int64(row, 2)
+            returned[digest, default: 0] += 1
+            if bytes >= 0 { returnedSizes[digest] = bytes }
         }
         let now = Date().timeIntervalSince1970
         try database.inTransaction {
@@ -164,18 +215,27 @@ final class VaultDistinctPairs {
             }
             guard putBack else { return }
             for (digest, count) in returned {
+                let bytes = returnedSizes[digest] ?? -1
                 try database.run("""
-                    INSERT INTO kept_copies(digest, copies, decided) VALUES (?, ?, ?)
-                    ON CONFLICT(digest) DO UPDATE SET copies = copies + excluded.copies, decided = excluded.decided
+                    INSERT INTO kept_copies(digest, copies, decided, bytes) VALUES (?, ?, ?, ?)
+                    ON CONFLICT(digest) DO UPDATE SET
+                        copies = copies + excluded.copies,
+                        decided = excluded.decided,
+                        bytes = CASE WHEN excluded.bytes >= 0 THEN excluded.bytes ELSE kept_copies.bytes END
                     """) { statement in
                     SQLiteDatabase.bind(statement, 1, digest)
                     sqlite3_bind_int64(statement, 2, Int64(count))
                     sqlite3_bind_double(statement, 3, now)
+                    sqlite3_bind_int64(statement, 4, bytes)
                 }
             }
         }
         guard putBack else { return }
-        for (digest, count) in returned { remembered.copies[digest, default: 0] += count }
+        for (digest, count) in returned {
+            remembered.copies[digest, default: 0] += count
+            let bytes = returnedSizes[digest] ?? -1
+            if bytes >= 0 || remembered.copySizes[digest] == nil { remembered.copySizes[digest] = bytes }
+        }
     }
 
     func queueReview(path: String) throws {
@@ -252,6 +312,15 @@ final class VaultDistinctPairs {
             try database.run("UPDATE cached_looks SET path = ? WHERE path = ?") { statement in
                 SQLiteDatabase.bind(statement, 1, newPath)
                 SQLiteDatabase.bind(statement, 2, oldPath)
+            }
+        }
+    }
+
+    func removeCachedLooks(at paths: [String]) throws {
+        guard !paths.isEmpty else { return }
+        try database.inTransaction {
+            for path in paths {
+                try database.run("DELETE FROM cached_looks WHERE path = ?") { SQLiteDatabase.bind($0, 1, path) }
             }
         }
     }

@@ -71,6 +71,15 @@ final class VaultMatchCache {
         if let date = stamps.removeValue(forKey: old) { stamps[new] = date }
     }
 
+    func remove(_ items: [VaultItem], paths: [String]) {
+        for item in items {
+            digests.removeValue(forKey: item)
+            looks.removeValue(forKey: item)
+            stamps.removeValue(forKey: item)
+        }
+        for path in paths { diskLooks?.removeValue(forKey: path) }
+    }
+
     func forget() {
         forgets += 1
         digests = [:]

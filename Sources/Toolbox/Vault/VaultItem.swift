@@ -44,9 +44,8 @@ enum VaultLibrary {
 
     /// Where `file` sits inside `root`, the same whichever way either path spells /var or /tmp. Nil when it is outside.
     static func relativePath(of file: URL, in root: URL) -> String? {
-        let rootPath = root.resolvingSymlinksInPath().path + "/"
-        let filePath = file.resolvingSymlinksInPath().path
-        return filePath.hasPrefix(rootPath) ? String(filePath.dropFirst(rootPath.count)) : nil
+        relativePath(of: file, rawRoot: root.standardizedFileURL.path + "/",
+                     resolvedRoot: root.resolvingSymlinksInPath().path + "/")
     }
 
     /// Maps every item inside `root` by its relative path, resolving `root` once instead of per item.
@@ -67,7 +66,7 @@ enum VaultLibrary {
         let path = file.standardizedFileURL.path
         if path.hasPrefix(resolvedRoot) { return String(path.dropFirst(resolvedRoot.count)) }
         if path.hasPrefix(rawRoot) { return String(path.dropFirst(rawRoot.count)) }
-        let resolved = file.resolvingSymlinksInPath().path
+        let resolved = file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent).path
         return resolved.hasPrefix(resolvedRoot) ? String(resolved.dropFirst(resolvedRoot.count)) : nil
     }
 

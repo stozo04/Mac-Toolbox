@@ -128,11 +128,13 @@ extension VaultModel {
         }
     }
 
-    /// Reads digests before items leave the vault, only when identical copies are remembered, so we can lower their counts.
+    /// Reads digests before items leave the vault, hashing only items whose byte size matches a remembered identical copy.
     func rememberedDigests(of items: [VaultItem]) async -> [VaultItem.ID: String] {
         guard let store = duplicatesStore, !store.remembered.copies.isEmpty else { return [:] }
+        let candidates = items.filter { store.remembered.couldMatchKeptCopy(bytes: $0.bytes) }
+        guard !candidates.isEmpty else { return [:] }
         var found: [VaultItem.ID: String] = [:]
-        for item in items {
+        for item in candidates {
             do {
                 if let digest = try await matchCache.digests(of: [item]).first {
                     let hex = digest.hexString
@@ -147,20 +149,32 @@ extension VaultModel {
         return found
     }
 
+    /// Removes cached looks for items leaving the vault, and lowers remembered identical-copy counts.
     /// `trashNames`: where each item went in the vault's Trash, for copies that can still be put back.
     func noteCopiesLeft(_ items: [VaultItem], digests: [VaultItem.ID: String], trashNames: [VaultItem.ID: String] = [:]) {
-        guard !digests.isEmpty, !items.isEmpty, let store = duplicatesStore else { return }
+        guard !items.isEmpty else { return }
+        let rawRoot = root.standardizedFileURL.path + "/"
+        let resolvedRoot = root.resolvingSymlinksInPath().path + "/"
+        let paths = items.compactMap { VaultLibrary.relativePath(of: $0.url, rawRoot: rawRoot, resolvedRoot: resolvedRoot) }
+        matchCache.remove(items, paths: paths)
+        guard let store = duplicatesStore else { return }
         var counts: [String: Int] = [:]
         var trashed: [String: String] = [:]
+        var trashedSizes: [String: Int64] = [:]
         for item in items {
             guard let hex = digests[item.id] else { continue }
             counts[hex, default: 0] += 1
-            if let name = trashNames[item.id] { trashed[name] = hex }
+            if let name = trashNames[item.id] {
+                trashed[name] = hex
+                trashedSizes[name] = item.bytes
+            }
         }
-        guard !counts.isEmpty else { return }
         do {
-            try store.lowerKeptCopies(by: counts)
-            try store.noteTrashed(trashed)
+            try store.removeCachedLooks(at: paths)
+            if !counts.isEmpty {
+                try store.lowerKeptCopies(by: counts)
+                try store.noteTrashed(trashed, sizesByName: trashedSizes)
+            }
         } catch {
             VaultLog.failure("Vault duplicates memory failed", error)
         }

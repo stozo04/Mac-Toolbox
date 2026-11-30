@@ -582,9 +582,96 @@ final class VaultAddDuplicatesTests: XCTestCase {
         XCTAssertFalse(holds)
         XCTAssertTrue(sink.events.contains { $0.category == VaultLog.category && $0.message == "Vault duplicate check failed" })
     }
+}
 
-    private func openVault(lockedByTest: Bool = false, tool: VaultTool = .system,
-                           digest: @escaping @Sendable (VaultItem) throws -> Data = { try VaultMover.sha256($0.url) }) async throws -> VaultModel {
+extension VaultAddDuplicatesTests {
+    func testCancellingFindDuplicatesMidReadStillLoadsEveryVideoLength() async throws {
+        let model = try await openVault()
+        let first = try await VaultTestMedia.video(at: source.appendingPathComponent("v1.mp4"), seconds: 1)
+        let second = try await VaultTestMedia.video(at: source.appendingPathComponent("v2.mp4"), seconds: 2)
+        let entered = Locked(false)
+        let calls = Locked(0)
+        let gate = AsyncGate()
+        model.readDurations = { videos in
+            var call = 0
+            calls.update {
+                $0 += 1
+                call = $0
+            }
+            if call == 1 {
+                entered.set(true)
+                await gate.wait()
+            }
+            return await VaultBrowse.durations(of: videos)
+        }
+        try FileManager.default.copyItem(at: first, to: model.root.appendingPathComponent("v1.mp4"))
+        try FileManager.default.copyItem(at: second, to: model.root.appendingPathComponent("v2.mp4"))
+        model.reload()
+        try await waitUntil(timeout: .seconds(30), "duration read started") { entered.value }
+
+        model.findDuplicates()
+        try await pause(for: .milliseconds(500), because: "the first findDuplicates waits past its debounce before being cancelled")
+        model.findDuplicates()
+        gate.open()
+
+        try await waitUntil(timeout: .seconds(30), "every video got its length") {
+            model.duplicateGroups != nil && model.durations.count == 2
+        }
+        XCTAssertEqual(model.durations.count, 2)
+    }
+
+    func testDeletingAFileWhoseSizeMatchesNoRememberedCopyNeverHashesIt() async throws {
+        let digestCalls = Locked(0)
+        let model = try await openVault { item in
+            digestCalls.update { $0 += 1 }
+            return try VaultMover.sha256(item.url)
+        }
+        let original = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
+        try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a.png"))
+        model.reload()
+        let twin = try copy(of: "a.png", from: source, as: "a 2.png")
+        let review = try await addAndShowReview(model, [twin])
+        review.keepAll()
+        review.confirm()
+        try await waitUntilDone(model)
+
+        let video = try await VaultTestMedia.video(at: source.appendingPathComponent("other.mp4"), seconds: 1)
+        try await addAndSettle(model, [video])
+        await model.lock()
+        await model.unlock(password: "dupes-pass")
+        model.finishOpening()
+
+        let other = try XCTUnwrap(model.items.first { $0.name == "other.mp4" })
+        XCTAssertNotEqual(other.bytes, try XCTUnwrap(model.items.first { $0.name == "a.png" }).bytes)
+        digestCalls.set(0)
+
+        await model.delete([other.id])
+
+        XCTAssertEqual(digestCalls.value, 0, "deleting a file whose size matches no remembered copy hashed it")
+        XCTAssertEqual(Set(model.items.map(\.name)), ["a.png", "a 2.png"])
+    }
+
+    func testDeletingAndTrashingFilesRemovesTheirCachedLooks() async throws {
+        let model = try await openVault()
+        try await addAndSettle(model, [
+            VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png")),
+            VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("b.png")),
+        ])
+        let store = try XCTUnwrap(model.duplicatesStore)
+        _ = await model.matchCache.groups(in: model.items, lengths: [:], remembered: store, vaultRoot: model.root)
+        XCTAssertEqual(Set(try store.loadLooks().keys), ["a.png", "b.png"])
+
+        let first = try XCTUnwrap(model.items.first { $0.name == "a.png" })
+        await model.delete([first.id])
+        XCTAssertEqual(Set(try store.loadLooks().keys), ["b.png"], "deleted file kept its cached look")
+
+        let second = try XCTUnwrap(model.items.first { $0.name == "b.png" })
+        await model.moveToTrash([second])
+        XCTAssertTrue(try store.loadLooks().isEmpty, "trashed file kept its cached look")
+    }
+
+    fileprivate func openVault(lockedByTest: Bool = false, tool: VaultTool = .system,
+                               digest: @escaping @Sendable (VaultItem) throws -> Data = { try VaultMover.sha256($0.url) }) async throws -> VaultModel {
         let model = VaultModel(location: VaultLocation(folder: dir.appendingPathComponent("vault")), watchesSystem: false,
                                tool: tool, digest: digest)
         await model.create(password: "dupes-pass", confirmation: "dupes-pass")
@@ -594,22 +681,22 @@ final class VaultAddDuplicatesTests: XCTestCase {
         return model
     }
 
-    private func addAndSettle(_ model: VaultModel, _ files: [URL]) async throws {
+    fileprivate func addAndSettle(_ model: VaultModel, _ files: [URL]) async throws {
         model.add(files)
         try await waitUntilDone(model)
     }
 
-    private func addAndShowReview(_ model: VaultModel, _ files: [URL]) async throws -> VaultComparison {
+    fileprivate func addAndShowReview(_ model: VaultModel, _ files: [URL]) async throws -> VaultComparison {
         model.add(files)
         try await waitUntil(timeout: .seconds(30), "the copies are shown for a choice") { model.comparison?.group != nil }
         return try XCTUnwrap(model.comparison)
     }
 
-    private func waitUntilDone(_ model: VaultModel) async throws {
+    fileprivate func waitUntilDone(_ model: VaultModel) async throws {
         try await waitUntil(timeout: .seconds(30), "the add is done") { model.moveProgress == nil && model.comparison == nil }
     }
 
-    private func copy(of name: String, from origin: URL, as newName: String? = nil, in folder: String? = nil) throws -> URL {
+    fileprivate func copy(of name: String, from origin: URL, as newName: String? = nil, in folder: String? = nil) throws -> URL {
         let base: URL = source
         let target = folder.map { base.appendingPathComponent($0) } ?? base
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
@@ -618,7 +705,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
         return destination
     }
 
-    private func fingerprint(_ url: URL) throws -> [String] {
+    fileprivate func fingerprint(_ url: URL) throws -> [String] {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         return [url.path, String(values.fileSize ?? -1), String(values.contentModificationDate?.timeIntervalSince1970 ?? 0),
                 try VaultMover.sha256(url).base64EncodedString()]

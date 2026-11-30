@@ -166,7 +166,7 @@ extension VaultModel {
             return
         }
         do {
-            try store.keepTogether(hashes)
+            try store.keepTogether(hashes, sizes: copies.map(\.bytes))
         } catch {
             guard lockCount == generation, !isLocking, !Task.isCancelled else { return }
             VaultLog.failure("Vault duplicates memory failed", error)
