@@ -169,12 +169,16 @@ extension VaultModel {
                 trashedSizes[name] = item.bytes
             }
         }
-        do {
-            try store.removeCachedLooks(at: paths)
-            if !counts.isEmpty {
+        if !counts.isEmpty {
+            do {
                 try store.lowerKeptCopies(by: counts)
                 try store.noteTrashed(trashed, sizesByName: trashedSizes)
+            } catch {
+                VaultLog.failure("Vault duplicates memory failed", error)
             }
+        }
+        do {
+            try store.removeCachedLooks(at: paths)
         } catch {
             VaultLog.failure("Vault duplicates memory failed", error)
         }
