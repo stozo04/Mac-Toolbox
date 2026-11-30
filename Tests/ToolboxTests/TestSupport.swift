@@ -67,6 +67,42 @@ final class Locked<Value>: @unchecked Sendable {
     }
 }
 
+final class AsyncGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock {
+                if opened { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            opened = true
+            let all = waiters
+            waiters = []
+            return all
+        }
+        pending.forEach { $0.resume() }
+    }
+
+    static func waitUntilCancelled() async {
+        let gate = AsyncGate()
+        await withTaskCancellationHandler {
+            if !Task.isCancelled { await gate.wait() }
+        } onCancel: {
+            gate.open()
+        }
+    }
+}
+
 func isRunning(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
 
 extension XCTestCase {

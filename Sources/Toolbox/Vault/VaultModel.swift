@@ -80,7 +80,7 @@ final class VaultModel {
     var isCheckingForDuplicates = false
     var downloadMatches: [VaultDownloadMatch] = []
     private var lengthsInFlight: Set<VaultItem> = []
-    private var unreadableLengths: Set<VaultItem> = []
+    private(set) var unreadableLengths: Set<VaultItem> = []
     private var lengthTasks: [(id: UUID, items: Set<VaultItem>, task: Task<Void, Never>)] = []
     var openGeneration = 0
     @ObservationIgnored var moveFile: @Sendable (_ file: URL, _ vaultRoot: URL) async throws -> URL = { try await VaultMover.move($0, into: $1) }

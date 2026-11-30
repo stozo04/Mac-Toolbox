@@ -585,13 +585,14 @@ final class VaultAddDuplicatesTests: XCTestCase {
 }
 
 extension VaultAddDuplicatesTests {
-    func testCancellingFindDuplicatesMidReadStillLoadsEveryVideoLength() async throws {
+    func testCancellingLengthsMidOwnReadDoesNotMarkVideoUnreadable() async throws {
         let model = try await openVault()
         let first = try await VaultTestMedia.video(at: source.appendingPathComponent("v1.mp4"), seconds: 1)
         let second = try await VaultTestMedia.video(at: source.appendingPathComponent("v2.mp4"), seconds: 2)
-        let entered = Locked(false)
+        let firstGate = AsyncGate()
+        let secondGate = AsyncGate()
+        let ownReadEntered = Locked(false)
         let calls = Locked(0)
-        let gate = AsyncGate()
         model.readDurations = { videos in
             var call = 0
             calls.update {
@@ -599,21 +600,43 @@ extension VaultAddDuplicatesTests {
                 call = $0
             }
             if call == 1 {
-                entered.set(true)
-                await gate.wait()
+                await firstGate.wait()
+                return await VaultBrowse.durations(of: videos)
+            }
+            if call == 2 {
+                await secondGate.wait()
+                return await VaultBrowse.durations(of: videos)
+            }
+            if call == 3 {
+                ownReadEntered.set(true)
+                await AsyncGate.waitUntilCancelled()
+                return [:]
             }
             return await VaultBrowse.durations(of: videos)
         }
         try FileManager.default.copyItem(at: first, to: model.root.appendingPathComponent("v1.mp4"))
-        try FileManager.default.copyItem(at: second, to: model.root.appendingPathComponent("v2.mp4"))
         model.reload()
-        try await waitUntil(timeout: .seconds(30), "duration read started") { entered.value }
+        try await waitUntil(timeout: .seconds(30), "initial loadDurations started") { calls.value == 1 }
 
-        model.findDuplicates()
-        try await pause(for: .milliseconds(500), because: "the first findDuplicates waits past its debounce before being cancelled")
-        model.findDuplicates()
-        gate.open()
+        let v2URL = model.root.appendingPathComponent("v2.mp4")
+        try FileManager.default.copyItem(at: second, to: v2URL)
+        let v2 = try XCTUnwrap(VaultLibrary.items(in: model.root).first { $0.name == "v2.mp4" })
+        let cancelledRead = Task { await model.lengths(of: model.items + [v2]) }
+        try await pause(for: .milliseconds(50), because: "lengths(of:) suspends awaiting call 1 before reload adds v2")
 
+        model.reload()
+        try await waitUntil(timeout: .seconds(30), "reload started call 2 for v2") { calls.value == 2 }
+        firstGate.open()
+        try await waitUntil(timeout: .seconds(30), "lengths(of:) entered its own read for v2") { ownReadEntered.value }
+
+        cancelledRead.cancel()
+        _ = await cancelledRead.value
+
+        let vaultV2 = try XCTUnwrap(model.items.first { $0.name == "v2.mp4" })
+        XCTAssertFalse(model.unreadableLengths.contains(vaultV2), "a cancelled lengths(of:) read marked the video unreadable")
+
+        secondGate.open()
+        model.findDuplicates()
         try await waitUntil(timeout: .seconds(30), "every video got its length") {
             model.duplicateGroups != nil && model.durations.count == 2
         }
@@ -709,32 +732,5 @@ extension VaultAddDuplicatesTests {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         return [url.path, String(values.fileSize ?? -1), String(values.contentModificationDate?.timeIntervalSince1970 ?? 0),
                 try VaultMover.sha256(url).base64EncodedString()]
-    }
-}
-
-private final class AsyncGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var opened = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        await withCheckedContinuation { continuation in
-            let ready = lock.withLock {
-                if opened { return true }
-                waiters.append(continuation)
-                return false
-            }
-            if ready { continuation.resume() }
-        }
-    }
-
-    func open() {
-        let pending = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            opened = true
-            let all = waiters
-            waiters = []
-            return all
-        }
-        pending.forEach { $0.resume() }
     }
 }
