@@ -145,8 +145,13 @@ enum VaultPlayable {
     }
 
     private static func canWrite(in privateFolder: URL, requiresMountedVolume: Bool, gate: VaultWriteGate?) -> Bool {
-        if gate?.isClosed == true { return false }
-        return !requiresMountedVolume || VaultThumbnails.isMountedVolume(privateFolder.deletingLastPathComponent().path)
+        gate?.isClosed != true && isMounted(privateFolder, requiresMountedVolume: requiresMountedVolume)
+    }
+
+    /// `VaultWriteGate.write` holds the gate's lock, which is not recursive, and has already found the gate open:
+    /// a closure it runs asks this, never `canWrite`, which would take that lock a second time and never return.
+    private static func isMounted(_ privateFolder: URL, requiresMountedVolume: Bool) -> Bool {
+        !requiresMountedVolume || VaultThumbnails.isMountedVolume(privateFolder.deletingLastPathComponent().path)
     }
 
     private static func ensureFolders(for privateFolder: URL) throws {
@@ -166,7 +171,7 @@ enum VaultPlayable {
     private static func mark(_ item: VaultItem, privateFolder: URL, as ext: String,
                              requiresMountedVolume: Bool, gate: VaultWriteGate?) {
         let write = {
-            guard canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else { return }
+            guard isMounted(privateFolder, requiresMountedVolume: requiresMountedVolume) else { return }
             let file = record(for: item, privateFolder: privateFolder, extension: ext)
             try? ensureFolders(for: privateFolder)
             guard FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path) else { return }
@@ -209,7 +214,7 @@ enum VaultPlayable {
         var prepared = false
         var preparedError: Error?
         let prepare = {
-            guard canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else { return }
+            guard isMounted(privateFolder, requiresMountedVolume: requiresMountedVolume) else { return }
             do {
                 try ensureFolders(for: privateFolder)
                 prepared = true
@@ -239,7 +244,7 @@ enum VaultPlayable {
         var moved = false
         var moveError: Error?
         let finish = {
-            guard canWrite(in: privateFolder, requiresMountedVolume: requiresMountedVolume, gate: gate) else { return }
+            guard isMounted(privateFolder, requiresMountedVolume: requiresMountedVolume) else { return }
             do {
                 try FileManager.default.moveItem(at: partial, to: destination)
                 moved = true

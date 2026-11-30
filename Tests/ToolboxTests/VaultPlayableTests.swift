@@ -170,6 +170,40 @@ final class VaultPlayableTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: privateFolder.path))
     }
 
+    func testAnOpenWriteGateLetsThePlayableCopyBeMade() async throws {
+        let tools = try Self.tools()
+        let item = try placeFixture()
+        let folder = privateFolder
+        let gate = VaultWriteGate()
+        let outcome = Locked<VaultPlayable.Outcome?>(nil)
+
+        Task.detached {
+            outcome.set(await VaultPlayable.resolve(item, privateFolder: folder, tools: tools, requiresMountedVolume: false, gate: gate))
+        }
+
+        try await waitUntil(timeout: .seconds(60), "the look through an open gate finished") { outcome.value != nil }
+        XCTAssertEqual(outcome.value, .copy(VaultPlayable.copyURL(for: item, privateFolder: folder)))
+        XCTAssertFalse(VaultPlayable.needsLook(item, privateFolder: folder))
+        XCTAssertFalse(gate.isClosed)
+    }
+
+    func testAnOpenWriteGateLetsAFailedCopyBeRemembered() async throws {
+        let real = try Self.tools()
+        let broken = MediaTools(ffmpeg: URL(fileURLWithPath: "/usr/bin/false"), ffprobe: real.ffprobe)
+        let item = try placeFixture()
+        let folder = privateFolder
+        let gate = VaultWriteGate()
+        let outcome = Locked<VaultPlayable.Outcome?>(nil)
+
+        Task.detached {
+            outcome.set(await VaultPlayable.resolve(item, privateFolder: folder, tools: broken, requiresMountedVolume: false, gate: gate))
+        }
+
+        try await waitUntil(timeout: .seconds(60), "the failed look through an open gate finished") { outcome.value != nil }
+        XCTAssertEqual(outcome.value, .original)
+        XCTAssertFalse(VaultPlayable.needsLook(item, privateFolder: folder), "the failure is recorded, so the marker was written")
+    }
+
     func testCopiesOfRemovedVideosArePruned() throws {
         let kept = try placeFixture()
         let folder = VaultPlayable.folder(in: privateFolder)
