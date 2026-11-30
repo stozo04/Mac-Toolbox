@@ -78,11 +78,32 @@ final class AppQuitTests: XCTestCase {
         NSApplication.shared.delegate = recorder
         defer { NSApplication.shared.delegate = appDelegate }
 
-        AppQuit.quit(.shared)
+        quitFromTheRunLoop()
 
         try await waitUntil("the app delegate's late answer reaches AppKit") { recorder.answered }
         XCTAssertFalse(shown.isShown)
         XCTAssertNil(window.attachedSheet)
+    }
+
+    func testClosingSheetsClearsTheirBindingBeforeAppKitEndsThem() async throws {
+        let shown = SheetFlag()
+        let window = hostingWindow(QuitClosableSheetHost(flag: shown))
+        try await waitUntil("the sheet is attached") { window.attachedSheet != nil }
+
+        XCTAssertGreaterThanOrEqual(AppQuit.closeSheets(in: .shared), 1)
+        XCTAssertFalse(shown.isShown)
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    /// AppKit calls `terminate` from an event, not from a Swift task, and waits there for the app delegate's late answer.
+    private func quitFromTheRunLoop() {
+        let quit = Timer(timeInterval: 0, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                AppQuit.closeSheets(in: .shared)
+                NSApplication.shared.terminate(nil)
+            }
+        }
+        RunLoop.main.add(quit, forMode: .common)
     }
 
     func testWindowsWithoutSheetsAreLeftAlone() {

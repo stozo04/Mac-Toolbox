@@ -40,10 +40,12 @@ final class MainWindowReopener: NSObject, NSApplicationDelegate {
     private var openMainWindow: (() -> Void)?
     private var pendingOpen = PendingWindowOpen()
     var quitPreparation = QuitPreparation.shared
-    private let quitEventHandler = QuitEventHandler()
+
+    private let quitEventForwarder = QuitEventForwarder()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        AppQuit.installQuitEventHandler(quitEventHandler)
+        AppQuit.checkInstalled(NSApplication.shared)
+        quitEventForwarder.install()
     }
 
     func mainWindowAppeared(opener: @escaping () -> Void) {

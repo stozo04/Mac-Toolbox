@@ -1,6 +1,13 @@
 import SwiftUI
 
 @main
+enum ToolboxLauncher {
+    static func main() {
+        _ = ToolboxApplication.shared
+        ToolboxApp.main()
+    }
+}
+
 struct ToolboxApp: App {
     @NSApplicationDelegateAdaptor(MainWindowReopener.self) private var reopener
     @State private var state = AppState()
@@ -36,6 +43,5 @@ struct ToolboxApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 760)
-        .commands { QuitCommand() }
     }
 }
