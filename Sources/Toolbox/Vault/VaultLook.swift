@@ -12,12 +12,44 @@ struct VaultLook: Hashable, Sendable {
     static let maxFrameDistance = 40
     static let maxSingleFrameDistance = 24
     static let maxAspectDifference = 0.06
+    static let wordsPerFrame = 4
     private static let flatBits = 24
 
     init(frames: [FrameHash], seconds: [Double] = [], aspect: Double) {
         self.frames = frames
         self.seconds = seconds
         self.aspect = aspect
+    }
+
+    init?(aspect: Double, secondsData: Data, framesData: Data) {
+        let doubleStride = MemoryLayout<Double>.stride
+        let wordStride = MemoryLayout<UInt64>.stride
+        let frameBytes = Self.wordsPerFrame * wordStride
+        guard aspect.isFinite, aspect > 0,
+              secondsData.count.isMultiple(of: doubleStride),
+              framesData.count >= frameBytes, framesData.count.isMultiple(of: frameBytes) else { return nil }
+        let seconds: [Double] = secondsData.isEmpty ? [] : secondsData.withUnsafeBytes { raw in
+            Array(raw.bindMemory(to: Double.self))
+        }
+        let words: [UInt64] = framesData.withUnsafeBytes { raw in
+            Array(raw.bindMemory(to: UInt64.self))
+        }
+        let frameCount = words.count / Self.wordsPerFrame
+        guard seconds.isEmpty || seconds.count == frameCount else { return nil }
+        let frames = (0..<frameCount).map { index in
+            let start = index * Self.wordsPerFrame
+            return Array(words[start..<(start + Self.wordsPerFrame)])
+        }
+        self.init(frames: frames, seconds: seconds, aspect: aspect)
+    }
+
+    var encodedSeconds: Data {
+        seconds.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    var encodedFrames: Data {
+        let flat = frames.flatMap { $0 }
+        return flat.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
     var isVideo: Bool { !seconds.isEmpty }

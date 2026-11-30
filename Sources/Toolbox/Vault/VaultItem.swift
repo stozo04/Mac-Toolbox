@@ -42,6 +42,34 @@ enum VaultLibrary {
         return VaultItem(url: url, kind: kind, added: added, bytes: Int64(values.fileSize ?? 0))
     }
 
+    /// Where `file` sits inside `root`, the same whichever way either path spells /var or /tmp. Nil when it is outside.
+    static func relativePath(of file: URL, in root: URL) -> String? {
+        relativePath(of: file, rawRoot: root.standardizedFileURL.path + "/",
+                     resolvedRoot: root.resolvingSymlinksInPath().path + "/")
+    }
+
+    /// Maps every item inside `root` by its relative path, resolving `root` once instead of per item.
+    static func itemsByRelativePath(_ items: [VaultItem], in root: URL) -> [String: VaultItem] {
+        let rawRoot = root.standardizedFileURL.path + "/"
+        let resolvedRoot = root.resolvingSymlinksInPath().path + "/"
+        var map: [String: VaultItem] = [:]
+        map.reserveCapacity(items.count)
+        for item in items {
+            if let path = relativePath(of: item.url, rawRoot: rawRoot, resolvedRoot: resolvedRoot) {
+                map[path] = item
+            }
+        }
+        return map
+    }
+
+    static func relativePath(of file: URL, rawRoot: String, resolvedRoot: String) -> String? {
+        let path = file.standardizedFileURL.path
+        if path.hasPrefix(resolvedRoot) { return String(path.dropFirst(resolvedRoot.count)) }
+        if path.hasPrefix(rawRoot) { return String(path.dropFirst(rawRoot.count)) }
+        let resolved = file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent).path
+        return resolved.hasPrefix(resolvedRoot) ? String(resolved.dropFirst(resolvedRoot.count)) : nil
+    }
+
     static func item(movedTo url: URL) -> VaultItem? {
         let canonicalPath = (try? url.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath
         return item(at: canonicalPath.map { URL(fileURLWithPath: $0) } ?? url)

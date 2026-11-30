@@ -10,6 +10,8 @@ final class VaultModel {
     var isWorking = false
     private(set) var wrongPasswordAttempts = 0
     var message: String?
+    /// What a finished task did, shown in the library until dismissed; unlike `message`, never a problem, and gone once the vault locks.
+    var notice: String?
     private(set) var folderWithFilesLeftOutside: URL?
     private(set) var items: [VaultItem] = []
     var selection: Set<VaultItem.ID> = []
@@ -41,7 +43,7 @@ final class VaultModel {
             keepOnlyVisibleItemsChosen()
         }
     }
-    private(set) var duplicateGroups: [VaultDuplicates.Group]? {
+    var duplicateGroups: [VaultDuplicates.Group]? {
         didSet { keepOnlyVisibleItemsChosen() }
     }
     private(set) var trash = VaultTrash.Summary()
@@ -70,22 +72,31 @@ final class VaultModel {
     private var renamesInFlight: Set<VaultItem.ID> = []
     private var queryTask: Task<Void, Never>?
     private var downloadTask: Task<Void, Never>?
-    private var duplicateTask: Task<Void, Never>?
-    private let duplicateFinder = VaultDuplicateFinder()
+    var duplicateTask: Task<Void, Never>?
+    var downloadCheckTask: Task<Void, Never>?
+    /// A download check asked for while a comparison was on screen, run once it closes.
+    var downloadCheckWaiting = false
+    let matchCache: VaultMatchCache
+    private(set) var duplicatesStore: VaultDistinctPairs?
+    var comparison: VaultComparison?
+    var isCheckingForDuplicates = false
+    var downloadMatches: [VaultDownloadMatch] = []
     private var lengthsInFlight: Set<VaultItem> = []
-    private var unreadableLengths: Set<VaultItem> = []
-    private var lengthTasks: [Task<Void, Never>] = []
-    private var openGeneration = 0
+    private(set) var unreadableLengths: Set<VaultItem> = []
+    private var lengthTasks: [(id: UUID, items: Set<VaultItem>, task: Task<Void, Never>)] = []
+    var openGeneration = 0
     @ObservationIgnored var moveFile: @Sendable (_ file: URL, _ vaultRoot: URL) async throws -> URL = { try await VaultMover.move($0, into: $1) }
+    @ObservationIgnored var readDurations: @Sendable ([VaultItem]) async -> [VaultItem: Double] = { await VaultBrowse.durations(of: $0) }
     @ObservationIgnored private(set) var libraryReloads = 0
-    private static let duplicatePause: Duration = .milliseconds(400)
     private static let typingPause: Duration = .milliseconds(250)
 
     init(location: VaultLocation, watchesSystem: Bool = true, tool: VaultTool = .system, bounds: VaultDoor.Bounds = VaultDoor.Bounds(),
          anotherCopyIsRunning: @escaping @Sendable () -> Bool = VaultDoor.anotherCopyOfThisAppIsRunning,
-         passwordKeeper: VaultPasswordKeeper? = nil) {
+         passwordKeeper: VaultPasswordKeeper? = nil,
+         digest: @escaping @Sendable (VaultItem) throws -> Data = { try VaultMover.sha256($0.url) }) {
         door = VaultDoor(location: location, tool: tool, bounds: bounds, anotherCopyIsRunning: anotherCopyIsRunning)
         self.passwordKeeper = passwordKeeper ?? VaultTouchIDKey(location: location)
+        matchCache = VaultMatchCache(digest: digest)
         usesTouchID = self.passwordKeeper.hasPassword
         phase = door.disk.exists ? .locked : .setup
         if door.state == .openElsewhere { closeLeftoverFromACrash() }
@@ -148,6 +159,7 @@ final class VaultModel {
     func finishOpening() {
         guard phase == .opening, !isLocking, door.state == .open else { return }
         phase = .open
+        if !openedForDownloads { checkDownloads() }
         addDebugFiles()
     }
 
@@ -162,12 +174,18 @@ final class VaultModel {
         let engine = searchEngine
         let indexing = indexTask
         let moving = moves.task
+        let checkingDownloads = downloadCheckTask
+        let findingDuplicates = duplicateTask
+        let readingLengths = lengthTasks.map(\.task)
         searchEngine = nil
         beginLocking()
         let locking = Task {
             await indexing?.value
             await engine?.shutDown()
             await moving?.value
+            await checkingDownloads?.value
+            await findingDuplicates?.value
+            for task in readingLengths { await task.value }
             settle(await door.lock())
         }
         lockInFlight = locking
@@ -203,10 +221,8 @@ final class VaultModel {
         lastLockFailure = reason
         Log.error("Vault still open after locking", category: VaultLog.category)
         message = VaultNotices.stillOpen
-        thumbnails = VaultThumbnails(vaultRoot: root)
-        phase = .open
-        reload()
-        startSearch()
+        restoreOpenState(phase: .open)
+        if !openedForDownloads { checkDownloads() }
     }
 
     private func closeLeftoverFromACrash() {
@@ -222,7 +238,7 @@ final class VaultModel {
     }
 
     func reload() {
-        guard door.state == .open else { return }
+        guard door.state == .open, !isLocking else { return }
         libraryReloads += 1
         items = VaultLibrary.items(in: root)
         selection.formIntersection(Set(items.map(\.id)))
@@ -237,56 +253,57 @@ final class VaultModel {
         await VaultPlayable.url(for: item, privateFolder: privateFolder)
     }
 
-    var visibleDuplicateGroups: [VaultDuplicates.Group]? {
-        duplicateGroups.map { VaultDuplicates.filtered($0, by: filter) }
-    }
-
-    func findDuplicates() {
-        duplicateTask?.cancel()
-        let generation = openGeneration
-        duplicateTask = Task {
-            try? await Task.sleep(for: Self.duplicatePause)
-            guard !Task.isCancelled else { return }
-            let snapshot = items
-            let lengths = await lengthsForDuplicates(of: snapshot)
-            guard !Task.isCancelled, generation == openGeneration else { return }
-            guard let groups = await duplicateFinder.groups(in: snapshot, lengths: lengths) else { return }
-            duplicateGroups = groups
-        }
-    }
-
-    func moveToTrash(_ doomed: [VaultItem]) async {
+    @discardableResult
+    func moveToTrash(_ doomed: [VaultItem]) async -> [VaultItem] {
+        let generation = lockCount
+        let keptDigests = await rememberedDigests(of: doomed)
+        guard lockCount == generation, !isLocking else { return [] }
         var trashed: [VaultItem] = []
+        var failed = 0
         for item in doomed {
+            // Each file is counted out of the duplicates memory as it leaves, before the next await: a lock between
+            // them would close the store and the count would stay too high.
+            guard lockCount == generation, !isLocking else { break }
             do {
-                try VaultTrash.move(item.url, privateFolder: privateFolder)
+                let name = try VaultTrash.move(item.url, privateFolder: privateFolder).lastPathComponent
                 trashed.append(item)
+                noteCopiesLeft([item], digests: keptDigests, trashNames: [item.id: name])
                 await thumbnails?.remove(item)
             } catch {
+                failed += 1
                 VaultLog.failure("Vault trash failed", error, file: item.url)
             }
         }
         VaultPlayable.remove(trashed, privateFolder: privateFolder)
-        let failed = doomed.count - trashed.count
         if failed > 0 { message = failed == 1 ? "1 item couldn't be moved to the Trash." : "\(failed) items couldn't be moved to the Trash." }
+        guard !isLocking else { return trashed }
         selection.subtract(trashed.map(\.id))
         reload()
         await searchEngine?.remove(trashed)
-        if !query.isEmpty { runQuery() }
+        if !isLocking, !query.isEmpty { runQuery() }
+        return trashed
     }
 
     func putBackTrash() {
         guard !moves.isRunning else { return }
+        let before = trashNames()
         let failures = VaultTrash.putBackAll(privateFolder: privateFolder, into: root)
+        settleTrashedCopies(names: before.subtracting(trashNames()), putBack: true)
         for (file, error) in failures { VaultLog.failure("Vault put back failed", error, file: file) }
         if !failures.isEmpty { message = failures.count == 1 ? "1 item couldn't be put back." : "\(failures.count) items couldn't be put back." }
         reload()
         refreshIndex()
     }
 
+    private func trashNames() -> Set<String> {
+        Set(VaultTrash.contents(in: privateFolder).map(\.lastPathComponent))
+    }
+
     func emptyTrash() {
         guard !moves.isRunning else { return }
+        let before = trashNames()
         let failures = VaultTrash.empty(privateFolder: privateFolder)
+        settleTrashedCopies(names: before.subtracting(trashNames()), putBack: false)
         for (file, error) in failures { VaultLog.failure("Vault empty trash failed", error, file: file) }
         if !failures.isEmpty { message = failures.count == 1 ? "1 item couldn't be deleted." : "\(failures.count) items couldn't be deleted." }
         trash = VaultTrash.summary(in: privateFolder)
@@ -300,49 +317,19 @@ final class VaultModel {
             $0.kind == .video && durations[$0] == nil && !lengthsInFlight.contains($0) && !unreadableLengths.contains($0)
         }
         guard !missing.isEmpty else { return }
-        lengthsInFlight.formUnion(missing)
+        let missingSet = Set(missing)
+        lengthsInFlight.formUnion(missingSet)
         let generation = openGeneration
-        lengthTasks.append(Task {
-            let found = await VaultBrowse.durations(of: missing)
+        let id = UUID()
+        let task = Task {
+            let found = await readDurations(missing)
             guard generation == openGeneration else { return }
-            lengthsInFlight.subtract(missing)
+            lengthTasks.removeAll { $0.id == id }
+            lengthsInFlight.subtract(missingSet)
             durations.merge(found) { _, new in new }
-            unreadableLengths.formUnion(missing.filter { found[$0] == nil })
-        })
-    }
-
-    func add(_ urls: [URL]) {
-        guard phase == .open, !isLocking else { return }
-        guard !moves.isRunning else {
-            message = VaultMoveError.busy.localizedDescription
-            return
+            if !Task.isCancelled { unreadableLengths.formUnion(missing.filter { found[$0] == nil }) }
         }
-        let files = VaultMover.expand(urls)
-        guard !files.isEmpty else { return }
-        moveFailures = []
-        let id = moves.begin(files)
-        guard !lockIfClosedFromOutside() else { return }
-        moves.task = Task { [moveFile] in
-            for file in files {
-                if Task.isCancelled || !disk.isOpen { break }
-                do {
-                    let moved = try await moveFile(file, root)
-                    if moves.isCurrent(id) { showMovedIn(moved) } else { correctReportIfMovedAfterAll(file) }
-                } catch {
-                    guard moves.isCurrent(id) else { break }
-                    moveFailures.append(VaultMoveFailure(name: file.lastPathComponent, reason: error.localizedDescription))
-                    if VaultNotices.isUnexpected(error) { VaultLog.failure("Vault move failed", error, file: file) }
-                }
-                guard moves.isCurrent(id) else { break }
-                moves.settled(file)
-            }
-            Log.info("Moved into vault", category: VaultLog.category,
-                     ["count": String(files.count), "failed": String(moveFailures.count)])
-            guard moves.isCurrent(id), !lockIfClosedFromOutside() else { return }
-            if !isLocking { reload() }
-            refreshIndex()
-            moves.end()
-        }
+        lengthTasks.append((id, missingSet, task))
     }
 
     func showMovedIn(_ url: URL) {
@@ -353,10 +340,17 @@ final class VaultModel {
 
     func delete(_ ids: Set<VaultItem.ID>) async {
         let doomed = items.filter { ids.contains($0.id) }
+        let generation = lockCount
+        let keptDigests = await rememberedDigests(of: doomed)
+        guard lockCount == generation, !isLocking else { return }
         var failed = 0
+        var removed: [VaultItem] = []
         for item in doomed {
+            guard lockCount == generation, !isLocking else { break }
             do {
                 try FileManager.default.removeItem(at: item.url)
+                removed.append(item)
+                noteCopiesLeft([item], digests: keptDigests)
                 await thumbnails?.remove(item)
             } catch {
                 failed += 1
@@ -364,11 +358,12 @@ final class VaultModel {
             }
         }
         if failed > 0 { message = failed == 1 ? "1 item couldn't be deleted." : "\(failed) items couldn't be deleted." }
-        VaultPlayable.remove(doomed.filter { !FileManager.default.fileExists(atPath: $0.url.path) }, privateFolder: privateFolder)
+        VaultPlayable.remove(removed, privateFolder: privateFolder)
+        guard !isLocking else { return }
         selection.subtract(ids)
         reload()
-        await searchEngine?.remove(doomed.filter { !FileManager.default.fileExists(atPath: $0.url.path) })
-        if !query.isEmpty { runQuery() }
+        await searchEngine?.remove(removed)
+        if !isLocking, !query.isEmpty { runQuery() }
     }
 
     func step(_ offset: Int) {
@@ -557,10 +552,15 @@ final class VaultModel {
 
     func beginOpening() {
         VaultPlayable.removeUnfinishedCopies(privateFolder: privateFolder)
-        thumbnails = VaultThumbnails(vaultRoot: root)
         wrongPasswordAttempts = 0
+        restoreOpenState(phase: .opening)
+    }
+
+    private func restoreOpenState(phase: Phase) {
+        openDuplicatesStore()
+        thumbnails = VaultThumbnails(vaultRoot: root)
         reload()
-        phase = .opening
+        self.phase = phase
         startSearch()
     }
 
@@ -572,7 +572,7 @@ final class VaultModel {
         moves.end()
         releasePlayer()
         openGeneration += 1
-        lengthTasks.forEach { $0.cancel() }
+        lengthTasks.forEach { $0.task.cancel() }
         lengthTasks = []
         durations = [:]
         lengthsInFlight = []
@@ -580,8 +580,17 @@ final class VaultModel {
         trash = VaultTrash.Summary()
         duplicateTask?.cancel()
         duplicateTask = nil
+        downloadCheckTask?.cancel()
+        downloadCheckTask = nil
+        downloadCheckWaiting = false
         duplicateGroups = nil
-        duplicateFinder.forget()
+        matchCache.forget()
+        comparison?.end()
+        comparison = nil
+        duplicatesStore?.close()
+        duplicatesStore = nil
+        downloadMatches = []
+        notice = nil
         searchFailures = []
         mode = .library
         query = ""
@@ -591,6 +600,13 @@ final class VaultModel {
         Task { await old?.forget() }
     }
 
+    private func openDuplicatesStore() {
+        do {
+            duplicatesStore = try VaultDistinctPairs(privateFolder: privateFolder)
+        } catch {
+            VaultLog.failure("Vault duplicates memory failed to open", error)
+        }
+    }
 }
 
 extension VaultModel {
@@ -650,17 +666,35 @@ extension VaultModel {
 }
 
 extension VaultModel {
-    fileprivate func lengthsForDuplicates(of snapshot: [VaultItem]) async -> [VaultItem: Double] {
+    /// Read before matching: the same-post-ID rule lets a missing length match, so a length not read yet would too.
+    func lengths(of snapshot: [VaultItem]) async -> [VaultItem: Double] {
+        let wanted = Set(snapshot.filter { $0.kind == .video && durations[$0] == nil && !unreadableLengths.contains($0) })
+        if !wanted.isEmpty {
+            let overlapping = lengthTasks.filter { !$0.items.isDisjoint(with: wanted) }
+            for entry in overlapping {
+                guard !Task.isCancelled else { return durations }
+                await entry.task.value
+            }
+        }
+        guard !Task.isCancelled else { return durations }
+        let present = Set(items)
         let missing = snapshot.filter { $0.kind == .video && durations[$0] == nil && !unreadableLengths.contains($0) }
         guard !missing.isEmpty else { return durations }
-        let found = await VaultBrowse.durations(of: missing)
-        durations.merge(found) { _, new in new }
-        return durations
+        let inVaultMissing = missing.filter { present.contains($0) }
+        lengthsInFlight.formUnion(inVaultMissing)
+        let generation = openGeneration
+        let found = await readDurations(missing)
+        guard generation == openGeneration else { return found }
+        lengthsInFlight.subtract(inVaultMissing)
+        durations.merge(found.filter { present.contains($0.key) }) { _, new in new }
+        if !Task.isCancelled { unreadableLengths.formUnion(inVaultMissing.filter { found[$0] == nil }) }
+        return durations.merging(found) { _, new in new }
     }
 
     func rename(_ item: VaultItem, to typed: String) async throws -> VaultItem {
         guard phase == .open, !moves.isRunning else { return item }
         guard let target = try VaultRename.destination(for: typed, renaming: item).get() else { return item }
+        let queuedPath = VaultLibrary.relativePath(of: item.url, in: root)
         do {
             try VaultRename.move(item, to: target)
         } catch {
@@ -670,7 +704,8 @@ extension VaultModel {
         let renamed = VaultItem(url: target, kind: item.kind, added: item.added, bytes: item.bytes)
         VaultPlayable.carryOver(from: item, to: renamed, privateFolder: privateFolder)
         if let seconds = durations.removeValue(forKey: item) { durations[renamed] = seconds }
-        duplicateFinder.carry(from: item, to: renamed)
+        matchCache.carry(from: item, to: renamed)
+        carryDownloadReview(from: item, to: renamed, queuedPath: queuedPath)
         if searchFailures.remove(item.id) != nil { searchFailures.insert(renamed.id) }
         indexQueue.carry(from: item.id, to: renamed.id)
         searchWaiters.carry(from: item.id, to: renamed.id)
