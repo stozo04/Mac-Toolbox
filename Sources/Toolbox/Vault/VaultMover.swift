@@ -226,6 +226,7 @@ enum VaultMover {
 
     static func requireOpens(_ source: URL) async throws {
         if await opens(source) { return }
+        guard !Task.isCancelled else { throw VaultMoveError.interrupted }
         throw holdsSound(source) ? VaultMoveError.holdsOnlySound(named: source.pathExtension.lowercased()) : VaultMoveError.notOpenable
     }
 
@@ -252,7 +253,7 @@ enum VaultMover {
         return Data(hasher.finalize())
     }
 
-    static func opens(_ url: URL) async -> Bool {
+    @concurrent static func opens(_ url: URL) async -> Bool {
         switch VaultItem.kind(of: url) {
         case .image:
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),

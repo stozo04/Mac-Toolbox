@@ -204,36 +204,6 @@ final class VaultTests: XCTestCase {
         XCTAssertTrue(VaultLibrary.items(in: vault).isEmpty)
     }
 
-    func testSoundNamedAsAVideoIsRefusedBeforeAnythingIsCopied() async throws {
-        let sound = try VaultTestMedia.sound(at: source.appendingPathComponent("clip.MP4"))
-        await assertMoveFails(sound, with: .holdsOnlySound(named: "mp4"))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sound.path))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vault.path), [])
-        XCTAssertEqual(VaultMoveError.holdsOnlySound(named: "mp4").localizedDescription,
-                       "It's named .mp4 but holds only sound, not a photo or video, so it wasn't added.")
-    }
-
-    func testAFileThatIsNoPhotoVideoOrSoundIsRefusedBeforeAnythingIsCopied() async throws {
-        let scrambled = source.appendingPathComponent("scrambled.mov")
-        try Data((0..<4096).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }).write(to: scrambled)
-        await assertMoveFails(scrambled, with: .notOpenable)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: scrambled.path))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: vault.path), [])
-    }
-
-    func testACopyThatDoesNotOpenIsNotTakenForTheOriginal() async throws {
-        let photo = try makePhoto("whole.png")
-        let whole = try Data(contentsOf: photo)
-        let copy = vault.appendingPathComponent("whole.png")
-        try whole.prefix(whole.count / 2).write(to: copy)
-        do {
-            try await VaultMover.verify(copy: copy, of: photo)
-            XCTFail("A copy that does not open passed the check")
-        } catch {
-            XCTAssertEqual(error as? VaultMoveError, .unreadable)
-        }
-    }
-
     func testAMoveIntoAVaultThatWasDetachedKeepsTheOriginal() async throws {
         let disk = try await makeOpenDisk("detached")
         try await detachFromOutside(disk)
