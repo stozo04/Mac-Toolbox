@@ -41,6 +41,13 @@ final class MainWindowReopener: NSObject, NSApplicationDelegate {
     private var pendingOpen = PendingWindowOpen()
     var quitPreparation = QuitPreparation.shared
 
+    private let quitEventForwarder = QuitEventForwarder()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppQuit.checkInstalled(NSApplication.shared)
+        quitEventForwarder.install()
+    }
+
     func mainWindowAppeared(opener: @escaping () -> Void) {
         openMainWindow = opener
         pendingOpen.finish()
@@ -58,7 +65,9 @@ final class MainWindowReopener: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        quitPreparation.terminateReply { [weak self] mayQuit in
+        AppQuit.delegateWasAsked()
+        return quitPreparation.terminateReply { [weak self] mayQuit in
+            AppQuit.delegateAnswered()
             sender.reply(toApplicationShouldTerminate: mayQuit)
             if !mayQuit { self?.showWhyTheQuitWasRefused(sender) }
         }

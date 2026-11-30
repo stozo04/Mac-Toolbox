@@ -58,8 +58,8 @@ struct VaultLibraryView: View {
         .onAppear {
             if vault.phase == .open, !vault.isLocking, vault.comparison == nil { vault.checkDownloads() }
         }
-        .sheet(isPresented: $changingPassword) { ChangePasswordSheet() }
-        .sheet(isPresented: detailsShown) {
+        .quitClosableSheet(isPresented: $changingPassword) { ChangePasswordSheet() }
+        .quitClosableSheet(isPresented: detailsShown) {
             VaultDetailsSheet()
         }
     }
