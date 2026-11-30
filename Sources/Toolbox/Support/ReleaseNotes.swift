@@ -36,6 +36,9 @@ enum ReleaseNotes {
             .init(kind: .improved, text: "Media Info names the encoder tag instead of showing a code."),
             .init(kind: .removed, text: "Duplicates' Keep This One and Select Extras: the comparison replaces them."),
         ]),
+        Release(version: "0.16.6", date: "2026-11-25", changes: [
+            .init(kind: .improved, text: "Behind the scenes: the checks run before each change no longer include a code formatter that fought the app's own style. Nothing looks or works differently."),
+        ]),
         Release(version: "0.16.5", date: "2026-11-25", changes: [
             .init(kind: .improved, text: "When Record Screen can't see your screen, the Logs page now says why, so a permission problem can be tracked down."),
         ]),
