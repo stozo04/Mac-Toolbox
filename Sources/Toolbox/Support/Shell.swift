@@ -41,63 +41,63 @@ enum Shell {
 
     static let secondsFromTerminateToKill: TimeInterval = 2
 
-    static var livePIDs: [Int32] { children.all().map(\.pid) }
+    static var livePIDs: [Int32] { children.all().compactMap(\.pid) }
+    static var stoppedProgramsAwaitingTheirKill: Int { stragglers.all().count }
 
     /// Cancelling the calling task stops the program, and the call then throws `CancellationError`.
     static func run(_ path: String, _ arguments: [String] = [], input: Data? = nil, timeout: Timeout,
                     onOutput: (@Sendable (String) -> Void)? = nil) async throws -> Result {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
         let out = Pipe(), err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
         let inputPipe = input.map { _ in Pipe() }
-        process.standardInput = inputPipe ?? FileHandle.nullDevice
-        let box = ProcessBox(process, path: path, endsWithApp: timeout == .untilCancelled)
+        let streams = ProcessGroup.Streams(input: inputPipe?.fileHandleForReading, output: out.fileHandleForWriting, error: err.fileHandleForWriting)
+        let program = RunningProgram(path: path, endsWithApp: timeout == .untilCancelled)
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Result, Error>) in
                 let text = UTF8Chunks()
                 let outDrain = PipeDrain(out.fileHandleForReading) { chunk in onOutput?(text.decode(chunk)) }
                 let errDrain = PipeDrain(err.fileHandleForReading)
-                process.terminationHandler = { p in
-                    // A stopped program's children can keep the pipes open, so its output is not waited for.
-                    if let stopped = box.finish() { return continuation.resume(throwing: stopError(stopped, path: path)) }
-                    outDrain.waitUntilEmptied()
-                    errDrain.waitUntilEmptied()
-                    continuation.resume(returning: Result(status: p.terminationStatus, out: outDrain.string, err: errDrain.string))
-                }
-                do { try box.launch() } catch {
+                do {
+                    try program.launch(arguments, streams) { stopped, status in
+                        // A stopped program's children can keep the pipes open, so its output is not waited for.
+                        if let stopped { return continuation.resume(throwing: stopError(stopped, path: path)) }
+                        outDrain.waitUntilEmptied()
+                        errDrain.waitUntilEmptied()
+                        continuation.resume(returning: Result(status: status, out: outDrain.string, err: errDrain.string))
+                    }
+                } catch {
                     continuation.resume(throwing: error)
                     return
                 }
+                // The pipes reach their end only when every writer has closed them, and this app's copies are writers too.
+                [streams.input, streams.output, streams.error].forEach { try? $0?.close() }
                 outDrain.start()
                 errDrain.start()
                 if let inputPipe, let input {
                     try? inputPipe.fileHandleForWriting.write(contentsOf: input)
                     try? inputPipe.fileHandleForWriting.close()
                 }
-                if case .seconds(let seconds) = timeout { box.requestStop(.timedOut(seconds), after: seconds) }
+                if case .seconds(let seconds) = timeout { program.requestStop(.timedOut(seconds), after: seconds) }
             }
-        } onCancel: { if timeout != .untilFinished { box.requestStop(.cancelled) } }
+        } onCancel: { if timeout != .untilFinished { program.requestStop(.cancelled) } }
     }
 
     /// Blocks for at most `grace`: the app is gone once quitting returns, so nothing scheduled for later would run.
     static func stopChildrenBeforeQuit(grace: TimeInterval = secondsFromTerminateToKill) {
-        let untilCancelled = { children.all().filter(\.endsWithApp) }
-        untilCancelled().forEach { $0.requestStop(.cancelled) }
+        let stopping = { children.all().filter(\.endsWithApp) + stragglers.all() }
+        stopping().forEach { $0.requestStop(.cancelled) }
         let deadline = Date().addingTimeInterval(grace)
-        while !untilCancelled().isEmpty, Date() < deadline { usleep(exitPollMicroseconds) }
-        untilCancelled().forEach { $0.killIfStillRunning() }
+        while !stopping().allSatisfy(\.isQuiet), Date() < deadline { usleep(exitPollMicroseconds) }
+        stopping().forEach { $0.killIfStillRunning() }
     }
 
     private static let exitPollMicroseconds: UInt32 = 10_000
-    private static let children = ChildRegistry()
+    private static let children = ChildRegistry(watchesQuit: true)
+    private static let stragglers = ChildRegistry(watchesQuit: false)
 
     private static func name(_ path: String) -> String { URL(fileURLWithPath: path).lastPathComponent }
 
-    private static func stopError(_ reason: ProcessBox.Stop, path: String) -> Error {
+    private static func stopError(_ reason: RunningProgram.Stop, path: String) -> Error {
         switch reason {
         case .cancelled:
             return CancellationError()
@@ -108,42 +108,50 @@ enum Shell {
         }
     }
 
-    private final class ProcessBox: @unchecked Sendable {
+    private final class RunningProgram: @unchecked Sendable {
         enum Stop { case cancelled, timedOut(TimeInterval) }
 
         let endsWithApp: Bool
-        private let process: Process
         private let path: String
         private let lock = NSLock()
-        private var launched = false
-        private var finished = false
+        private var group: ProcessGroup?
+        private var leaderExited = false
+        private var reaped = false
+        private var killed = false
         private var stopReason: Stop?
         private var timers: [DispatchWorkItem] = []
 
-        var pid: Int32 { process.processIdentifier }
+        var pid: Int32? {
+            lock.lock(); defer { lock.unlock() }
+            return group?.leader
+        }
 
-        init(_ process: Process, path: String, endsWithApp: Bool) {
-            self.process = process
+        init(path: String, endsWithApp: Bool) {
             self.path = path
             self.endsWithApp = endsWithApp
         }
 
         /// Holds the lock while the program starts, so a stop request lands either before the launch (which then never happens) or after it (and signals the program).
-        func launch() throws {
+        func launch(_ arguments: [String], _ streams: ProcessGroup.Streams, onExit: @escaping @Sendable (Stop?, Int32) -> Void) throws {
             lock.lock(); defer { lock.unlock() }
             if stopReason != nil { throw CancellationError() }
-            do { try process.run() } catch { throw ShellError.launchFailed(path) }
-            launched = true
+            guard let group = ProcessGroup.start(path, arguments, streams) else { throw ShellError.launchFailed(path) }
+            self.group = group
             Shell.children.add(self)
+            Thread.detachNewThread { [self] in
+                group.waitForLeaderToExit()
+                let (stopped, status) = leaderHasExited(group)
+                onExit(stopped, status)
+            }
         }
 
         func requestStop(_ reason: Stop) {
             lock.lock(); defer { lock.unlock() }
-            guard stopReason == nil, !finished else { return }
+            guard stopReason == nil, !leaderExited else { return }
             stopReason = reason
-            guard launched else { return }
-            kill(pid, SIGTERM)
-            schedule(after: Shell.secondsFromTerminateToKill) { [self] in killIfStillRunning() }
+            guard let group else { return }
+            group.signal(SIGTERM)
+            DispatchQueue.global().asyncAfter(deadline: .now() + Shell.secondsFromTerminateToKill) { [self] in killIfStillRunning() }
         }
 
         func requestStop(_ reason: Stop, after seconds: TimeInterval) {
@@ -151,22 +159,61 @@ enum Shell {
             schedule(after: seconds) { [self] in requestStop(reason) }
         }
 
-        func finish() -> Stop? {
+        var isQuiet: Bool {
             lock.lock(); defer { lock.unlock() }
-            finished = true
-            timers.forEach { $0.cancel() }
-            timers = []
-            if launched { Shell.children.remove(self) }
-            return stopReason
+            guard let group else { return true }
+            return leaderExited && (reaped || !group.hasLivingMembers)
         }
 
         func killIfStillRunning() {
             lock.lock(); defer { lock.unlock() }
-            if launched, !finished { kill(pid, SIGKILL) }
+            guard let group, stopReason != nil, !reaped else { return }
+            killed = true
+            killEveryMember(of: group)
+            if leaderExited { reap(group) }
         }
 
+        /// A program that ended by itself is never signalled, so the helpers it meant to leave behind keep running.
+        private func leaderHasExited(_ group: ProcessGroup) -> (Stop?, Int32) {
+            lock.lock(); defer { lock.unlock() }
+            leaderExited = true
+            timers.forEach { $0.cancel() }
+            timers = []
+            var status: Int32 = 0
+            if killed { killEveryMember(of: group) }
+            if stopReason != nil, !killed, group.hasLivingMembers {
+                // Joins the second list before leaving the first, so a quit that reads one and then the other always finds it.
+                Shell.stragglers.add(self)
+            } else {
+                status = reap(group)
+            }
+            Shell.children.remove(self)
+            return (stopReason, status)
+        }
+
+        /// Repeated, because a member that was starting a process when the signal arrived can leave that process behind.
+        private func killEveryMember(of group: ProcessGroup) {
+            for _ in 0..<Self.killPasses {
+                group.signal(SIGKILL)
+                if !group.hasLivingMembers { return }
+                usleep(Self.microsecondsBetweenKillPasses)
+            }
+            Log.warning("Stopped program left processes running", category: "shell", ["program": Shell.name(path)])
+        }
+
+        /// Only once nothing more will be signalled: the group's number is free for another process from here on.
+        @discardableResult
+        private func reap(_ group: ProcessGroup) -> Int32 {
+            reaped = true
+            Shell.stragglers.remove(self)
+            return group.reap()
+        }
+
+        private static let killPasses = 100
+        private static let microsecondsBetweenKillPasses: UInt32 = 2000
+
         private func schedule(after seconds: TimeInterval, _ work: @escaping () -> Void) {
-            guard !finished else { return }
+            guard !leaderExited else { return }
             let timer = DispatchWorkItem(block: work)
             timers.append(timer)
             DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timer)
@@ -175,22 +222,26 @@ enum Shell {
 
     private final class ChildRegistry: @unchecked Sendable {
         private let lock = NSLock()
-        private var live: [ObjectIdentifier: ProcessBox] = [:]
+        private var live: [ObjectIdentifier: RunningProgram] = [:]
+        private let watchesQuit: Bool
         private var quitObserver: NSObjectProtocol?
 
-        func add(_ child: ProcessBox) {
+        init(watchesQuit: Bool) { self.watchesQuit = watchesQuit }
+
+        func add(_ child: RunningProgram) {
             lock.lock(); defer { lock.unlock() }
             live[ObjectIdentifier(child)] = child
+            guard watchesQuit else { return }
             quitObserver = quitObserver ?? NotificationCenter.default.addObserver(
                 forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in Shell.stopChildrenBeforeQuit() }
         }
 
-        func remove(_ child: ProcessBox) {
+        func remove(_ child: RunningProgram) {
             lock.lock(); defer { lock.unlock() }
             live[ObjectIdentifier(child)] = nil
         }
 
-        func all() -> [ProcessBox] {
+        func all() -> [RunningProgram] {
             lock.lock(); defer { lock.unlock() }
             return Array(live.values)
         }

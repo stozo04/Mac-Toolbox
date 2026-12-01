@@ -4,6 +4,13 @@ import XCTest
 final class ShellTests: XCTestCase {
     private static let ignoresSIGTERM = "trap '' TERM; echo $$; exec /bin/sleep 20"
     private static let printsItsPID = "echo $$; exec /bin/sleep 20"
+    private static let leavesAChild = "/bin/sleep 20 & echo $!; wait"
+    private static let leavesAChildThatIgnoresSIGTERM = #"/bin/sh -c 'trap "" TERM; echo $$; exec /bin/sleep 20' & wait"#
+    private static let leavesAGrandchild = "/bin/sh -c '/bin/sleep 20 & echo $!; wait' & wait"
+    private static let leavesAnOrphan = "/bin/sh -c '/bin/sleep 20 & echo $!'; exec /bin/sleep 20"
+    private static let endsLeavingAHelper = "/bin/sleep 20 > /dev/null 2>&1 & echo $!"
+    private static let startsAChildWhenToldToStop = "trap '/bin/sleep 20 & echo $!' TERM; echo started; while true; do /bin/sleep 0.1; done"
+    private static let ignoresSIGTERMAndSoDoesItsChild = #"trap "" TERM; /bin/sh -c 'echo $$; exec /bin/sleep 20' & wait"#
 
     override func tearDown() { killProgramsLeftRunning() }
 
@@ -143,6 +150,183 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(isRunning(pid), "a write that must not be cut off halfway is left to finish")
         let result = try await write.value
         XCTAssertTrue(result.succeeded)
+    }
+
+    // MARK: Children
+
+    func testCancellingStopsTheProgramsChildrenToo() async throws {
+        let (run, child) = try await start(Self.leavesAChild, timeout: .untilCancelled)
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the child has stopped") { !isRunning(child) }
+    }
+
+    func testATimeoutStopsTheProgramsChildrenToo() async throws {
+        let (run, child) = try await start(Self.leavesAChild, timeout: .seconds(0.5))
+
+        let result = await run.result
+
+        guard case .failure(let error) = result else { return XCTFail("the run returned a result instead of timing out") }
+        XCTAssertEqual(error as? Shell.ShellError, .timedOut("/bin/sh", 0.5))
+        try await waitUntil("the child has stopped") { !isRunning(child) }
+    }
+
+    func testAChildThatIgnoresSIGTERMIsKilledAfterTheGrace() async throws {
+        let (run, child) = try await start(Self.leavesAChildThatIgnoresSIGTERM, timeout: .untilCancelled)
+        let cancelled = Date()
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the child has been killed") { !isRunning(child) }
+        XCTAssertLessThan(Date().timeIntervalSince(cancelled), Shell.secondsFromTerminateToKill + 3)
+    }
+
+    func testQuittingStopsTheProgramsChildrenToo() async throws {
+        let (polite, politeChild) = try await start(Self.leavesAChild, timeout: .untilCancelled)
+        let (stubborn, stubbornChild) = try await start(Self.leavesAChildThatIgnoresSIGTERM, timeout: .untilCancelled)
+
+        Shell.stopChildrenBeforeQuit(grace: 0.3)
+
+        assertCancelled(await polite.result)
+        assertCancelled(await stubborn.result)
+        try await waitUntil(timeout: .seconds(1), "the children are gone once quitting returns") {
+            !isRunning(politeChild) && !isRunning(stubbornChild)
+        }
+    }
+
+    func testQuittingKillsTheChildrenOfAProgramThatWasAlreadyStopped() async throws {
+        let (run, child) = try await start(Self.leavesAChildThatIgnoresSIGTERM, timeout: .untilCancelled)
+        run.cancel()
+        assertCancelled(await run.result)
+        XCTAssertTrue(isRunning(child), "the child ignores SIGTERM and waits for the kill after the grace")
+
+        Shell.stopChildrenBeforeQuit(grace: 0.3)
+
+        try await waitUntil(timeout: .seconds(1), "the child is gone once quitting returns, before the grace of the cancel ends") {
+            !isRunning(child)
+        }
+    }
+
+    func testAProgramKilledTogetherWithItsChildrenIsNotKeptForQuitting() async throws {
+        let (run, child) = try await start(Self.ignoresSIGTERMAndSoDoesItsChild, timeout: .untilCancelled)
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the child has been killed") { !isRunning(child) }
+        XCTAssertEqual(Shell.stoppedProgramsAwaitingTheirKill, 0)
+    }
+
+    func testAChildStartedAfterTheStopBeganIsKilledWithTheProgram() async throws {
+        let started = Locked(false)
+        let child = Locked<Int32?>(nil)
+        killAfterTest(child)
+        let run = Task.detached {
+            try await Shell.run("/bin/sh", ["-c", Self.startsAChildWhenToldToStop], timeout: .untilCancelled) { text in
+                for line in text.split(whereSeparator: \.isNewline) {
+                    if line == "started" { started.set(true) }
+                    if let pid = Int32(line) { child.set(pid) }
+                }
+            }
+        }
+        try await waitUntil("the program is running") { started.value }
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the program has started its late child") { child.value != nil }
+        let late = try XCTUnwrap(child.value)
+        try await waitUntil("the late child has been killed") { !isRunning(late) }
+    }
+
+    func testCancellingStopsAGrandchildToo() async throws {
+        let (run, grandchild) = try await start(Self.leavesAGrandchild, timeout: .untilCancelled)
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the grandchild has stopped") { !isRunning(grandchild) }
+    }
+
+    func testCancellingStopsAHelperWhoseOwnParentHasAlreadyExited() async throws {
+        let (run, orphan) = try await start(Self.leavesAnOrphan, timeout: .untilCancelled)
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the orphan has stopped") { !isRunning(orphan) }
+    }
+
+    func testAProgramThatEndsByItselfLeavesItsHelperRunning() async throws {
+        let (run, helper) = try await start(Self.endsLeavingAHelper, timeout: .quick)
+
+        let result = try await run.value
+
+        XCTAssertTrue(result.succeeded)
+        XCTAssertTrue(isRunning(helper), "only a stop reaches the helpers; a program that finished meant to leave them")
+    }
+
+    func testAProgramLeadsAProcessGroupOfItsOwn() async throws {
+        let (run, pid) = try await start(Self.printsItsPID, timeout: .untilCancelled)
+
+        XCTAssertEqual(getpgid(pid), pid)
+        XCTAssertNotEqual(getpgid(pid), getpgrp())
+        run.cancel()
+        assertCancelled(await run.result)
+    }
+
+    // MARK: Starting
+
+    func testAProgramThatDoesNotExistFailsToStart() async {
+        do {
+            _ = try await Shell.run("/nonexistent/program", timeout: .quick)
+            XCTFail("a missing program returned a result")
+        } catch {
+            XCTAssertEqual(error as? Shell.ShellError, .launchFailed("/nonexistent/program"))
+        }
+        XCTAssertEqual(Shell.livePIDs, [])
+    }
+
+    func testAProgramGetsItsArgumentsItsInputAndTheEnvironment() async throws {
+        let home = try XCTUnwrap(ProcessInfo.processInfo.environment["HOME"])
+
+        let result = try await Shell.run("/bin/sh", ["-c", #"cat; printf '|%s|%s|%s' "$1" "$2" "$HOME""#, "sh", "two words", "ünï"],
+                                         input: Data("typed in".utf8), timeout: .quick)
+
+        XCTAssertEqual(result.out, "typed in|two words|ünï|\(home)")
+    }
+
+    func testAProgramWithNoInputReadsNothing() async throws {
+        let result = try await Shell.run("/bin/cat", timeout: .quick)
+
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(result.out, "")
+    }
+
+    func testStandardErrorAndTheExitStatusAreReturned() async throws {
+        let result = try await Shell.run("/bin/sh", ["-c", "echo oops >&2; exit 3"], timeout: .quick)
+
+        XCTAssertEqual(result.status, 3)
+        XCTAssertEqual(result.err, "oops\n")
+    }
+
+    func testAProgramEndedByASignalReportsTheSignal() async throws {
+        let result = try await Shell.run("/bin/sh", ["-c", "kill -KILL $$"], timeout: .quick)
+
+        XCTAssertEqual(result.status, SIGKILL)
+    }
+
+    func testAProgramDoesNotInheritThisAppsOpenFiles() async throws {
+        let descriptor: Int32 = 200
+        XCTAssertEqual(dup2(STDERR_FILENO, descriptor), descriptor)
+        defer { close(descriptor) }
+
+        let result = try await Shell.run("/bin/sh", ["-c", "(: <&\(descriptor)) 2> /dev/null && echo inherited || echo closed"], timeout: .quick)
+
+        XCTAssertEqual(result.out, "closed\n")
     }
 
     // MARK: Output
