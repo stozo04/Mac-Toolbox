@@ -472,7 +472,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
             return try VaultMover.sha256(item.url)
         }
         addTeardownBlock { release.signal() }
-        let id ="7468015357786148128"
+        let id = "7468015357786148128"
         let first = try await VaultTestMedia.video(at: source.appendingPathComponent("first [\(id)].mp4"), seconds: 1)
         try await addAndSettle(model, [first])
         let second = try await VaultTestMedia.video(at: source.appendingPathComponent("second [\(id)].mp4"), seconds: 2)
