@@ -91,6 +91,14 @@ custom_rules:
     excluded_match_kinds: [comment, doccomment, string]
     message: "Run programs with Shell.run, which stops them on cancel, on timeout and when the app quits."
     severity: error
+  process_group_outside_shell:
+    name: "ProcessGroup outside Shell"
+    included: "Sources/Toolbox/.*\\.swift"
+    excluded: "Sources/Toolbox/Support/(Shell|ProcessGroup)\\.swift"
+    regex: "(?<![\\w.])ProcessGroup\\b"
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Run programs with Shell.run, which stops them on cancel, on timeout and when the app quits."
+    severity: error
   bare_sheet:
     name: ".sheet( outside AppQuit"
     included: "Sources/Toolbox/.*\\.swift"
