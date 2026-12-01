@@ -4,6 +4,8 @@ import XCTest
 final class ShellTests: XCTestCase {
     private static let ignoresSIGTERM = "trap '' TERM; echo $$; exec /bin/sleep 20"
     private static let printsItsPID = "echo $$; exec /bin/sleep 20"
+    private static let leavesAChild = "/bin/sleep 20 & echo $!; wait"
+    private static let leavesAChildThatIgnoresSIGTERM = #"/bin/sh -c "trap '' TERM; exec /bin/sleep 20" & echo $!; wait"#
 
     override func tearDown() { killProgramsLeftRunning() }
 
@@ -143,6 +145,62 @@ final class ShellTests: XCTestCase {
         XCTAssertTrue(isRunning(pid), "a write that must not be cut off halfway is left to finish")
         let result = try await write.value
         XCTAssertTrue(result.succeeded)
+    }
+
+    // MARK: Children
+
+    func testCancellingStopsTheProgramsChildrenToo() async throws {
+        let (run, child) = try await start(Self.leavesAChild, timeout: .untilCancelled)
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the child has stopped") { !isRunning(child) }
+    }
+
+    func testATimeoutStopsTheProgramsChildrenToo() async throws {
+        let (run, child) = try await start(Self.leavesAChild, timeout: .seconds(0.5))
+
+        let result = await run.result
+
+        guard case .failure(let error) = result else { return XCTFail("the run returned a result instead of timing out") }
+        XCTAssertEqual(error as? Shell.ShellError, .timedOut("/bin/sh", 0.5))
+        try await waitUntil("the child has stopped") { !isRunning(child) }
+    }
+
+    func testAChildThatIgnoresSIGTERMIsKilledAfterTheGrace() async throws {
+        let (run, child) = try await start(Self.leavesAChildThatIgnoresSIGTERM, timeout: .untilCancelled)
+        let cancelled = Date()
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the child has been killed") { !isRunning(child) }
+        XCTAssertLessThan(Date().timeIntervalSince(cancelled), Shell.secondsFromTerminateToKill + 3)
+    }
+
+    func testQuittingStopsTheProgramsChildrenToo() async throws {
+        let (polite, politeChild) = try await start(Self.leavesAChild, timeout: .untilCancelled)
+        let (stubborn, stubbornChild) = try await start(Self.leavesAChildThatIgnoresSIGTERM, timeout: .untilCancelled)
+
+        Shell.stopChildrenBeforeQuit(grace: 0.3)
+
+        assertCancelled(await polite.result)
+        assertCancelled(await stubborn.result)
+        try await waitUntil(timeout: .seconds(1), "the children are gone once quitting returns") {
+            !isRunning(politeChild) && !isRunning(stubbornChild)
+        }
+    }
+
+    func testTheProcessTreeFindsAGrandchildAndNotTheRootItself() async throws {
+        let (run, child) = try await start(Self.leavesAChild, timeout: .untilCancelled)
+        let parent = try XCTUnwrap(Shell.livePIDs.first)
+
+        let found = ProcessTree.descendants(of: [parent]).map(\.pid)
+
+        XCTAssertEqual(found, [child])
+        run.cancel()
+        assertCancelled(await run.result)
     }
 
     // MARK: Output

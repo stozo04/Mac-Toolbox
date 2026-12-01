@@ -85,11 +85,11 @@ enum Shell {
 
     /// Blocks for at most `grace`: the app is gone once quitting returns, so nothing scheduled for later would run.
     static func stopChildrenBeforeQuit(grace: TimeInterval = secondsFromTerminateToKill) {
-        let untilCancelled = { children.all().filter(\.endsWithApp) }
-        untilCancelled().forEach { $0.requestStop(.cancelled) }
+        let stopping = children.all().filter(\.endsWithApp)
+        stopping.forEach { $0.requestStop(.cancelled) }
         let deadline = Date().addingTimeInterval(grace)
-        while !untilCancelled().isEmpty, Date() < deadline { usleep(exitPollMicroseconds) }
-        untilCancelled().forEach { $0.killIfStillRunning() }
+        while !stopping.allSatisfy(\.isQuiet), Date() < deadline { usleep(exitPollMicroseconds) }
+        stopping.forEach { $0.killIfStillRunning() }
     }
 
     private static let exitPollMicroseconds: UInt32 = 10_000
@@ -119,6 +119,7 @@ enum Shell {
         private var finished = false
         private var stopReason: Stop?
         private var timers: [DispatchWorkItem] = []
+        private var family: [ProcessTree.Member] = []
 
         var pid: Int32 { process.processIdentifier }
 
@@ -142,8 +143,10 @@ enum Shell {
             guard stopReason == nil, !finished else { return }
             stopReason = reason
             guard launched else { return }
+            family = ProcessTree.descendants(of: [pid])
+            ProcessTree.signal(family, SIGTERM)
             kill(pid, SIGTERM)
-            schedule(after: Shell.secondsFromTerminateToKill) { [self] in killIfStillRunning() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + Shell.secondsFromTerminateToKill) { [self] in killIfStillRunning() }
         }
 
         func requestStop(_ reason: Stop, after seconds: TimeInterval) {
@@ -160,9 +163,19 @@ enum Shell {
             return stopReason
         }
 
+        var isQuiet: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return finished && !family.contains(where: ProcessTree.isAlive)
+        }
+
         func killIfStillRunning() {
             lock.lock(); defer { lock.unlock() }
-            if launched, !finished { kill(pid, SIGKILL) }
+            guard launched else { return }
+            let living = family.filter(ProcessTree.isAlive)
+            let roots = (finished ? [] : [pid]) + living.map(\.pid)
+            family = living + ProcessTree.descendants(of: roots).filter { !living.contains($0) }
+            if !finished { kill(pid, SIGKILL) }
+            ProcessTree.signal(family, SIGKILL)
         }
 
         private func schedule(after seconds: TimeInterval, _ work: @escaping () -> Void) {
