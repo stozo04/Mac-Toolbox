@@ -7,6 +7,8 @@ final class ShellTests: XCTestCase {
     private static let leavesAChild = "/bin/sleep 20 & echo $!; wait"
     private static let leavesAChildThatIgnoresSIGTERM = #"/bin/sh -c 'trap "" TERM; echo $$; exec /bin/sleep 20' & wait"#
     private static let leavesAGrandchild = "/bin/sh -c '/bin/sleep 20 & echo $!; wait' & wait"
+    private static let leavesAnOrphan = "/bin/sh -c '/bin/sleep 20 & echo $!'; exec /bin/sleep 20"
+    private static let endsLeavingAHelper = "/bin/sleep 20 > /dev/null 2>&1 & echo $!"
     private static let startsAChildWhenToldToStop = "trap '/bin/sleep 20 & echo $!' TERM; echo started; while true; do /bin/sleep 0.1; done"
     private static let ignoresSIGTERMAndSoDoesItsChild = #"trap "" TERM; /bin/sh -c 'echo $$; exec /bin/sleep 20' & wait"#
 
@@ -249,17 +251,82 @@ final class ShellTests: XCTestCase {
         try await waitUntil("the grandchild has stopped") { !isRunning(grandchild) }
     }
 
-    func testTheProcessTreeFindsChildrenAndGrandchildrenButNotTheRootItself() async throws {
-        let (run, grandchild) = try await start(Self.leavesAGrandchild, timeout: .untilCancelled)
-        let root = try XCTUnwrap(Shell.livePIDs.first)
+    func testCancellingStopsAHelperWhoseOwnParentHasAlreadyExited() async throws {
+        let (run, orphan) = try await start(Self.leavesAnOrphan, timeout: .untilCancelled)
 
-        let found = ProcessTree.descendants(of: [root]).map(\.pid)
+        run.cancel()
 
-        XCTAssertEqual(found.count, 2, "the shell in between and the grandchild: \(found)")
-        XCTAssertTrue(found.contains(grandchild))
-        XCTAssertFalse(found.contains(root))
+        assertCancelled(await run.result)
+        try await waitUntil("the orphan has stopped") { !isRunning(orphan) }
+    }
+
+    func testAProgramThatEndsByItselfLeavesItsHelperRunning() async throws {
+        let (run, helper) = try await start(Self.endsLeavingAHelper, timeout: .quick)
+
+        let result = try await run.value
+
+        XCTAssertTrue(result.succeeded)
+        XCTAssertTrue(isRunning(helper), "only a stop reaches the helpers; a program that finished meant to leave them")
+    }
+
+    func testAProgramLeadsAProcessGroupOfItsOwn() async throws {
+        let (run, pid) = try await start(Self.printsItsPID, timeout: .untilCancelled)
+
+        XCTAssertEqual(getpgid(pid), pid)
+        XCTAssertNotEqual(getpgid(pid), getpgrp())
         run.cancel()
         assertCancelled(await run.result)
+    }
+
+    // MARK: Starting
+
+    func testAProgramThatDoesNotExistFailsToStart() async {
+        do {
+            _ = try await Shell.run("/nonexistent/program", timeout: .quick)
+            XCTFail("a missing program returned a result")
+        } catch {
+            XCTAssertEqual(error as? Shell.ShellError, .launchFailed("/nonexistent/program"))
+        }
+        XCTAssertEqual(Shell.livePIDs, [])
+    }
+
+    func testAProgramGetsItsArgumentsItsInputAndTheEnvironment() async throws {
+        let home = try XCTUnwrap(ProcessInfo.processInfo.environment["HOME"])
+
+        let result = try await Shell.run("/bin/sh", ["-c", #"cat; printf '|%s|%s|%s' "$1" "$2" "$HOME""#, "sh", "two words", "ünï"],
+                                         input: Data("typed in".utf8), timeout: .quick)
+
+        XCTAssertEqual(result.out, "typed in|two words|ünï|\(home)")
+    }
+
+    func testAProgramWithNoInputReadsNothing() async throws {
+        let result = try await Shell.run("/bin/cat", timeout: .quick)
+
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(result.out, "")
+    }
+
+    func testStandardErrorAndTheExitStatusAreReturned() async throws {
+        let result = try await Shell.run("/bin/sh", ["-c", "echo oops >&2; exit 3"], timeout: .quick)
+
+        XCTAssertEqual(result.status, 3)
+        XCTAssertEqual(result.err, "oops\n")
+    }
+
+    func testAProgramEndedByASignalReportsTheSignal() async throws {
+        let result = try await Shell.run("/bin/sh", ["-c", "kill -KILL $$"], timeout: .quick)
+
+        XCTAssertEqual(result.status, SIGKILL)
+    }
+
+    func testAProgramDoesNotInheritThisAppsOpenFiles() async throws {
+        let descriptor: Int32 = 200
+        XCTAssertEqual(dup2(STDERR_FILENO, descriptor), descriptor)
+        defer { close(descriptor) }
+
+        let result = try await Shell.run("/bin/sh", ["-c", "(: <&\(descriptor)) 2> /dev/null && echo inherited || echo closed"], timeout: .quick)
+
+        XCTAssertEqual(result.out, "closed\n")
     }
 
     // MARK: Output
