@@ -54,9 +54,13 @@ final class VaultDoorTests: XCTestCase {
         stand.play("eject", as: .fails("busy"))
         _ = try await stand.tool.run(VaultDisk.diskutil, ["eject", missing], nil, .quick)
         _ = try await stand.tool.run(VaultDisk.hdiutil, ["detach", "-force", missing], nil, .quick)
+        stand.play("eject", as: .realWithRoomToFinish)
+        _ = try await stand.tool.run(VaultDisk.diskutil, ["eject", missing], nil, .quick)
+        _ = try await stand.tool.run(VaultDisk.hdiutil, ["detach", "-force", missing], nil, .quick)
 
-        XCTAssertEqual(stand.steps.value, ["eject", "detach", "eject", "detach"])
-        XCTAssertEqual(stand.stepsForgivingABusyEject, ["eject", "eject", "detach"], "a detach after a faked failing eject is part of the test")
+        XCTAssertEqual(stand.steps.value, ["eject", "detach", "eject", "detach", "eject", "detach"])
+        XCTAssertEqual(stand.stepsForgivingABusyEject, ["eject", "eject", "detach", "eject"],
+                       "a detach after a faked failing eject is part of the test")
     }
 
     func testAnOpenVaultIsNotAWayAroundThePassword() async throws {

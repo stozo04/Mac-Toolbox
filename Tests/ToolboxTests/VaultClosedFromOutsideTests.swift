@@ -198,8 +198,9 @@ final class VaultClosedFromOutsideTests: XCTestCase {
             return try await VaultTool.system.run(path, arguments, input, timeout)
         }
         let location = VaultLocation(folder: dir.appendingPathComponent(name))
-        let model = VaultModel(location: location, watchesSystem: false, tool: recording, anotherCopyIsRunning: { false })
-        addTeardownBlock { @MainActor in await model.lock() }
+        let model = VaultModel(location: location, watchesSystem: false, tool: recording,
+                               bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac), anotherCopyIsRunning: { false })
+        lockAfterTest(model)
         await model.create(password: Self.password, confirmation: Self.password)
         model.finishOpening()
         XCTAssertEqual(model.phase, .open, model.message ?? "")

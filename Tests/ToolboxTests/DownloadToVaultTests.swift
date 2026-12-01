@@ -447,10 +447,10 @@ final class VaultMoveInTests: XCTestCase {
     private func makeVault(_ name: String, keeper: StandInKeeper) async throws -> (VaultModel, URL) {
         let dir = try makeVaultTestFolder(name)
         let model = VaultModel(location: VaultLocation(folder: dir.appendingPathComponent("vault")), watchesSystem: false,
-                               passwordKeeper: keeper)
+                               bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac), passwordKeeper: keeper)
         await model.create(password: Self.password, confirmation: Self.password)
         model.finishOpening()
-        addTeardownBlock { @MainActor in await model.lock() }
+        lockAfterTest(model)
         return (model, dir)
     }
 
