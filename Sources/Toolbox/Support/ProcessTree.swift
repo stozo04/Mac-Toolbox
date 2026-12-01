@@ -36,14 +36,20 @@ enum ProcessTree {
         return Member(pid: info.kp_proc.p_pid, startSeconds: started.tv_sec, startMicroseconds: started.tv_usec)
     }
 
+    private static let roomForProcessesStartedMeanwhile = 32
+    private static let triesWhenTheTableOutgrowsTheRoom = 3
+
     private static func entries(_ name: inout [Int32]) -> [kinfo_proc] {
         let stride = MemoryLayout<kinfo_proc>.stride
         let levels = UInt32(name.count)
-        var size = 0
-        guard sysctl(&name, levels, nil, &size, nil, 0) == 0, size > 0 else { return [] }
-        var table = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 32)
-        size = table.count * stride
-        guard sysctl(&name, levels, &table, &size, nil, 0) == 0 else { return [] }
-        return Array(table.prefix(size / stride))
+        for _ in 0..<triesWhenTheTableOutgrowsTheRoom {
+            var size = 0
+            guard sysctl(&name, levels, nil, &size, nil, 0) == 0, size > 0 else { return [] }
+            var table = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + roomForProcessesStartedMeanwhile)
+            size = table.count * stride
+            if sysctl(&name, levels, &table, &size, nil, 0) == 0 { return Array(table.prefix(size / stride)) }
+            guard errno == ENOMEM else { return [] }
+        }
+        return []
     }
 }

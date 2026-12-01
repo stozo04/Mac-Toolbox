@@ -42,6 +42,7 @@ enum Shell {
     static let secondsFromTerminateToKill: TimeInterval = 2
 
     static var livePIDs: [Int32] { children.all().map(\.pid) }
+    static var stoppedProgramsAwaitingTheirKill: Int { stragglers.all().count }
 
     /// Cancelling the calling task stops the program, and the call then throws `CancellationError`.
     static func run(_ path: String, _ arguments: [String] = [], input: Data? = nil, timeout: Timeout,
@@ -85,11 +86,11 @@ enum Shell {
 
     /// Blocks for at most `grace`: the app is gone once quitting returns, so nothing scheduled for later would run.
     static func stopChildrenBeforeQuit(grace: TimeInterval = secondsFromTerminateToKill) {
-        let stopping = children.all().filter(\.endsWithApp) + stragglers.all()
-        stopping.forEach { $0.requestStop(.cancelled) }
+        let stopping = { children.all().filter(\.endsWithApp) + stragglers.all() }
+        stopping().forEach { $0.requestStop(.cancelled) }
         let deadline = Date().addingTimeInterval(grace)
-        while !stopping.allSatisfy(\.isQuiet), Date() < deadline { usleep(exitPollMicroseconds) }
-        stopping.forEach { $0.killIfStillRunning() }
+        while !stopping().allSatisfy(\.isQuiet), Date() < deadline { usleep(exitPollMicroseconds) }
+        stopping().forEach { $0.killIfStillRunning() }
     }
 
     private static let exitPollMicroseconds: UInt32 = 10_000
@@ -175,9 +176,9 @@ enum Shell {
             guard launched else { return }
             let living = family.filter(ProcessTree.isAlive)
             let roots = (finished ? [] : [pid]) + living.map(\.pid)
-            family = living + ProcessTree.descendants(of: roots).filter { !living.contains($0) }
             if !finished { kill(pid, SIGKILL) }
-            ProcessTree.signal(family, SIGKILL)
+            ProcessTree.signal(living + ProcessTree.descendants(of: roots).filter { !living.contains($0) }, SIGKILL)
+            family = []
             Shell.stragglers.remove(self)
         }
 

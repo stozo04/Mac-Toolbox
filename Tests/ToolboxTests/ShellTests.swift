@@ -5,7 +5,9 @@ final class ShellTests: XCTestCase {
     private static let ignoresSIGTERM = "trap '' TERM; echo $$; exec /bin/sleep 20"
     private static let printsItsPID = "echo $$; exec /bin/sleep 20"
     private static let leavesAChild = "/bin/sleep 20 & echo $!; wait"
-    private static let leavesAChildThatIgnoresSIGTERM = #"/bin/sh -c "trap '' TERM; exec /bin/sleep 20" & echo $!; wait"#
+    private static let leavesAChildThatIgnoresSIGTERM = #"/bin/sh -c 'trap "" TERM; echo $$; exec /bin/sleep 20' & wait"#
+    private static let leavesAGrandchild = "/bin/sh -c '/bin/sleep 20 & echo $!; wait' & wait"
+    private static let ignoresSIGTERMAndSoDoesItsChild = #"trap "" TERM; /bin/sh -c 'echo $$; exec /bin/sleep 20' & wait"#
 
     override func tearDown() { killProgramsLeftRunning() }
 
@@ -205,13 +207,34 @@ final class ShellTests: XCTestCase {
         }
     }
 
-    func testTheProcessTreeFindsAGrandchildAndNotTheRootItself() async throws {
-        let (run, child) = try await start(Self.leavesAChild, timeout: .untilCancelled)
-        let parent = try XCTUnwrap(Shell.livePIDs.first)
+    func testAProgramKilledTogetherWithItsChildrenIsNotKeptForQuitting() async throws {
+        let (run, child) = try await start(Self.ignoresSIGTERMAndSoDoesItsChild, timeout: .untilCancelled)
 
-        let found = ProcessTree.descendants(of: [parent]).map(\.pid)
+        run.cancel()
 
-        XCTAssertEqual(found, [child])
+        assertCancelled(await run.result)
+        try await waitUntil("the child has been killed") { !isRunning(child) }
+        XCTAssertEqual(Shell.stoppedProgramsAwaitingTheirKill, 0)
+    }
+
+    func testCancellingStopsAGrandchildToo() async throws {
+        let (run, grandchild) = try await start(Self.leavesAGrandchild, timeout: .untilCancelled)
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the grandchild has stopped") { !isRunning(grandchild) }
+    }
+
+    func testTheProcessTreeFindsChildrenAndGrandchildrenButNotTheRootItself() async throws {
+        let (run, grandchild) = try await start(Self.leavesAGrandchild, timeout: .untilCancelled)
+        let root = try XCTUnwrap(Shell.livePIDs.first)
+
+        let found = ProcessTree.descendants(of: [root]).map(\.pid)
+
+        XCTAssertEqual(found.count, 2, "the shell in between and the grandchild: \(found)")
+        XCTAssertTrue(found.contains(grandchild))
+        XCTAssertFalse(found.contains(root))
         run.cancel()
         assertCancelled(await run.result)
     }
