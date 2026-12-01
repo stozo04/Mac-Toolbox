@@ -91,7 +91,6 @@ enum VideoCompressor {
         switch error.code {
         case AVError.unknown.rawValue,
              AVError.outOfMemory.rawValue,
-             -11819, // AVErrorMediaServicesWereReset (unavailable in macOS SDK macro, still emitted by AVFoundation)
              AVError.decoderTemporarilyUnavailable.rawValue,
              AVError.encoderTemporarilyUnavailable.rawValue,
              AVError.failedToLoadMediaData.rawValue,

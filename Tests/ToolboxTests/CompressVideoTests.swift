@@ -236,6 +236,27 @@ final class CompressVideoTests: XCTestCase {
         }
     }
 
+    func testAFileCutOffPartwayFailsAtOnceWithTheSystemErrorAndLeavesNoOutput() async throws {
+        let whole = dir.appendingPathComponent("whole.mov")
+        try await writePicture(at: whole, size: CGSize(width: 640, height: 360), seconds: 2, noisy: true, bitrate: 12_000_000, bands: false,
+                               headerFirst: true)
+        let wholeBytes = try Data(contentsOf: whole)
+        let source = dir.appendingPathComponent("cut.mov")
+        try wholeBytes.prefix(wholeBytes.count * 6 / 10).write(to: source)
+
+        do {
+            _ = try await VideoCompressor.compress(source: source, settings: VideoCompressSettings(), into: dir) { _ in }
+            XCTFail("a file whose picture stops partway should not compress")
+        } catch let error as VideoCompressError {
+            guard case .cannotRead = error else { return XCTFail("expected cannotRead, got \(error)") }
+            let underlying = try XCTUnwrap(error.underlyingError, "the reader's own error must reach the log")
+            XCTAssertEqual(underlying.domain, AVFoundationErrorDomain)
+            XCTAssertFalse(VideoCompressor.isTransientReadError(underlying), "a damaged file must not be retried: \(underlying)")
+        }
+        let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("(Compressed)") }
+        XCTAssertEqual(left, [], "a failed run must not leave a half-written file")
+    }
+
     func testCancellingRemovesThePartialFile() async throws {
         let source = dir.appendingPathComponent("long.mov")
         try await makeSource(at: source, size: CGSize(width: 1280, height: 720), sound: false)
@@ -301,7 +322,6 @@ final class CompressVideoTests: XCTestCase {
         let transientCodes = [
             AVError.unknown.rawValue,
             AVError.outOfMemory.rawValue,
-            -11819,
             AVError.decoderTemporarilyUnavailable.rawValue,
             AVError.encoderTemporarilyUnavailable.rawValue,
             AVError.failedToLoadMediaData.rawValue,
@@ -362,8 +382,8 @@ final class CompressVideoTests: XCTestCase {
     func testTransientReloadFailureContinuesRemainingRetryBackoffs() async throws {
         let source = dir.appendingPathComponent("clip.mov")
         let output = dir.appendingPathComponent("clip (Compressed).mp4")
-        let mediaReset = NSError(domain: AVFoundationErrorDomain, code: -11819,
-                                 userInfo: [NSLocalizedDescriptionKey: "Media Services Were Reset"])
+        let decoderBusy = NSError(domain: AVFoundationErrorDomain, code: AVError.decoderTemporarilyUnavailable.rawValue,
+                                  userInfo: [NSLocalizedDescriptionKey: "Decoder Temporarily Unavailable"])
         var calls: [(plain: Bool, reload: Bool)] = []
         var delays: [Duration] = []
 
@@ -372,8 +392,8 @@ final class CompressVideoTests: XCTestCase {
                                                           sleep: { delays.append($0) }) { plain, reload in
             calls.append((plain, reload))
             switch calls.count {
-            case 1: throw VideoCompressor.ReadFailure(stage: .start, error: .cannotRead(mediaReset))
-            case 2: throw VideoCompressor.ReadFailure(stage: .reload, error: .cannotRead(mediaReset))
+            case 1: throw VideoCompressor.ReadFailure(stage: .start, error: .cannotRead(decoderBusy))
+            case 2: throw VideoCompressor.ReadFailure(stage: .reload, error: .cannotRead(decoderBusy))
             default: return "recovered"
             }
         }
@@ -564,8 +584,10 @@ final class CompressVideoTests: XCTestCase {
     }
 
     /// With `bands`, the top half of the stored picture is light and the bottom half dark, so a turned copy has light on one side.
-    private func writePicture(at url: URL, size: CGSize, seconds: Int, noisy: Bool, bitrate: Int, bands: Bool) async throws {
+    private func writePicture(at url: URL, size: CGSize, seconds: Int, noisy: Bool, bitrate: Int, bands: Bool,
+                              headerFirst: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.shouldOptimizeForNetworkUse = headerFirst
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitrate]])
