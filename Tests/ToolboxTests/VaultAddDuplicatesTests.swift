@@ -370,6 +370,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
             }
             return try VaultMover.sha256(item.url)
         }
+        addTeardownBlock { mayFinish.signal() }
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
         for name in ["d1.png", "d2.png"] {
             let downloaded = model.root.appendingPathComponent(name)
@@ -470,7 +471,8 @@ final class VaultAddDuplicatesTests: XCTestCase {
             }
             return try VaultMover.sha256(item.url)
         }
-        let id = "7468015357786148128"
+        addTeardownBlock { release.signal() }
+        let id ="7468015357786148128"
         let first = try await VaultTestMedia.video(at: source.appendingPathComponent("first [\(id)].mp4"), seconds: 1)
         try await addAndSettle(model, [first])
         let second = try await VaultTestMedia.video(at: source.appendingPathComponent("second [\(id)].mp4"), seconds: 2)

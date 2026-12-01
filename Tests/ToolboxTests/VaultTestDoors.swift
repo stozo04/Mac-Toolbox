@@ -178,7 +178,7 @@ extension XCTestCase {
         if model.disk.isOpen, model.door.state == .open { await model.lock() }
         if model.disk.isOpen {
             await detachWhateverIsLeft(at: model.disk)
-            if !model.lockIfClosedFromOutside() { _ = model.door.noticeOutsideEject() }
+            model.lockIfClosedFromOutside()
         }
     }
 

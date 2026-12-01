@@ -60,6 +60,14 @@ custom_rules:
     excluded_match_kinds: [comment, doccomment, string]
     message: "Wait with waitUntil in TestSupport.swift, which fails the test at its deadline."
     severity: error
+  test_unverified_vault_lock:
+    name: "Vault locked in a hand-written teardown"
+    included: "Tests/.*\\.swift"
+    excluded: "Tests/ToolboxTests/VaultTestDoors\\.swift"
+    regex: "addTeardownBlock\\s*\\{[^}]*\\.\\s*lock\\(\\)"
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Use lockAfterTest(model) or makeDoor from VaultTestDoors.swift, which check the vault closed and force-detach it if not."
+    severity: error
   test_general_pasteboard:
     name: "NSPasteboard.general in a test"
     included: "Tests/.*\\.swift"
