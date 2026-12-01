@@ -7,6 +7,7 @@ final class ShellTests: XCTestCase {
     private static let leavesAChild = "/bin/sleep 20 & echo $!; wait"
     private static let leavesAChildThatIgnoresSIGTERM = #"/bin/sh -c 'trap "" TERM; echo $$; exec /bin/sleep 20' & wait"#
     private static let leavesAGrandchild = "/bin/sh -c '/bin/sleep 20 & echo $!; wait' & wait"
+    private static let startsAChildWhenToldToStop = "trap '/bin/sleep 20 & echo $!' TERM; echo started; while true; do /bin/sleep 0.1; done"
     private static let ignoresSIGTERMAndSoDoesItsChild = #"trap "" TERM; /bin/sh -c 'echo $$; exec /bin/sleep 20' & wait"#
 
     override func tearDown() { killProgramsLeftRunning() }
@@ -215,6 +216,28 @@ final class ShellTests: XCTestCase {
         assertCancelled(await run.result)
         try await waitUntil("the child has been killed") { !isRunning(child) }
         XCTAssertEqual(Shell.stoppedProgramsAwaitingTheirKill, 0)
+    }
+
+    func testAChildStartedAfterTheStopBeganIsKilledWithTheProgram() async throws {
+        let started = Locked(false)
+        let child = Locked<Int32?>(nil)
+        killAfterTest(child)
+        let run = Task.detached {
+            try await Shell.run("/bin/sh", ["-c", Self.startsAChildWhenToldToStop], timeout: .untilCancelled) { text in
+                for line in text.split(whereSeparator: \.isNewline) {
+                    if line == "started" { started.set(true) }
+                    if let pid = Int32(line) { child.set(pid) }
+                }
+            }
+        }
+        try await waitUntil("the program is running") { started.value }
+
+        run.cancel()
+
+        assertCancelled(await run.result)
+        try await waitUntil("the program has started its late child") { child.value != nil }
+        let late = try XCTUnwrap(child.value)
+        try await waitUntil("the late child has been killed") { !isRunning(late) }
     }
 
     func testCancellingStopsAGrandchildToo() async throws {

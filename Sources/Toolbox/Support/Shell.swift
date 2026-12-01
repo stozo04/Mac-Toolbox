@@ -177,8 +177,9 @@ enum Shell {
             guard launched else { return }
             let living = family.filter(ProcessTree.isAlive)
             let roots = (finished ? [] : [pid]) + living.map(\.pid)
+            let startedSince = ProcessTree.descendants(of: roots).filter { !living.contains($0) }
             if !finished { kill(pid, SIGKILL) }
-            ProcessTree.signal(living + ProcessTree.descendants(of: roots).filter { !living.contains($0) }, SIGKILL)
+            ProcessTree.signal(living + startedSince, SIGKILL)
             family = []
             Shell.stragglers.remove(self)
         }
