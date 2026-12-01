@@ -34,6 +34,7 @@ private final class Bench {
         folders.append(folder)
         reporters[job.name] = step.progress { .working($0) }
         let saved = try await withCheckedThrowingContinuation { finishers[job.name] = $0 }
+        try Data().write(to: folder.appendingPathComponent(job.name))
         return .done(saved)
     }
 
@@ -433,6 +434,73 @@ final class BatchQueueTests: XCTestCase {
         try bench.finish("a.job")
         try await waitUntilIdle()
         XCTAssertEqual(queue.folder?.deletingLastPathComponent().lastPathComponent, "blocked")
+    }
+
+    func testACancelledRunThatSavedNothingRemovesItsEmptyFolder() async throws {
+        add("a.job", "b.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+        let folder = try XCTUnwrap(queue.folder)
+
+        queue.cancel()
+        try bench.fail("a.job", with: CancellationError())
+        try await waitUntilIdle()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertNil(queue.folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
+        XCTAssertEqual(queue.items.map(\.status), [.waiting, .waiting])
+    }
+
+    func testARunWhoseEveryItemFailedLeavesNoEmptyFolder() async throws {
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+
+        try bench.fail("a.job", with: JobError())
+        try await waitUntilIdle()
+
+        XCTAssertNil(queue.folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
+    }
+
+    func testACancelledRunKeepsAFolderHoldingEarlierResults() async throws {
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+        try bench.finish("a.job")
+        try await waitUntilIdle()
+        add("b.job")
+        start()
+        try await waitUntilWorking(on: "b.job")
+
+        queue.cancel()
+        try bench.fail("b.job", with: CancellationError())
+        try await waitUntilIdle()
+
+        let folder = try XCTUnwrap(queue.folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["a.job"])
+        XCTAssertEqual(queue.items.map(\.status), [.done("saved a.job"), .waiting])
+    }
+
+    func testARunAfterTheOutputFolderWasDeletedMakesItAgainAndSaves() async throws {
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+        try bench.finish("a.job")
+        try await waitUntilIdle()
+        try FileManager.default.removeItem(at: try XCTUnwrap(queue.folder))
+        add("b.job")
+
+        XCTAssertTrue(start())
+        try await waitUntilWorking(on: "b.job")
+        try bench.finish("b.job")
+        try await waitUntilIdle()
+
+        XCTAssertEqual(try status(of: "b.job"), .done("saved b.job"))
+        let folder = try XCTUnwrap(queue.folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["b.job"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [folder.lastPathComponent])
     }
 
     func testStartingARunKeepsANoticeAboutSkippedFiles() async throws {

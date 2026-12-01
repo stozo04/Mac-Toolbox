@@ -70,6 +70,16 @@ enum BatchFiles {
         skipped == 0 ? nil : "\(skipped) item(s) \(reason) and were skipped."
     }
 
+    static func isFolder(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    static func isEmptyFolder(_ url: URL) -> Bool {
+        let contents = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        return contents?.isEmpty == true
+    }
+
     static func bytes(of url: URL) -> Int64 {
         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
