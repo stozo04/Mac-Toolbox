@@ -292,10 +292,10 @@ final class VaultTests: XCTestCase {
     func testLockingWhileTheDoorIsUnlockingKeepsTheVaultClosed() async throws {
         let location = VaultLocation(folder: dir.appendingPathComponent("race"))
         try await makeVaultImage(in: location.folder)
-        let model = VaultModel(location: location, watchesSystem: false)
+        let model = VaultModel(location: location, watchesSystem: false, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
         XCTAssertEqual(model.phase, .locked)
 
-        addTeardownBlock { @MainActor in await model.lock() }
+        lockAfterTest(model)
         let unlocking = Task { await model.unlock(password: Self.vaultPassword) }
         try await waitUntil("the unlock is under way") { model.isWorking }
         await model.lock()
@@ -308,10 +308,10 @@ final class VaultTests: XCTestCase {
     @MainActor
     func testMovingManyFilesInReadsTheWholeLibraryOnce() async throws {
         let location = VaultLocation(folder: dir.appendingPathComponent("batch"))
-        let model = VaultModel(location: location, watchesSystem: false)
+        let model = VaultModel(location: location, watchesSystem: false, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
         await model.create(password: "batch-pass", confirmation: "batch-pass")
         model.finishOpening()
-        addTeardownBlock { @MainActor in await model.lock() }
+        lockAfterTest(model)
         let files = try (0..<12).map { try makePhoto("new-\($0).png") }
         let reloadsBefore = model.libraryReloads
 
@@ -327,10 +327,10 @@ final class VaultTests: XCTestCase {
     @MainActor
     func testAViewShowingTheMoveProgressIsToldWhenAMoveStartsAndEnds() async throws {
         let location = VaultLocation(folder: dir.appendingPathComponent("watched"))
-        let model = VaultModel(location: location, watchesSystem: false)
+        let model = VaultModel(location: location, watchesSystem: false, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
         await model.create(password: "watch-pass", confirmation: "watch-pass")
         model.finishOpening()
-        addTeardownBlock { @MainActor in await model.lock() }
+        lockAfterTest(model)
         let changes = Locked(0)
         func watchProgress() {
             withObservationTracking { _ = model.moveProgress } onChange: { changes.update { $0 += 1 } }
@@ -363,10 +363,10 @@ final class VaultTests: XCTestCase {
     @MainActor
     func testCopiesNotKeptGoToTheVaultTrashAndComeBack() async throws {
         let location = VaultLocation(folder: dir.appendingPathComponent("trash"))
-        let model = VaultModel(location: location, watchesSystem: false)
+        let model = VaultModel(location: location, watchesSystem: false, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
         await model.create(password: "trash-pass", confirmation: "trash-pass")
         model.finishOpening()
-        addTeardownBlock { @MainActor in await model.lock() }
+        lockAfterTest(model)
         let photo = try makePhoto("a.png")
         let twin = source.appendingPathComponent("b.png")
         try FileManager.default.copyItem(at: photo, to: twin)
@@ -416,10 +416,10 @@ final class VaultTests: XCTestCase {
     @MainActor
     func testRenamingKeepsTheViewerDetailsAndSelectionOnTheFile() async throws {
         let location = VaultLocation(folder: dir.appendingPathComponent("rename"))
-        let model = VaultModel(location: location, watchesSystem: false)
+        let model = VaultModel(location: location, watchesSystem: false, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
         await model.create(password: "rename-pass", confirmation: "rename-pass")
         model.finishOpening()
-        addTeardownBlock { @MainActor in await model.lock() }
+        lockAfterTest(model)
         model.add([try makePhoto("a.png")])
         try await waitUntil(timeout: .seconds(30), "the file is in the vault") { model.moveProgress == nil && model.items.count == 1 }
         let photo = try XCTUnwrap(model.items.first)

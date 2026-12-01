@@ -42,7 +42,7 @@ final class VaultLockingTests: XCTestCase {
         let location = VaultLocation(folder: dir.appendingPathComponent("mirror"))
         let stand = DoorStandIn()
         let model = VaultModel(location: location, watchesSystem: false, tool: stand.tool, anotherCopyIsRunning: { false })
-        addTeardownBlock { @MainActor in await model.lock() }
+        lockAfterTest(model, stand: stand)
         XCTAssertEqual(model.phase, .setup)
         XCTAssertEqual(model.door.state, .closed)
 
@@ -138,7 +138,9 @@ final class VaultLockingTests: XCTestCase {
         addTeardownBlock { await Self.detachWhateverIsLeft(at: disk) }
         crashed = nil
 
-        let model = VaultModel(location: disk.location, watchesSystem: false, anotherCopyIsRunning: { false })
+        let model = VaultModel(location: disk.location, watchesSystem: false, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac),
+                               anotherCopyIsRunning: { false })
+        lockAfterTest(model)
         XCTAssertTrue(model.isLocking, "the door could be used before the leftover was dealt with")
         await model.unlock(password: Self.vaultPassword)
         XCTAssertEqual(model.phase, .locked)
@@ -162,11 +164,9 @@ final class VaultLockingTests: XCTestCase {
         stand.play("eject", as: .fails("busy"))
         stand.play("detach", as: .fails("hdiutil: couldn't unmount \"disk9\" - Resource busy"))
 
-        let model = VaultModel(location: location, watchesSystem: false, tool: stand.tool, anotherCopyIsRunning: { false })
-        addTeardownBlock { @MainActor in
-            for verb in DoorStandIn.verbs { stand.play(verb, as: .real) }
-            await model.lock()
-        }
+        let model = VaultModel(location: location, watchesSystem: false, tool: stand.tool,
+                               bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac), anotherCopyIsRunning: { false })
+        lockAfterTest(model, stand: stand)
         try await waitUntil(timeout: .seconds(60), "the launch check has settled") { !model.isLocking }
 
         XCTAssertTrue(model.disk.isOpen)
@@ -177,9 +177,24 @@ final class VaultLockingTests: XCTestCase {
         XCTAssertFalse(model.quitGuard.mayQuit(), "the app could quit without a word with the leftover still mounted")
 
         stand.play("eject", as: .real)
+        stand.play("detach", as: .real)
         await model.unlock(password: Self.vaultPassword)
         XCTAssertEqual(model.phase, .opening)
-        XCTAssertEqual(stand.steps.value, ["eject", "detach", "eject", "attach"])
+        XCTAssertEqual(stand.stepsForgivingABusyEject, ["eject", "detach", "eject", "attach"])
+    }
+
+    func testTeardownForceDetachesAVaultWhoseLockFailed() async throws {
+        let stand = DoorStandIn()
+        let model = try await makeOpenVault("teardown-fallback", stand: stand)
+        stand.play("eject", as: .fails("busy"))
+        stand.play("detach", as: .fails("hdiutil: couldn't unmount \"disk9\" - Resource busy"))
+
+        await Self.ensureLocked(model)
+
+        XCTAssertFalse(model.disk.isOpen, "teardown left a volume mounted after lock failed")
+        XCTAssertEqual(model.door.state, .closed)
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertFalse(model.door.holdsOwnership)
     }
 
     // MARK: Sleep
@@ -456,14 +471,7 @@ final class VaultLockingTests: XCTestCase {
         let location = VaultLocation(folder: dir.appendingPathComponent(name))
         try await makeVaultImage(in: location.folder)
         let model = VaultModel(location: location, watchesSystem: false, tool: stand.tool, bounds: bounds, anotherCopyIsRunning: { false })
-        addTeardownBlock { @MainActor in
-            for verb in DoorStandIn.verbs { stand.play(verb, as: .real) }
-            for verb in ["eject", "detach"] { stand.play(verb, as: .realWithRoomToFinish) }
-            Shell.livePIDs.forEach { kill($0, SIGKILL) }
-            await model.lock()
-            await Self.detachWhateverIsLeft(at: model.disk)
-            _ = model.lockIfClosedFromOutside()
-        }
+        lockAfterTest(model, stand: stand, killStrayStandIns: true)
         XCTAssertEqual(model.phase, .locked)
         return model
     }

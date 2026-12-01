@@ -247,8 +247,8 @@ final class VaultSearchTests: XCTestCase {
         guard EmbeddingModel.locate() != nil else { throw XCTSkip("EmbeddingGemma 2 isn't on this Mac") }
         let location = VaultLocation(folder: root.appendingPathComponent("vault"))
         try await makeVaultImage(in: location.folder)
-        let model = VaultModel(location: location, watchesSystem: false)
-        addTeardownBlock { @MainActor in await model.lock() }
+        let model = VaultModel(location: location, watchesSystem: false, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
+        lockAfterTest(model)
         await model.unlock(password: Self.vaultPassword)
         model.finishOpening()
         let red = try makePhoto("red square.png", red: 230, green: 20, blue: 20)

@@ -8,12 +8,10 @@ final class VaultAddDuplicatesTests: XCTestCase {
     private var source: URL!
 
     override func setUpWithError() throws {
-        dir = FileManager.default.temporaryDirectory.appendingPathComponent("vault-add-duplicates-\(UUID())")
+        dir = try makeVaultTestFolder("add-duplicates")
         source = dir.appendingPathComponent("source")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
     }
-
-    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
 
     func testKeepingTheVaultCopyLeavesTheNewFileExactlyWhereItWas() async throws {
         let model = try await openVault()
@@ -143,7 +141,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
     }
 
     func testLockingDuringTheReviewEndsItAndReportsNothingAsNotMoved() async throws {
-        let model = try await openVault(lockedByTest: true)
+        let model = try await openVault()
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
         let twin = try copy(of: "a.png", from: model.root, as: "twin.png")
         let review = try await addAndShowReview(model, [twin])
@@ -272,7 +270,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
     }
 
     func testADuplicatesReviewBlocksAddsAndALockWaitsForItAndEndsIt() async throws {
-        let model = try await openVault(lockedByTest: true)
+        let model = try await openVault()
         let original = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
         try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a.png"))
         try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a copy.png"))
@@ -364,7 +362,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
         let lockStarted = Locked(false)
         let readsAfterLock = Locked(0)
         let mayFinish = DispatchSemaphore(value: 0)
-        let model = try await openVault(lockedByTest: true) { item in
+        let model = try await openVault { item in
             if lockStarted.value { readsAfterLock.update { $0 += 1 } }
             if block.value && !reading.value {
                 reading.set(true)
@@ -372,6 +370,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
             }
             return try VaultMover.sha256(item.url)
         }
+        addTeardownBlock { mayFinish.signal() }
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
         for name in ["d1.png", "d2.png"] {
             let downloaded = model.root.appendingPathComponent(name)
@@ -398,7 +397,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
     }
 
     func testLockingDuringCarryOutDoesNotStartAnotherMove() async throws {
-        let model = try await openVault(lockedByTest: true)
+        let model = try await openVault()
         let first = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
         let second = try copy(of: "a.png", from: source, as: "b.png")
         let moveCalls = Locked(0)
@@ -432,7 +431,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
 
     func testAFailedLockReopensTheVaultWithItsDuplicatesStoreWorking() async throws {
         let stand = DoorStandIn()
-        let model = try await openVault(tool: stand.tool)
+        let model = try await openVault(stand: stand)
         try await addAndSettle(model, [VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))])
         stand.play("eject", as: .fails("busy"))
         stand.play("detach", as: .fails("hdiutil: couldn't unmount \"disk9\" - Resource busy"))
@@ -465,13 +464,14 @@ final class VaultAddDuplicatesTests: XCTestCase {
         let block = Locked(false)
         let entered = Locked(false)
         let release = DispatchSemaphore(value: 0)
-        let model = try await openVault(lockedByTest: true) { item in
+        let model = try await openVault { item in
             if block.value && !entered.value {
                 entered.set(true)
                 release.wait()
             }
             return try VaultMover.sha256(item.url)
         }
+        addTeardownBlock { release.signal() }
         let id = "7468015357786148128"
         let first = try await VaultTestMedia.video(at: source.appendingPathComponent("first [\(id)].mp4"), seconds: 1)
         try await addAndSettle(model, [first])
@@ -493,7 +493,7 @@ final class VaultAddDuplicatesTests: XCTestCase {
     }
 
     func testLockingDuringCarryOutTrashDoesNotRefillItemsOrReload() async throws {
-        let model = try await openVault(lockedByTest: true)
+        let model = try await openVault()
         let original = try VaultTestMedia.uniquePhoto(at: source.appendingPathComponent("a.png"))
         try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a.png"))
         try FileManager.default.copyItem(at: original, to: model.root.appendingPathComponent("a copy.png"))
@@ -774,13 +774,13 @@ extension VaultAddDuplicatesTests {
         XCTAssertTrue(try store.loadLooks().isEmpty, "trashed file kept its cached look")
     }
 
-    fileprivate func openVault(lockedByTest: Bool = false, tool: VaultTool = .system,
+    fileprivate func openVault(stand: DoorStandIn? = nil,
                                digest: @escaping @Sendable (VaultItem) throws -> Data = { try VaultMover.sha256($0.url) }) async throws -> VaultModel {
         let model = VaultModel(location: VaultLocation(folder: dir.appendingPathComponent("vault")), watchesSystem: false,
-                               tool: tool, digest: digest)
+                               tool: stand?.tool ?? .system, bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac), digest: digest)
         await model.create(password: "dupes-pass", confirmation: "dupes-pass")
         model.finishOpening()
-        if !lockedByTest { addTeardownBlock { @MainActor in await model.lock() } }
+        lockAfterTest(model, stand: stand)
         XCTAssertEqual(model.phase, .open)
         return model
     }
