@@ -1,16 +1,46 @@
 import AVFoundation
 import VideoToolbox
 
-enum VideoCompressError: LocalizedError {
+enum VideoCompressError: LocalizedError, CustomNSError {
     case noVideo
-    case cannotRead(String)
-    case cannotWrite(String)
+    case cannotRead(String = "", underlying: NSError? = nil)
+    case cannotWrite(String = "", underlying: NSError? = nil)
+
+    static func cannotRead(_ error: Error?) -> VideoCompressError {
+        .cannotRead(error?.localizedDescription ?? "", underlying: error as NSError?)
+    }
+
+    static func cannotWrite(_ error: Error?) -> VideoCompressError {
+        .cannotWrite(error?.localizedDescription ?? "", underlying: error as NSError?)
+    }
 
     var errorDescription: String? {
         switch self {
         case .noVideo: "This file has no video that can be read."
-        case .cannotRead(let why): "The video could not be read. \(why)"
-        case .cannotWrite(let why): "The smaller video could not be saved. \(why)"
+        case .cannotRead(let why, _): why.isEmpty ? "The video could not be read." : "The video could not be read. \(why)"
+        case .cannotWrite(let why, _): why.isEmpty ? "The smaller video could not be saved." : "The smaller video could not be saved. \(why)"
+        }
+    }
+
+    var failureReason: String? {
+        if let reason = underlyingError?.localizedFailureReason { return reason }
+        if let nested = underlyingError?.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return "\(nested.domain) \(nested.code): \(nested.localizedDescription)"
+        }
+        return nil
+    }
+
+    var errorUserInfo: [String: Any] {
+        guard let underlyingError else { return [:] }
+        var info: [String: Any] = [NSUnderlyingErrorKey: underlyingError]
+        if let reason = failureReason { info[NSLocalizedFailureReasonErrorKey] = reason }
+        return info
+    }
+
+    var underlyingError: NSError? {
+        switch self {
+        case .noVideo: nil
+        case .cannotRead(_, let error), .cannotWrite(_, let error): error
         }
     }
 }
@@ -34,12 +64,145 @@ enum VideoCompressOutcome: Equatable {
 
 /// Saves a smaller copy of a video. The original is never touched.
 enum VideoCompressor {
+    enum ReadStage: String {
+        case reload, start, read
+    }
+
+    /// The writer would not start; a plainer try may still work.
+    struct StartFailure: Error { let underlying: VideoCompressError }
+
+    /// The reader failed at start or mid-stream; transient ones can be retried on a fresh asset.
+    struct ReadFailure: Error {
+        let stage: ReadStage
+        let error: VideoCompressError
+        var isRetryable: Bool { VideoCompressor.isTransientReadError(error.underlyingError) }
+    }
+
+    static let readerRetryDelays: [Duration] = [.milliseconds(200), .milliseconds(500)]
+
     static func outputBase(for source: URL) -> String {
         source.deletingPathExtension().lastPathComponent + " (Compressed)"
     }
 
+    /// AVFoundation read errors that can come from a busy decoder/compositor or media-service hiccup rather than a bad file.
+    static func isTransientReadError(_ error: NSError?) -> Bool {
+        guard let error else { return true }
+        guard error.domain == AVFoundationErrorDomain else { return false }
+        switch error.code {
+        case AVError.unknown.rawValue,
+             AVError.outOfMemory.rawValue,
+             AVError.decoderTemporarilyUnavailable.rawValue,
+             AVError.encoderTemporarilyUnavailable.rawValue,
+             AVError.failedToLoadMediaData.rawValue,
+             AVError.videoCompositorFailed.rawValue,
+             AVError.failedToLoadSampleData.rawValue:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func compress(source: URL, settings: VideoCompressSettings, into folder: URL,
                          progress: @escaping @Sendable (Double) -> Void) async throws -> VideoCompressOutcome {
+        var loaded = try await loadSource(source, settings: settings)
+        let display = loaded.natural.applying(loaded.transform)
+        let size = VideoCompressPlan.outputSize(source: CGSize(width: abs(display.width), height: abs(display.height)),
+                                                maxShortSide: settings.maxSize.shortSide)
+        // The picture is only re-rendered when it changes size; otherwise it is read as stored and turned by the file's own flag.
+        let resized = size != CGSize(width: abs(display.width), height: abs(display.height))
+        let bitrate = VideoCompressPlan.videoBitrate(size: size, frameRate: loaded.fps, settings: settings, sourceBitrate: loaded.dataRate)
+        let originalBytes = fileSize(source)
+        let output = BatchFiles.uniqueURL(in: folder, name: outputBase(for: source), ext: "mp4")
+
+        return try await runAttempts(source: source, output: output) { plain, reloadAsset in
+            if reloadAsset {
+                progress(0)
+                do {
+                    loaded = try await loadSource(source, settings: settings)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as VideoCompressError {
+                    throw error
+                } catch {
+                    throw ReadFailure(stage: .reload, error: .cannotRead(error))
+                }
+            }
+            let job = try Job(source: loaded, size: size, resized: resized, bitrate: bitrate,
+                              settings: settings, plain: plain, output: output)
+            try await job.run(progress: progress)
+            let newBytes = fileSize(output)
+            if newBytes >= originalBytes {
+                discard(output)
+                return .notSmaller(originalBytes: originalBytes, newBytes: newBytes)
+            }
+            return .compressed(VideoCompressResult(url: output, originalBytes: originalBytes, newBytes: newBytes, size: size))
+        }
+    }
+
+    /// Runs `attempt(plain, reloadAsset)`: falls back once to `plain = true` when the writer refuses to start,
+    /// and retries transient reader failures on a fresh asset up to `retryDelays.count` times.
+    static func runAttempts<Output>(
+        source: URL,
+        output: URL,
+        retryDelays: [Duration] = readerRetryDelays,
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        attempt: (_ plain: Bool, _ reloadAsset: Bool) async throws -> Output
+    ) async throws -> Output {
+        var plain = false
+        var reloadAsset = false
+        var readRetries = 0
+        while true {
+            do {
+                return try await attempt(plain, reloadAsset)
+            } catch is CancellationError {
+                discard(output)
+                throw CancellationError()
+            } catch let failure as StartFailure {
+                discard(output)
+                guard !plain else { throw failure.underlying }
+                plain = true
+                reloadAsset = false
+            } catch let failure as ReadFailure {
+                discard(output)
+                guard failure.isRetryable, readRetries < retryDelays.count else { throw failure.error }
+                let delay = retryDelays[readRetries]
+                readRetries += 1
+                Log.info("Video reader failed; retrying", category: "compress",
+                         Log.details(failure.error, file: source, [
+                             "attempt": String(readRetries),
+                             "stage": failure.stage.rawValue,
+                         ]))
+                do {
+                    try await sleep(delay)
+                } catch {
+                    discard(output)
+                    throw error
+                }
+                discard(output)
+                reloadAsset = true
+            } catch {
+                discard(output)
+                throw error
+            }
+        }
+    }
+
+    private struct Source {
+        let asset: AVURLAsset
+        let track: AVAssetTrack
+        let audioTracks: [AVAssetTrack]
+        let audioFormat: (channels: Int, sampleRate: Double, bitrate: Int)
+        let natural: CGSize
+        let transform: CGAffineTransform
+        let assetDuration: CMTime
+        let duration: Double
+        let fps: Double
+        let dataRate: Double
+        let isHDR: Bool
+        let metadata: [AVMetadataItem]
+    }
+
+    private static func loadSource(_ source: URL, settings: VideoCompressSettings) async throws -> Source {
         let asset = AVURLAsset(url: source)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw VideoCompressError.noVideo }
         let assetDuration = try await asset.load(.duration)
@@ -59,44 +222,9 @@ enum VideoCompressor {
             audioRate = asbd.mSampleRate
         }
         let audioFormat = VideoCompressPlan.audioFormat(channels: audioChannels, sampleRate: audioRate, quality: settings.quality)
-
-        let display = natural.applying(transform)
-        let size = VideoCompressPlan.outputSize(source: CGSize(width: abs(display.width), height: abs(display.height)),
-                                           maxShortSide: settings.maxSize.shortSide)
-        // The picture is only re-rendered when it changes size; otherwise it is read as stored and turned by the file's own flag.
-        let resized = size != CGSize(width: abs(display.width), height: abs(display.height))
-        let bitrate = VideoCompressPlan.videoBitrate(size: size, frameRate: fps, settings: settings, sourceBitrate: dataRate)
-        let originalBytes = fileSize(source)
-
-        let output = BatchFiles.uniqueURL(in: folder, name: outputBase(for: source), ext: "mp4")
-        var lastError: Error?
-        // The first try uses the chosen encoder and keeps the file's details; the second is plain, in case the first is refused.
-        for plain in [false, true] {
-            do {
-                let job = try Job(asset: asset, track: track, audioTracks: audioTracks, audioFormat: audioFormat,
-                                  natural: natural, transform: transform, assetDuration: assetDuration,
-                                  size: size, resized: resized, bitrate: bitrate, fps: fps, duration: duration,
-                                  isHDR: formats.contains(where: isHDR), settings: settings,
-                                  metadata: plain ? [] : metadata, useEncoderChoice: !plain, output: output)
-                try await job.run(progress: progress)
-                let newBytes = fileSize(output)
-                if newBytes >= originalBytes {
-                    discard(output)
-                    return .notSmaller(originalBytes: originalBytes, newBytes: newBytes)
-                }
-                return .compressed(VideoCompressResult(url: output, originalBytes: originalBytes, newBytes: newBytes, size: size))
-            } catch is CancellationError {
-                discard(output)
-                throw CancellationError()
-            } catch let error as Job.StartFailure {
-                discard(output)
-                lastError = error.underlying
-            } catch {
-                discard(output)
-                throw error
-            }
-        }
-        throw lastError ?? VideoCompressError.cannotWrite("")
+        return Source(asset: asset, track: track, audioTracks: audioTracks, audioFormat: audioFormat,
+                      natural: natural, transform: transform, assetDuration: assetDuration, duration: duration,
+                      fps: fps, dataRate: dataRate, isHDR: formats.contains(where: isHDR), metadata: metadata)
     }
 
     static func discard(_ output: URL) {
@@ -123,9 +251,6 @@ enum VideoCompressor {
 
     /// One reader-to-writer pass over a file.
     private final class Job: @unchecked Sendable {
-        /// The writer would not start; a plainer try may still work.
-        struct StartFailure: Error { let underlying: Error }
-
         private struct Lane {
             let output: AVAssetReaderOutput
             let input: AVAssetWriterInput
@@ -186,16 +311,17 @@ enum VideoCompressor {
             if cancelled { gate.open() }
         }
 
-        init(asset: AVURLAsset, track: AVAssetTrack, audioTracks: [AVAssetTrack],
-             audioFormat format: (channels: Int, sampleRate: Double, bitrate: Int),
-             natural: CGSize, transform: CGAffineTransform, assetDuration: CMTime,
-             size: CGSize, resized: Bool, bitrate: Int, fps: Double, duration: Double, isHDR: Bool,
-             settings: VideoCompressSettings, metadata: [AVMetadataItem], useEncoderChoice: Bool, output: URL) throws {
-            self.duration = duration
-            reader = try AVAssetReader(asset: asset)
+        init(source: Source, size: CGSize, resized: Bool, bitrate: Int,
+             settings: VideoCompressSettings, plain: Bool, output: URL) throws {
+            self.duration = source.duration
+            do {
+                reader = try AVAssetReader(asset: source.asset)
+            } catch {
+                throw ReadFailure(stage: .start, error: .cannotRead(error))
+            }
 
             var readSettings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
-            if isHDR {
+            if source.isHDR {
                 readSettings[AVVideoColorPropertiesKey] = [
                     AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                     AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
@@ -205,39 +331,39 @@ enum VideoCompressor {
             let videoOutput: AVAssetReaderOutput
             if resized {
                 // Some files turn the picture without moving it back into view (no translation in the matrix); put its corner at the origin.
-                let shown = CGRect(origin: .zero, size: natural).applying(transform)
-                let upright = transform.concatenating(CGAffineTransform(translationX: -shown.minX, y: -shown.minY))
+                let shown = CGRect(origin: .zero, size: source.natural).applying(source.transform)
+                let upright = source.transform.concatenating(CGAffineTransform(translationX: -shown.minX, y: -shown.minY))
                 let sx = size.width / max(shown.width, 1), sy = size.height / max(shown.height, 1)
-                let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+                let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: source.track)
                 layer.setTransform(upright.concatenating(CGAffineTransform(scaleX: sx, y: sy)), at: .zero)
                 let instruction = AVMutableVideoCompositionInstruction()
-                instruction.timeRange = CMTimeRange(start: .zero, duration: assetDuration)
+                instruction.timeRange = CMTimeRange(start: .zero, duration: source.assetDuration)
                 instruction.layerInstructions = [layer]
                 let composition = AVMutableVideoComposition()
                 composition.renderSize = size
-                composition.frameDuration = CMTime(value: 1, timescale: fps > 1 ? CMTimeScale(fps.rounded()) : 30)
+                composition.frameDuration = CMTime(value: 1, timescale: source.fps > 1 ? CMTimeScale(source.fps.rounded()) : 30)
                 composition.instructions = [instruction]
-                let composed = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: readSettings)
+                let composed = AVAssetReaderVideoCompositionOutput(videoTracks: [source.track], videoSettings: readSettings)
                 composed.videoComposition = composition
                 videoOutput = composed
             } else {
-                videoOutput = AVAssetReaderTrackOutput(track: track, outputSettings: readSettings)
+                videoOutput = AVAssetReaderTrackOutput(track: source.track, outputSettings: readSettings)
             }
             videoOutput.alwaysCopiesSampleData = false
-            guard reader.canAdd(videoOutput) else { throw VideoCompressError.cannotRead("") }
+            guard reader.canAdd(videoOutput) else { throw VideoCompressError.cannotRead() }
             reader.add(videoOutput)
 
             writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
             writer.shouldOptimizeForNetworkUse = true
-            writer.metadata = metadata
+            writer.metadata = plain ? [] : source.metadata
 
             // Re-rendered video is already turned upright; otherwise the frames stay as stored and the file's own rotation flag is kept.
-            let encoded = resized ? size : CGSize(width: abs(natural.width), height: abs(natural.height))
+            let encoded = resized ? size : CGSize(width: abs(source.natural.width), height: abs(source.natural.height))
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: bitrate,
                 AVVideoMaxKeyFrameIntervalDurationKey: 2,
             ]
-            if fps > 1 { compression[AVVideoExpectedSourceFrameRateKey] = fps }
+            if source.fps > 1 { compression[AVVideoExpectedSourceFrameRateKey] = source.fps }
             if settings.codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
             var videoSettings: [String: Any] = [
                 AVVideoCodecKey: settings.codec == .hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
@@ -245,21 +371,22 @@ enum VideoCompressor {
                 AVVideoHeightKey: Int(encoded.height),
                 AVVideoCompressionPropertiesKey: compression,
             ]
-            if useEncoderChoice {
+            if !plain {
                 videoSettings[AVVideoEncoderSpecificationKey] =
                     [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: settings.hardwareEncoder]
             }
             let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
             videoInput.expectsMediaDataInRealTime = false
-            videoInput.transform = resized ? .identity : transform
-            guard writer.canAdd(videoInput) else { throw VideoCompressError.cannotWrite("") }
+            videoInput.transform = resized ? .identity : source.transform
+            guard writer.canAdd(videoInput) else { throw VideoCompressError.cannotWrite() }
             writer.add(videoInput)
             video = Lane(output: videoOutput, input: videoInput)
 
-            if audioTracks.isEmpty {
+            if source.audioTracks.isEmpty {
                 audio = nil
             } else {
-                let audioOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
+                let format = source.audioFormat
+                let audioOutput = AVAssetReaderAudioMixOutput(audioTracks: source.audioTracks, audioSettings: [
                     AVFormatIDKey: kAudioFormatLinearPCM,
                     AVSampleRateKey: format.sampleRate,
                     AVNumberOfChannelsKey: format.channels,
@@ -287,14 +414,14 @@ enum VideoCompressor {
         }
 
         func run(progress: @escaping @Sendable (Double) -> Void) async throws {
-            guard writer.startWriting() else { throw StartFailure(underlying: writer.error ?? VideoCompressError.cannotWrite("")) }
+            guard writer.startWriting() else { throw StartFailure(underlying: .cannotWrite(writer.error)) }
             guard reader.startReading() else {
                 writer.cancelWriting()
-                throw VideoCompressError.cannotRead(reader.error?.localizedDescription ?? "")
+                throw ReadFailure(stage: .start, error: .cannotRead(reader.error))
             }
             writer.startSession(atSourceTime: .zero)
 
-            try await withTaskCancellationHandler {
+            await withTaskCancellationHandler {
                 async let pictureDone: Void = pump(video, queue: DispatchQueue(label: "compress.video"), progress: progress)
                 async let soundDone: Void = pumpSound()
                 _ = await (pictureDone, soundDone)
@@ -308,11 +435,11 @@ enum VideoCompressor {
             }
             if reader.status == .failed {
                 writer.cancelWriting()
-                throw VideoCompressError.cannotRead(reader.error?.localizedDescription ?? "")
+                throw ReadFailure(stage: .read, error: .cannotRead(reader.error))
             }
-            guard writer.status == .writing else { throw VideoCompressError.cannotWrite(writer.error?.localizedDescription ?? "") }
+            guard writer.status == .writing else { throw VideoCompressError.cannotWrite(writer.error) }
             await writer.finishWriting()
-            guard writer.status == .completed else { throw VideoCompressError.cannotWrite(writer.error?.localizedDescription ?? "") }
+            guard writer.status == .completed else { throw VideoCompressError.cannotWrite(writer.error) }
             progress(1)
         }
 

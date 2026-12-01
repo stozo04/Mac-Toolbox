@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.17.7"
+    static let current = "0.17.8"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,8 +28,11 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
-        Release(version: "0.17.7", date: "2026-12-01", changes: [
+        Release(version: "0.17.8", date: "2026-12-01", changes: [
             .init(kind: .fixed, text: "Cancelling a download or conversion, a time limit running out, or quitting now also stops the helper programs it started, such as the ffmpeg that Download Video uses to join sound and picture, so none is left running and writing in the background."),
+        ]),
+        Release(version: "0.17.7", date: "2026-12-01", changes: [
+            .init(kind: .fixed, text: "Compress Video now retries automatically on a brief macOS read hiccup, and records the full system error in Logs if compression still fails."),
         ]),
         Release(version: "0.17.6", date: "2026-12-01", changes: [
             .init(kind: .fixed, text: "Behind the scenes: Vault tests now verify every temporary vault closes after each test and tolerate a slow eject. Nothing looks or works differently."),
