@@ -85,7 +85,7 @@ enum Shell {
 
     /// Blocks for at most `grace`: the app is gone once quitting returns, so nothing scheduled for later would run.
     static func stopChildrenBeforeQuit(grace: TimeInterval = secondsFromTerminateToKill) {
-        let stopping = children.all().filter(\.endsWithApp)
+        let stopping = children.all().filter(\.endsWithApp) + stragglers.all()
         stopping.forEach { $0.requestStop(.cancelled) }
         let deadline = Date().addingTimeInterval(grace)
         while !stopping.allSatisfy(\.isQuiet), Date() < deadline { usleep(exitPollMicroseconds) }
@@ -93,7 +93,8 @@ enum Shell {
     }
 
     private static let exitPollMicroseconds: UInt32 = 10_000
-    private static let children = ChildRegistry()
+    private static let children = ChildRegistry(watchesQuit: true)
+    private static let stragglers = ChildRegistry(watchesQuit: false)
 
     private static func name(_ path: String) -> String { URL(fileURLWithPath: path).lastPathComponent }
 
@@ -160,6 +161,7 @@ enum Shell {
             timers.forEach { $0.cancel() }
             timers = []
             if launched { Shell.children.remove(self) }
+            if stopReason != nil, family.contains(where: ProcessTree.isAlive) { Shell.stragglers.add(self) }
             return stopReason
         }
 
@@ -176,6 +178,7 @@ enum Shell {
             family = living + ProcessTree.descendants(of: roots).filter { !living.contains($0) }
             if !finished { kill(pid, SIGKILL) }
             ProcessTree.signal(family, SIGKILL)
+            Shell.stragglers.remove(self)
         }
 
         private func schedule(after seconds: TimeInterval, _ work: @escaping () -> Void) {
@@ -189,11 +192,15 @@ enum Shell {
     private final class ChildRegistry: @unchecked Sendable {
         private let lock = NSLock()
         private var live: [ObjectIdentifier: ProcessBox] = [:]
+        private let watchesQuit: Bool
         private var quitObserver: NSObjectProtocol?
+
+        init(watchesQuit: Bool) { self.watchesQuit = watchesQuit }
 
         func add(_ child: ProcessBox) {
             lock.lock(); defer { lock.unlock() }
             live[ObjectIdentifier(child)] = child
+            guard watchesQuit else { return }
             quitObserver = quitObserver ?? NotificationCenter.default.addObserver(
                 forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in Shell.stopChildrenBeforeQuit() }
         }

@@ -192,6 +192,19 @@ final class ShellTests: XCTestCase {
         }
     }
 
+    func testQuittingKillsTheChildrenOfAProgramThatWasAlreadyStopped() async throws {
+        let (run, child) = try await start(Self.leavesAChildThatIgnoresSIGTERM, timeout: .untilCancelled)
+        run.cancel()
+        assertCancelled(await run.result)
+        XCTAssertTrue(isRunning(child), "the child ignores SIGTERM and waits for the kill after the grace")
+
+        Shell.stopChildrenBeforeQuit(grace: 0.3)
+
+        try await waitUntil(timeout: .seconds(1), "the child is gone once quitting returns, before the grace of the cancel ends") {
+            !isRunning(child)
+        }
+    }
+
     func testTheProcessTreeFindsAGrandchildAndNotTheRootItself() async throws {
         let (run, child) = try await start(Self.leavesAChild, timeout: .untilCancelled)
         let parent = try XCTUnwrap(Shell.livePIDs.first)
