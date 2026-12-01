@@ -359,6 +359,32 @@ final class CompressVideoTests: XCTestCase {
         XCTAssertEqual(delays, [.milliseconds(200)])
     }
 
+    func testTransientReloadFailureContinuesRemainingRetryBackoffs() async throws {
+        let source = dir.appendingPathComponent("clip.mov")
+        let output = dir.appendingPathComponent("clip (Compressed).mp4")
+        let mediaReset = NSError(domain: AVFoundationErrorDomain, code: -11819,
+                                 userInfo: [NSLocalizedDescriptionKey: "Media Services Were Reset"])
+        var calls: [(plain: Bool, reload: Bool)] = []
+        var delays: [Duration] = []
+
+        let value = try await VideoCompressor.runAttempts(source: source, output: output,
+                                                          retryDelays: [.milliseconds(200), .milliseconds(500)],
+                                                          sleep: { delays.append($0) }) { plain, reload in
+            calls.append((plain, reload))
+            switch calls.count {
+            case 1: throw VideoCompressor.ReadFailure(stage: .start, error: .cannotRead(mediaReset))
+            case 2: throw VideoCompressor.ReadFailure(stage: .reload, error: .cannotRead(mediaReset))
+            default: return "recovered"
+            }
+        }
+
+        XCTAssertEqual(value, "recovered")
+        XCTAssertEqual(calls.count, 3)
+        let third = try calls.element(at: 2)
+        XCTAssertEqual([third.plain, third.reload], [false, true])
+        XCTAssertEqual(delays, [.milliseconds(200), .milliseconds(500)])
+    }
+
     func testTransientReadFailureExhaustsRetriesAndThrowsUnderlyingError() async {
         let source = dir.appendingPathComponent("clip.mov")
         let output = dir.appendingPathComponent("clip (Compressed).mp4")

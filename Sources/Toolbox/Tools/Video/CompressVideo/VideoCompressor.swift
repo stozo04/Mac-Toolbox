@@ -65,7 +65,7 @@ enum VideoCompressOutcome: Equatable {
 /// Saves a smaller copy of a video. The original is never touched.
 enum VideoCompressor {
     enum ReadStage: String {
-        case start, read
+        case reload, start, read
     }
 
     /// The writer would not start; a plainer try may still work.
@@ -118,7 +118,15 @@ enum VideoCompressor {
         return try await runAttempts(source: source, output: output) { plain, reloadAsset in
             if reloadAsset {
                 progress(0)
-                loaded = try await loadSource(source, settings: settings)
+                do {
+                    loaded = try await loadSource(source, settings: settings)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as VideoCompressError {
+                    throw error
+                } catch {
+                    throw ReadFailure(stage: .reload, error: .cannotRead(error))
+                }
             }
             let job = try Job(source: loaded, size: size, resized: resized, bitrate: bitrate,
                               settings: settings, plain: plain, output: output)
@@ -307,7 +315,11 @@ enum VideoCompressor {
         init(source: Source, size: CGSize, resized: Bool, bitrate: Int,
              settings: VideoCompressSettings, plain: Bool, output: URL) throws {
             self.duration = source.duration
-            reader = try AVAssetReader(asset: source.asset)
+            do {
+                reader = try AVAssetReader(asset: source.asset)
+            } catch {
+                throw ReadFailure(stage: .start, error: .cannotRead(error))
+            }
 
             var readSettings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
             if source.isHDR {
