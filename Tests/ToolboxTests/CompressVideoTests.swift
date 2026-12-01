@@ -267,6 +267,212 @@ final class CompressVideoTests: XCTestCase {
         XCTAssertEqual(left, keep.sorted())
     }
 
+    func testCompressErrorsKeepUnderlyingErrorDetailsForLogs() {
+        let osStatus = NSError(domain: NSOSStatusErrorDomain, code: -12909, userInfo: [NSLocalizedDescriptionKey: "Decoder malfunction"])
+        let avUnknown = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue, userInfo: [
+            NSLocalizedDescriptionKey: "The operation could not be completed",
+            NSLocalizedFailureReasonErrorKey: "An unknown error occurred (-12909)",
+            NSUnderlyingErrorKey: osStatus,
+        ])
+
+        let readError = VideoCompressError.cannotRead(avUnknown)
+        XCTAssertEqual(readError.errorDescription, "The video could not be read. The operation could not be completed")
+        let readDetails = Log.details(readError)
+        XCTAssertEqual(readDetails["underlying"], "AVFoundationErrorDomain -11800: The operation could not be completed")
+        XCTAssertEqual(readDetails["error_reason"], "An unknown error occurred (-12909)")
+        XCTAssertTrue(readDetails["error_debug"]?.contains("-12909") ?? false, "expected nested OSStatus in error_debug: \(readDetails)")
+
+        let writeError = VideoCompressError.cannotWrite(avUnknown)
+        XCTAssertEqual(writeError.errorDescription, "The smaller video could not be saved. The operation could not be completed")
+        XCTAssertEqual(Log.details(writeError)["underlying"], "AVFoundationErrorDomain -11800: The operation could not be completed")
+
+        let nestedOnly = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue, userInfo: [
+            NSLocalizedDescriptionKey: "The operation could not be completed",
+            NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -12913, userInfo: [NSLocalizedDescriptionKey: "Busy"]),
+        ])
+        XCTAssertEqual(Log.details(VideoCompressError.cannotRead(nestedOnly))["error_reason"], "NSOSStatusErrorDomain -12913: Busy")
+
+        let empty = VideoCompressError.cannotRead(nil)
+        XCTAssertEqual(empty.errorDescription, "The video could not be read.")
+        XCTAssertNil(Log.details(empty)["underlying"])
+    }
+
+    func testTransientReadErrorClassification() {
+        let transientCodes = [
+            AVError.unknown.rawValue,
+            AVError.outOfMemory.rawValue,
+            -11819,
+            AVError.decoderTemporarilyUnavailable.rawValue,
+            AVError.encoderTemporarilyUnavailable.rawValue,
+            AVError.failedToLoadMediaData.rawValue,
+            AVError.videoCompositorFailed.rawValue,
+            AVError.failedToLoadSampleData.rawValue,
+        ]
+        XCTAssertTrue(VideoCompressor.isTransientReadError(nil))
+        for code in transientCodes {
+            let error = NSError(domain: AVFoundationErrorDomain, code: code)
+            XCTAssertTrue(VideoCompressor.isTransientReadError(error), "expected AVError \(code) to be transient")
+        }
+        let permanentCodes = [
+            AVError.decodeFailed.rawValue,
+            AVError.fileFormatNotRecognized.rawValue,
+            AVError.contentIsProtected.rawValue,
+            AVError.decoderNotFound.rawValue,
+            AVError.invalidSourceMedia.rawValue,
+        ]
+        for code in permanentCodes {
+            let error = NSError(domain: AVFoundationErrorDomain, code: code)
+            XCTAssertFalse(VideoCompressor.isTransientReadError(error), "expected AVError \(code) not to be transient")
+        }
+        XCTAssertFalse(VideoCompressor.isTransientReadError(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)))
+    }
+
+    func testTransientReadFailureRetriesWithFreshAssetAndKeepsSettings() async throws {
+        let source = dir.appendingPathComponent("clip.mov")
+        let output = dir.appendingPathComponent("clip (Compressed).mp4")
+        let scratch = dir.appendingPathComponent("clip (Compressed).mp4.sb-abc123")
+        let avUnknown = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue,
+                                userInfo: [NSLocalizedDescriptionKey: "The operation could not be completed"])
+        var calls: [(plain: Bool, reload: Bool)] = []
+        var delays: [Duration] = []
+
+        let value = try await VideoCompressor.runAttempts(source: source, output: output,
+                                                          retryDelays: [.milliseconds(200), .milliseconds(500)],
+                                                          sleep: { delays.append($0) }) { plain, reload in
+            calls.append((plain, reload))
+            if calls.count == 1 {
+                try Data("partial".utf8).write(to: output)
+                try Data("scratch".utf8).write(to: scratch)
+                throw VideoCompressor.ReadFailure(stage: .start, error: .cannotRead(avUnknown))
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path), "partial file must be removed before retry")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: scratch.path), "scratch file must be removed before retry")
+            return "ok"
+        }
+
+        XCTAssertEqual(value, "ok")
+        XCTAssertEqual(calls.count, 2)
+        let first = try calls.element(at: 0)
+        let second = try calls.element(at: 1)
+        XCTAssertEqual([first.plain, first.reload], [false, false])
+        XCTAssertEqual([second.plain, second.reload], [false, true], "transient read retry must keep settings and reload asset")
+        XCTAssertEqual(delays, [.milliseconds(200)])
+    }
+
+    func testTransientReadFailureExhaustsRetriesAndThrowsUnderlyingError() async {
+        let source = dir.appendingPathComponent("clip.mov")
+        let output = dir.appendingPathComponent("clip (Compressed).mp4")
+        let avUnknown = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue,
+                                userInfo: [NSLocalizedDescriptionKey: "The operation could not be completed"])
+        var attempts = 0
+        var delays: [Duration] = []
+
+        do {
+            let _: Void = try await VideoCompressor.runAttempts(source: source, output: output,
+                                                                retryDelays: [.milliseconds(200), .milliseconds(500)],
+                                                                sleep: { delays.append($0) }) { _, _ in
+                attempts += 1
+                throw VideoCompressor.ReadFailure(stage: .read, error: .cannotRead(avUnknown))
+            }
+            XCTFail("expected transient read failure after retries are exhausted")
+        } catch let error as VideoCompressError {
+            XCTAssertEqual(attempts, 3)
+            XCTAssertEqual(delays, [.milliseconds(200), .milliseconds(500)])
+            XCTAssertEqual(error.underlyingError?.domain, AVFoundationErrorDomain)
+            XCTAssertEqual(error.underlyingError?.code, AVError.unknown.rawValue)
+        } catch {
+            XCTFail("unexpected error type: \(error)")
+        }
+    }
+
+    func testPermanentReadFailureDoesNotRetry() async {
+        let source = dir.appendingPathComponent("corrupt.mov")
+        let output = dir.appendingPathComponent("corrupt (Compressed).mp4")
+        let permanent = NSError(domain: AVFoundationErrorDomain, code: AVError.decodeFailed.rawValue,
+                                userInfo: [NSLocalizedDescriptionKey: "Cannot Decode"])
+        var attempts = 0
+        var delays: [Duration] = []
+
+        do {
+            let _: Void = try await VideoCompressor.runAttempts(source: source, output: output,
+                                                                retryDelays: [.milliseconds(200), .milliseconds(500)],
+                                                                sleep: { delays.append($0) }) { _, _ in
+                attempts += 1
+                throw VideoCompressor.ReadFailure(stage: .read, error: .cannotRead(permanent))
+            }
+            XCTFail("expected permanent read failure to throw")
+        } catch let error as VideoCompressError {
+            XCTAssertEqual(attempts, 1)
+            XCTAssertEqual(delays, [])
+            XCTAssertEqual(error.underlyingError?.code, AVError.decodeFailed.rawValue)
+        } catch {
+            XCTFail("unexpected error type: \(error)")
+        }
+    }
+
+    func testStartFailureFallsBackToPlainAndAllowsTransientReadRetry() async throws {
+        let source = dir.appendingPathComponent("clip.mov")
+        let output = dir.appendingPathComponent("clip (Compressed).mp4")
+        let avUnknown = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue,
+                                userInfo: [NSLocalizedDescriptionKey: "The operation could not be completed"])
+        var calls: [(plain: Bool, reload: Bool)] = []
+
+        let value = try await VideoCompressor.runAttempts(source: source, output: output,
+                                                          retryDelays: [.milliseconds(200)],
+                                                          sleep: { _ in }) { plain, reload in
+            calls.append((plain, reload))
+            switch calls.count {
+            case 1: throw VideoCompressor.StartFailure(underlying: .cannotWrite(nil))
+            case 2: throw VideoCompressor.ReadFailure(stage: .start, error: .cannotRead(avUnknown))
+            default: return "done"
+            }
+        }
+
+        XCTAssertEqual(value, "done")
+        XCTAssertEqual(calls.count, 3)
+        let first = try calls.element(at: 0)
+        let second = try calls.element(at: 1)
+        let third = try calls.element(at: 2)
+        XCTAssertEqual([first.plain, first.reload], [false, false])
+        XCTAssertEqual([second.plain, second.reload], [true, false])
+        XCTAssertEqual([third.plain, third.reload], [true, true])
+
+        var startFailures = 0
+        do {
+            let _: Void = try await VideoCompressor.runAttempts(source: source, output: output, sleep: { _ in }) { _, _ in
+                startFailures += 1
+                throw VideoCompressor.StartFailure(underlying: .cannotWrite(NSError(domain: AVFoundationErrorDomain, code: AVError.unsupportedOutputSettings.rawValue)))
+            }
+            XCTFail("expected second StartFailure to throw")
+        } catch let error as VideoCompressError {
+            XCTAssertEqual(startFailures, 2)
+            XCTAssertEqual(error.underlyingError?.code, AVError.unsupportedOutputSettings.rawValue)
+        }
+    }
+
+    func testCancellationDuringRetryBackoffStopsAndCleansOutput() async throws {
+        let source = dir.appendingPathComponent("clip.mov")
+        let output = dir.appendingPathComponent("clip (Compressed).mp4")
+        let avUnknown = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue)
+        var attempts = 0
+
+        do {
+            let _: Void = try await VideoCompressor.runAttempts(source: source, output: output,
+                                                                retryDelays: [.milliseconds(200)],
+                                                                sleep: { _ in
+                                                                    try Data("late".utf8).write(to: output)
+                                                                    throw CancellationError()
+                                                                }) { _, _ in
+                attempts += 1
+                throw VideoCompressor.ReadFailure(stage: .start, error: .cannotRead(avUnknown))
+            }
+            XCTFail("expected CancellationError")
+        } catch is CancellationError {
+            XCTAssertEqual(attempts, 1)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        }
+    }
+
     // MARK: Helpers
 
     private func compressed(_ outcome: VideoCompressOutcome, file: StaticString = #filePath, line: UInt = #line) throws -> VideoCompressResult {
@@ -317,7 +523,7 @@ final class CompressVideoTests: XCTestCase {
         exporter.outputFileType = .mov
         await exporter.export()
         XCTAssertEqual(exporter.status, .completed, "\(String(describing: exporter.error))")
-        withExtendedLifetime(toneAsset) {}
+        withExtendedLifetime((pictureAsset, toneAsset)) {}
     }
 
     private func makeFlatVideo(at url: URL) throws {
