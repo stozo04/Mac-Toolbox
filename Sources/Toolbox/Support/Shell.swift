@@ -161,8 +161,9 @@ enum Shell {
             finished = true
             timers.forEach { $0.cancel() }
             timers = []
-            if launched { Shell.children.remove(self) }
+            // Joins the second list before leaving the first, so a quit that reads one and then the other always finds it.
             if stopReason != nil, family.contains(where: ProcessTree.isAlive) { Shell.stragglers.add(self) }
+            if launched { Shell.children.remove(self) }
             return stopReason
         }
 
