@@ -85,6 +85,23 @@ final class VaultExportTests: XCTestCase {
         XCTAssertNil(model.exporter.task, "a locked vault started a download")
     }
 
+    func testADownloadThatFinishesAsTheVaultLocksIsStillReported() async throws {
+        let (model, item) = try await makeOpenVaultWithPhoto()
+        let started = Locked(false)
+        model.exporter.copy = { _, _ in
+            started.set(true)
+            await AsyncGate.waitUntilCancelled()
+        }
+        model.saveCopy(of: item, to: saved)
+        try await waitUntil("the download started") { started.value }
+        model.message = "An older message"
+
+        await model.lock()
+
+        XCTAssertEqual(model.exporter.status, .saved(saved))
+        XCTAssertEqual(model.message, "An older message")
+    }
+
     func testLockingClosesTheSaveWindow() async throws {
         let (model, item) = try await makeOpenVaultWithPhoto()
         let windows = SaveWindows(for: model)

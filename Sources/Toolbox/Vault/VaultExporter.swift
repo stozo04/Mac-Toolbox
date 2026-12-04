@@ -17,6 +17,7 @@ final class VaultExporter {
     @ObservationIgnored private var saveWindowID: UUID?
     @ObservationIgnored var openSaveWindow = VaultSaveWindow.open
     @ObservationIgnored private var stoppedByLock = false
+    @ObservationIgnored private var messageBeforeLock: String?
     @ObservationIgnored var copy: @Sendable (_ file: URL, _ destination: URL) async throws -> Void = { try await VaultExport.copy($0, to: $1) }
 
     /// One save window at a time, always for the item last asked for.
@@ -32,18 +33,18 @@ final class VaultExporter {
         saveWindowID = id
     }
 
-    func save(_ file: URL, to destination: URL, interruptedByLock: @escaping () -> Void) {
+    func save(_ file: URL, to destination: URL, interruptedByLock: @escaping (_ messageBeforeLock: String?) -> Void) {
         guard task == nil else { return }
         status = .saving
         stoppedByLock = false
         task = Task {
             do {
                 try await copy(file, destination)
-                status = stoppedByLock ? nil : .saved(destination)
+                status = .saved(destination)
             } catch {
                 status = nil
                 if stoppedByLock {
-                    interruptedByLock()
+                    interruptedByLock(messageBeforeLock)
                 } else if !(error is CancellationError) {
                     fail(error, file: file, destination: destination)
                 }
@@ -61,7 +62,8 @@ final class VaultExporter {
     }
 
     /// The save window names a vault file, so it closes with the vault.
-    func stopForLock() {
+    func stopForLock(showing message: String?) {
+        messageBeforeLock = message
         saveWindow?.close()
         saveWindow = nil
         saveWindowID = nil
@@ -83,17 +85,11 @@ extension VaultModel {
         exporter.chooseDestination(for: item) { [weak self] in self?.saveCopy(of: item, to: $0) }
     }
 
-    /// An older message makes way, so the notice that the download stopped is seen. One the lock itself leaves is kept.
-    func stopDownloadForLock() {
-        if exporter.task != nil { message = nil }
-        exporter.stopForLock()
-    }
-
     func saveCopy(of item: VaultItem, to destination: URL) {
         guard phase == .open, !isLocking, !lockIfClosedFromOutside() else { return }
         guard VaultLibrary.relativePath(of: destination, in: root) == nil else { return exporter.refuse(VaultExportError.insideVault) }
-        exporter.save(item.url, to: destination) { [weak self] in
-            guard let self, message == nil else { return }
+        exporter.save(item.url, to: destination) { [weak self] messageBeforeLock in
+            guard let self, message == nil || message == messageBeforeLock else { return }
             message = VaultNotices.downloadStoppedByLock
         }
     }
