@@ -86,13 +86,36 @@ final class VaultExportTests: XCTestCase {
 
     func testLockingClosesTheSaveWindow() async throws {
         let (model, item) = try await makeOpenVaultWithPhoto()
+        let windows = SaveWindows(for: model)
         model.download(item)
-        XCTAssertNotNil(model.exporter.panel)
+        XCTAssertNotNil(model.exporter.saveWindow)
 
         await model.lock()
 
-        try await waitUntil("the save window closed") { model.exporter.panel == nil }
-        XCTAssertNil(model.exporter.task)
+        XCTAssertEqual(windows.closed, [item.id])
+        XCTAssertNil(model.exporter.saveWindow)
+        try XCTUnwrap(windows.answers[item.id])(saved)
+        XCTAssertNil(model.exporter.task, "a save window that closed with the vault still started a download")
+    }
+
+    func testDownloadingAnotherItemReplacesTheSaveWindow() async throws {
+        let (model, first) = try await makeOpenVaultWithPhoto()
+        _ = try VaultTestMedia.uniquePhoto(at: model.root.appendingPathComponent("second.png"))
+        model.reload()
+        let second = try XCTUnwrap(model.items.first { $0.id != first.id })
+        let windows = SaveWindows(for: model)
+
+        model.download(first)
+        model.download(first)
+        XCTAssertEqual(windows.opened, [first.id])
+        model.download(second)
+        XCTAssertEqual(windows.closed, [first.id])
+        XCTAssertEqual(windows.opened, [first.id, second.id])
+
+        try XCTUnwrap(windows.answers[first.id])(nil)
+        try XCTUnwrap(windows.answers[second.id])(saved)
+        await model.exporter.task?.value
+        XCTAssertEqual(try Data(contentsOf: saved), try Data(contentsOf: second.url))
     }
 
     func testAFailedDownloadSaysWhy() async throws {
@@ -124,5 +147,21 @@ final class VaultExportTests: XCTestCase {
 
     private func modified(_ url: URL) throws -> Date {
         try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
+    }
+}
+
+/// Stands in for the Mac's save window, so a test never opens one.
+@MainActor
+private final class SaveWindows {
+    private(set) var opened: [VaultItem.ID] = []
+    private(set) var closed: [VaultItem.ID] = []
+    private(set) var answers: [VaultItem.ID: (URL?) -> Void] = [:]
+
+    init(for model: VaultModel) {
+        model.exporter.openSaveWindow = { [self] item, chosen in
+            opened.append(item.id)
+            answers[item.id] = chosen
+            return VaultSaveWindow(item: item.id, bringForward: {}, close: { [self] in closed.append(item.id) })
+        }
     }
 }
