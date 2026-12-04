@@ -200,7 +200,7 @@ final class VaultModel {
         isLocking = true
         door.interruptUnlock()
         moves.task?.cancel()
-        exporter.stopForLock()
+        stopDownloadForLock()
         thumbnails?.gate.close()
         stopSearch()
         clearOpenState()

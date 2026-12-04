@@ -73,6 +73,7 @@ final class VaultExportTests: XCTestCase {
         }
         model.saveCopy(of: item, to: saved)
         try await waitUntil("the download started") { started.value }
+        model.message = "An older message"
 
         await model.lock()
 

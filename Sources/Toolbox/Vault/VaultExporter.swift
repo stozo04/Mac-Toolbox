@@ -83,6 +83,12 @@ extension VaultModel {
         exporter.chooseDestination(for: item) { [weak self] in self?.saveCopy(of: item, to: $0) }
     }
 
+    /// An older message makes way, so the notice that the download stopped is seen. One the lock itself leaves is kept.
+    func stopDownloadForLock() {
+        if exporter.task != nil { message = nil }
+        exporter.stopForLock()
+    }
+
     func saveCopy(of item: VaultItem, to destination: URL) {
         guard phase == .open, !isLocking, !lockIfClosedFromOutside() else { return }
         guard VaultLibrary.relativePath(of: destination, in: root) == nil else { return exporter.refuse(VaultExportError.insideVault) }
