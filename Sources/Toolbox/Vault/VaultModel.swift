@@ -62,6 +62,7 @@ final class VaultModel {
     var openedForDownloads = false
     @ObservationIgnored private(set) lazy var quitGuard = VaultQuitGuard(self)
     var moves = VaultMoveTracker()
+    let exporter = VaultExporter()
     private var observers: [NSObjectProtocol] = []
     private var searchEngine: VaultSearchEngine?
     private var indexTask: Task<Void, Never>?
@@ -174,6 +175,7 @@ final class VaultModel {
         let engine = searchEngine
         let indexing = indexTask
         let moving = moves.task
+        let exporting = exporter.task
         let checkingDownloads = downloadCheckTask
         let findingDuplicates = duplicateTask
         let readingLengths = lengthTasks.map(\.task)
@@ -183,6 +185,7 @@ final class VaultModel {
             await indexing?.value
             await engine?.shutDown()
             await moving?.value
+            await exporting?.value
             await checkingDownloads?.value
             await findingDuplicates?.value
             for task in readingLengths { await task.value }
@@ -197,6 +200,7 @@ final class VaultModel {
         isLocking = true
         door.interruptUnlock()
         moves.task?.cancel()
+        exporter.stopForLock()
         thumbnails?.gate.close()
         stopSearch()
         clearOpenState()

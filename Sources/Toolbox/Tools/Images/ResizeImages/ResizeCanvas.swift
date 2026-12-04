@@ -1,7 +1,6 @@
 import SwiftUI
 
 /// The photo at its new size, with grips on every side and corner to pull it bigger or smaller.
-/// The picture stays centered, so a grip always sits under the cursor while it is dragged.
 struct ResizeCanvas: View {
     let original: PixelSize
     let output: PixelSize
@@ -13,7 +12,6 @@ struct ResizeCanvas: View {
     /// Fixed while a grip is held, so the picture does not rescale under the cursor.
     @State private var frozenScale: CGFloat?
 
-    private let space = "resize-canvas"
     private let margin: CGFloat = 40
     /// How much bigger than the original the canvas has room for, so there is space to pull it larger.
     private let headroom = 1.5
@@ -33,13 +31,16 @@ struct ResizeCanvas: View {
                     .position(center)
                     .allowsHitTesting(false)
                 if isEnabled {
-                    ForEach(ResizeHandle.allCases, id: \.self) { handle in
-                        grip(handle, size: size, center: center, scale: scale)
+                    ResizeGrips(size: size, center: center) { handle, pulled in
+                        frozenScale = scale
+                        onDrag(handle, max(handle.dx == 0 ? Double(output.width) : pulled.width / scale, 1),
+                               max(handle.dy == 0 ? Double(output.height) : pulled.height / scale, 1))
+                    } onEnded: {
+                        withAnimation(.easeOut(duration: 0.2)) { frozenScale = nil }
                     }
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .coordinateSpace(name: space)
             .clipped()
             .overlay(alignment: .top) { readout.padding(.top, 10) }
             .overlay(alignment: .bottom) {
@@ -82,80 +83,11 @@ struct ResizeCanvas: View {
         .background(.regularMaterial, in: Capsule())
     }
 
-    // MARK: Grips
-
-    private func grip(_ handle: ResizeHandle, size: CGSize, center: CGPoint, scale: CGFloat) -> some View {
-        let isCorner = handle.dx != 0 && handle.dy != 0
-        let at = CGPoint(x: center.x + CGFloat(handle.dx) * size.width / 2, y: center.y + CGFloat(handle.dy) * size.height / 2)
-        // A side can be grabbed anywhere along it (apart from the corners); a corner only near its point.
-        let hit = CGSize(width: handle.dx == 0 ? max(size.width - 24, 18) : 18, height: handle.dy == 0 ? max(size.height - 24, 18) : 18)
-        return ZStack {
-            Rectangle().fill(Color.clear).frame(width: hit.width, height: hit.height).contentShape(Rectangle())
-            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                .fill(.white)
-                .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(Theme.accent, lineWidth: 1.5))
-                .frame(width: 10, height: 10)
-                .allowsHitTesting(false)
-        }
-        .position(at)
-        .zIndex(isCorner ? 2 : 1)
-        .resizeCursor(handle)
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
-                .onChanged { drag in
-                    let s = frozenScale ?? scale
-                    frozenScale = s
-                    // Distance from the center to the cursor, doubled because the picture grows on both sides.
-                    let w = handle.dx == 0 ? Double(output.width) : Double(2 * CGFloat(handle.dx) * (drag.location.x - center.x) / s)
-                    let h = handle.dy == 0 ? Double(output.height) : Double(2 * CGFloat(handle.dy) * (drag.location.y - center.y) / s)
-                    onDrag(handle, max(w, 1), max(h, 1))
-                }
-                .onEnded { _ in withAnimation(.easeOut(duration: 0.2)) { frozenScale = nil } }
-        )
-    }
-
     /// Points per pixel: the original (with room to grow) or the new size, whichever is bigger, fits the canvas.
     private func fitScale(in canvas: CGSize) -> CGFloat {
         let room = CGSize(width: max(canvas.width - 2 * margin, 40), height: max(canvas.height - 2 * margin, 40))
         let w = max(Double(original.width) * headroom, Double(output.width))
         let h = max(Double(original.height) * headroom, Double(output.height))
         return CGFloat(min(Double(room.width) / w, Double(room.height) / h))
-    }
-}
-
-// MARK: Cursor
-
-private extension ResizeHandle {
-    @available(macOS 15, *)
-    var position: FrameResizePosition {
-        switch self {
-        case .topLeft: .topLeading
-        case .top: .top
-        case .topRight: .topTrailing
-        case .left: .leading
-        case .right: .trailing
-        case .bottomLeft: .bottomLeading
-        case .bottom: .bottom
-        case .bottomRight: .bottomTrailing
-        }
-    }
-
-    var cursor: NSCursor {
-        switch (dx != 0, dy != 0) {
-        case (true, false): .resizeLeftRight
-        case (false, true): .resizeUpDown
-        default: .crosshair
-        }
-    }
-}
-
-private extension View {
-    /// The resize arrow for this grip: diagonal arrows on corners need macOS 15; earlier systems get a plain pointer shape.
-    @ViewBuilder func resizeCursor(_ handle: ResizeHandle) -> some View {
-        if #available(macOS 15, *) {
-            pointerStyle(.frameResize(position: handle.position))
-        } else {
-            onHover { inside in if inside { handle.cursor.push() } else { NSCursor.pop() } }
-        }
     }
 }

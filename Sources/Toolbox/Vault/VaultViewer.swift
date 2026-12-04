@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 
 struct VaultViewer: View {
@@ -12,7 +11,7 @@ struct VaultViewer: View {
         ZStack {
             Color.black.opacity(0.94).ignoresSafeArea().onTapGesture { vault.viewing = nil }
             if let item {
-                VaultViewerContent(item: item).id(item.id).padding(.horizontal, 80).padding(.vertical, 56)
+                VaultViewerContent(item: item).id(item.id)
                 VStack {
                     topBar(item)
                     Spacer()
@@ -39,86 +38,38 @@ struct VaultViewer: View {
             Text(item.name).font(.headline).foregroundStyle(.white).lineLimit(1)
             Text("\((index ?? 0) + 1) of \(vault.displayedItems.count)").font(.callout).foregroundStyle(.white.opacity(0.6)).monospacedDigit()
             Spacer()
-            Button { vault.detailing = item.id } label: {
-                Image(systemName: "info").font(.title3.weight(.semibold)).foregroundStyle(.white)
-                    .frame(width: 36, height: 36).background(Circle().fill(.white.opacity(0.12)))
+            if let status = vault.exporter.status {
+                VaultExportStatusView(status: status)
+                    .padding(.horizontal, 12).frame(minHeight: 36).background(.regularMaterial, in: Capsule())
+                    .environment(\.colorScheme, .dark)
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut("i", modifiers: .command)
-            .help("Details (⌘I)")
-            Button { vault.viewing = nil } label: {
-                Image(systemName: "xmark").font(.title3.weight(.semibold)).foregroundStyle(.white)
-                    .frame(width: 36, height: 36).background(Circle().fill(.white.opacity(0.12)))
-            }
-            .buttonStyle(.plain)
-            .help("Close (Esc)")
+            Button { vault.download(item) } label: { circled("arrow.down.to.line", font: .title3, side: 36) }
+                .buttonStyle(.plain)
+                .disabled(vault.exporter.status == .saving)
+                .help("Download a copy…")
+                .accessibilityLabel("Download a copy")
+            Button { vault.detailing = item.id } label: { circled("info", font: .title3, side: 36) }
+                .buttonStyle(.plain)
+                .keyboardShortcut("i", modifiers: .command)
+                .help("Details (⌘I)")
+            Button { vault.viewing = nil } label: { circled("xmark", font: .title3, side: 36) }
+                .buttonStyle(.plain)
+                .help("Close (Esc)")
         }
         .padding(16)
     }
 
-    @ViewBuilder private func arrow(_ symbol: String, help: String, step: Int, shown: Bool) -> some View {
-        Button { vault.step(step) } label: {
-            Image(systemName: symbol).font(.title.weight(.semibold)).foregroundStyle(.white)
-                .frame(width: 52, height: 52).background(Circle().fill(.white.opacity(0.12)))
-        }
-        .buttonStyle(.plain)
-        .help(help)
-        .opacity(shown ? 1 : 0)
-        .disabled(!shown)
-    }
-}
-
-private struct VaultViewerContent: View {
-    @Environment(VaultModel.self) private var vault
-    let item: VaultItem
-    @State private var image: NSImage?
-    @State private var player: AVPlayer?
-
-    var body: some View {
-        Group {
-            switch item.kind {
-            case .image:
-                if let image {
-                    Image(nsImage: image).resizable().scaledToFit()
-                } else {
-                    ProgressView().tint(.white)
-                }
-            case .video:
-                if let player { PlayerView(player: player) } else { ProgressView().tint(.white) }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task {
-            switch item.kind {
-            case .image:
-                let url = item.url
-                image = await Task.detached { NSImage(contentsOf: url) }.value
-            case .video:
-                let url = await vault.playableURL(for: item)
-                guard !Task.isCancelled else { return }
-                let made = AVPlayer(url: url)
-                player = made
-                vault.player = made
-                made.play()
-            }
-        }
-        .onDisappear {
-            player?.pause()
-            player?.replaceCurrentItem(with: nil)
-            if let player, vault.player === player { vault.player = nil }
-        }
-    }
-}
-
-private struct PlayerView: NSViewRepresentable {
-    let player: AVPlayer
-
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .floating
-        view.player = player
-        return view
+    private func circled(_ symbol: String, font: Font, side: CGFloat) -> some View {
+        Image(systemName: symbol).font(font.weight(.semibold)).foregroundStyle(.white)
+            .frame(width: side, height: side).background(.regularMaterial, in: Circle())
+            .environment(\.colorScheme, .dark)
     }
 
-    func updateNSView(_ view: AVPlayerView, context: Context) { view.player = player }
+    private func arrow(_ symbol: String, help: String, step: Int, shown: Bool) -> some View {
+        Button { vault.step(step) } label: { circled(symbol, font: .title, side: 52) }
+            .buttonStyle(.plain)
+            .help(help)
+            .opacity(shown ? 1 : 0)
+            .disabled(!shown)
+    }
 }
