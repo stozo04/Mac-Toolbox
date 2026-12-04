@@ -1,29 +1,6 @@
 import AppKit
 import Observation
 
-/// The eight grips around the picture in the preview.
-enum ResizeHandle: CaseIterable {
-    case topLeft, top, topRight, left, right, bottomLeft, bottom, bottomRight
-
-    /// -1 = grips the left side, 1 = the right side, 0 = leaves the width alone.
-    var dx: Int {
-        switch self {
-        case .topLeft, .left, .bottomLeft: -1
-        case .topRight, .right, .bottomRight: 1
-        case .top, .bottom: 0
-        }
-    }
-
-    /// -1 = grips the top, 1 = the bottom, 0 = leaves the height alone.
-    var dy: Int {
-        switch self {
-        case .topLeft, .top, .topRight: -1
-        case .bottomLeft, .bottom, .bottomRight: 1
-        case .left, .right: 0
-        }
-    }
-}
-
 @MainActor @Observable
 final class ResizeImagesModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
@@ -130,13 +107,7 @@ final class ResizeImagesModel: BatchQueueModel {
         let (ow, oh) = (Double(o.width), Double(o.height))
         var grows = false
         if settings.mode != .size || settings.keepProportions {
-            // One factor for both sides. A corner follows whichever way the cursor leans along the photo's diagonal.
-            let factor: Double
-            switch (handle.dx != 0, handle.dy != 0) {
-            case (true, false): factor = width / ow
-            case (false, true): factor = height / oh
-            default: factor = (width * ow + height * oh) / (ow * ow + oh * oh)
-            }
+            let factor = handle.factor(from: CGSize(width: ow, height: oh), to: CGSize(width: width, height: height))
             switch settings.mode {
             case .percentage:
                 settings.percent = min(max(Int((factor * 100).rounded()), ImageResizeSettings.percentRange.lowerBound), ImageResizeSettings.percentRange.upperBound)

@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.17.8"
+    static let current = "0.18.0"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,11 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.18.0", date: "2026-12-04", changes: [
+            .init(kind: .new, text: "Vault: download a copy of a photo or video from the viewer, or by right-clicking it in the library. You choose the name and folder, and the original stays in the vault."),
+            .init(kind: .new, text: "Vault: drag a corner or side of an open photo or video to make it bigger or smaller on screen. The file itself never changes."),
+            .init(kind: .new, text: "Vault: zoom in and out of photos with the − and + buttons, a trackpad pinch or ⌘− and ⌘+, and drag to move around."),
+        ]),
         Release(version: "0.17.8", date: "2026-12-01", changes: [
             .init(kind: .fixed, text: "Cancelling a download or conversion, a time limit running out, or quitting now also stops the helper programs it started, such as the ffmpeg that Download Video uses to join sound and picture, so none is left running and writing in the background."),
         ]),

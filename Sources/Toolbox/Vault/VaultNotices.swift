@@ -4,6 +4,7 @@ import Foundation
 enum VaultNotices {
     static let stillOpen = "The vault couldn't be locked because something is still using a file in it. Close it and press Lock again."
     static let finishedAsVaultClosed = "It finished moving just as the vault closed. Check it after you unlock."
+    static let downloadStoppedByLock = "A download was stopped because the vault locked. Nothing was saved. Unlock to download it again."
 
     static func closedFromOutside(duringImport: Bool, unconfirmed: Int) -> String {
         var notice = "The vault was closed from outside Toolbox."

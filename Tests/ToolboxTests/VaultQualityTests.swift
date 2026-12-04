@@ -105,7 +105,7 @@ final class VaultQualityTests: XCTestCase {
                                    [kCGImagePropertyOrientation: 6] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
 
-        let shown = try XCTUnwrap(VaultZoomGroup.Pane.uprightImage(at: url))
+        let shown = try XCTUnwrap(VaultPicture.uprightImage(at: url))
         let quality = try await read(url)
 
         XCTAssertEqual([shown.width, shown.height], [30, 40])

@@ -28,6 +28,9 @@ struct VaultLibraryView: View {
             if !vault.moveFailures.isEmpty { failures }
             if let message = vault.message { banner(message) }
             if let notice = vault.notice { noticeBar(notice) }
+            if let status = vault.exporter.status {
+                VaultExportStatusView(status: status).padding(12).frame(maxWidth: .infinity, alignment: .leading).cardBackground(corner: 12)
+            }
             content
         }
         .padding(.horizontal, 24).padding(.top, 8)
@@ -316,6 +319,7 @@ struct VaultLibraryView: View {
                 .contextMenu {
                     Button("Delete", role: .destructive) { confirmingDelete = [item.id] }
                     Button("Details…") { vault.detailing = item.id }
+                    Button("Download…") { vault.download(item) }
                 }
         }
     }
