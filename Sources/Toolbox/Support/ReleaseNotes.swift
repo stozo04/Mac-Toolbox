@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.18.0"
+    static let current = "0.18.1"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,10 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.18.1", date: "2026-12-07", changes: [
+            .init(kind: .fixed, text: "Record Screen: Chrome's hidden full-screen toolbar overlays no longer show as duplicate \"Untitled\" windows or make tiny recordings, and full-screen Chrome windows record without black bars."),
+            .init(kind: .fixed, text: "Record Screen: the window list now refreshes automatically when you return to Toolbox after popping out a tab or opening a window, and looks up the live window right before recording starts."),
+        ]),
         Release(version: "0.18.0", date: "2026-12-04", changes: [
             .init(kind: .new, text: "Vault: download a copy of a photo or video from the viewer, or by right-clicking it in the library. You choose the name and folder, and the original stays in the vault."),
             .init(kind: .new, text: "Vault: drag a corner or side of an open photo or video to make it bigger or smaller on screen. The file itself never changes."),

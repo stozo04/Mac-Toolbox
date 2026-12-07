@@ -51,4 +51,32 @@ final class RecordScreenAccessTests: XCTestCase {
 
         XCTAssertEqual(requests.count, 1)
     }
+
+    func testRefreshOnActivateReloadsOnlyWhenAllowed() async {
+        let loads = Requests()
+        var shouldFail = false
+        let model = RecordScreenModel(screenAccess: access(preflight: true) {
+            loads.count += 1
+            if shouldFail { throw Refused() }
+            return CaptureSources.Listing(displays: [], windows: [])
+        })
+
+        // Before initial refresh (access is unknown): skipped.
+        await model.refreshOnActivate()
+        XCTAssertEqual(loads.count, 0)
+
+        // Once allowed: reloads whenever Toolbox returns to the front.
+        await model.refresh()
+        XCTAssertEqual(loads.count, 1)
+        await model.refreshOnActivate()
+        XCTAssertEqual(loads.count, 2)
+
+        // When denied: does not keep retrying and logging on every focus change.
+        shouldFail = true
+        await model.refresh()
+        XCTAssertEqual(model.access, .denied)
+        XCTAssertEqual(loads.count, 3)
+        await model.refreshOnActivate()
+        XCTAssertEqual(loads.count, 3)
+    }
 }

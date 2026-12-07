@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import ScreenCaptureKit
 
 @MainActor @Observable
 final class RecordScreenModel {
@@ -78,7 +79,7 @@ final class RecordScreenModel {
     // MARK: Sources
 
     func refresh() async {
-        guard !isBusy else { return }
+        guard !isBusy, !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         let preflightAllowed = screenAccess.preflight()
@@ -86,8 +87,18 @@ final class RecordScreenModel {
         do {
             let listing = try await screenAccess.loadSources()
             access = .allowed
-            displays = listing.displays
-            windows = listing.windows
+            let previousDisplayThumbs = Dictionary(displays.compactMap { d in d.thumbnail.map { (d.id, $0) } }, uniquingKeysWith: { first, _ in first })
+            let previousWindowThumbs = Dictionary(windows.compactMap { w in w.thumbnail.map { (w.id, $0) } }, uniquingKeysWith: { first, _ in first })
+            displays = listing.displays.map {
+                var item = $0
+                if item.thumbnail == nil { item.thumbnail = previousDisplayThumbs[item.id] }
+                return item
+            }
+            windows = listing.windows.map {
+                var item = $0
+                if item.thumbnail == nil { item.thumbnail = previousWindowThumbs[item.id] }
+                return item
+            }
             if selectedDisplay == nil { selectedDisplayID = displays.first?.id }
             if selectedWindow == nil { selectedWindowID = windows.first?.id }
             loadThumbnails()
@@ -98,6 +109,12 @@ final class RecordScreenModel {
             displays = []
             windows = []
         }
+    }
+
+    /// Refreshes automatically when Toolbox returns to the front, so popped-out or changed windows appear without clicking Refresh.
+    func refreshOnActivate() async {
+        guard access == .allowed, !isBusy else { return }
+        await refresh()
     }
 
     func selectDisplay(_ id: CGDirectDisplayID) {
@@ -114,17 +131,31 @@ final class RecordScreenModel {
     private func loadThumbnails() {
         thumbnailTask?.cancel()
         let displaySnapshot = displays.map(\.display), windowSnapshot = windows.map(\.window)
+        let windowsFirst = kind == .window
         thumbnailTask = Task {
-            for d in displaySnapshot {
-                let image = await CaptureSources.thumbnail(display: d)
-                if Task.isCancelled { return }
-                if let i = displays.firstIndex(where: { $0.id == d.displayID }) { displays[i].thumbnail = image }
+            if windowsFirst {
+                await loadWindowThumbnails(windowSnapshot)
+                await loadDisplayThumbnails(displaySnapshot)
+            } else {
+                await loadDisplayThumbnails(displaySnapshot)
+                await loadWindowThumbnails(windowSnapshot)
             }
-            for w in windowSnapshot.prefix(30) {
-                let image = await CaptureSources.thumbnail(window: w)
-                if Task.isCancelled { return }
-                if let i = windows.firstIndex(where: { $0.id == w.windowID }) { windows[i].thumbnail = image }
-            }
+        }
+    }
+
+    private func loadDisplayThumbnails(_ snapshot: [SCDisplay]) async {
+        for d in snapshot {
+            let image = await CaptureSources.thumbnail(display: d)
+            if Task.isCancelled { return }
+            if let i = displays.firstIndex(where: { $0.id == d.displayID }) { displays[i].thumbnail = image }
+        }
+    }
+
+    private func loadWindowThumbnails(_ snapshot: [SCWindow]) async {
+        for w in snapshot.prefix(30) {
+            let image = await CaptureSources.thumbnail(window: w)
+            if Task.isCancelled { return }
+            if let i = windows.firstIndex(where: { $0.id == w.windowID }) { windows[i].thumbnail = image }
         }
     }
 
@@ -251,6 +282,7 @@ final class RecordScreenModel {
         if let recorderError = error as? RecorderError {
             let url: URL? = if case .microphoneDenied = recorderError { Self.microphoneSettingsURL } else { nil }
             notice = Notice(message: recorderError.localizedDescription, settingsURL: url)
+            if case .windowClosed = recorderError { Task { await refresh() } }
         } else if ns.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && ns.code == -3801 {
             access = .denied
         } else {

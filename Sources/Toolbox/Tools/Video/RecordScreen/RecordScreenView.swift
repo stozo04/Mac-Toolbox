@@ -14,6 +14,9 @@ struct RecordScreenView: View {
             options.frame(width: 240)
         }
         .task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.refreshOnActivate() }
+        }
     }
 
     // MARK: Source
