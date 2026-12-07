@@ -133,4 +133,11 @@ final class RecordScreenTests: XCTestCase {
         )
         XCTAssertEqual(fallback, CGSize(width: 800, height: 600))
     }
+
+    func testAdjustedWindowRectExtendsUpwardForFullscreenToolbar() {
+        let contentBounds = CGRect(x: 1920, y: 47, width: 1920, height: 958)
+        let expanded = CaptureSources.adjustedWindowRect(contentBounds, extraSize: CGSize(width: 0, height: 122))
+        XCTAssertEqual(expanded, CGRect(x: 1920, y: 47, width: 1920, height: 1080))
+        XCTAssertEqual(CaptureSources.adjustedWindowRect(contentBounds, extraSize: .zero), contentBounds)
+    }
 }

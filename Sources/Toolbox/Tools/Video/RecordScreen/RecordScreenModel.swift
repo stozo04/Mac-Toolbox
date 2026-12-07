@@ -39,9 +39,10 @@ final class RecordScreenModel {
     private let panel = RecordingControlPanel()
     private var runTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
+    private var needsRefresh = false
     private var recordingStart = Date()
 
-    var isBusy: Bool { phase != .idle }
+    var isBusy: Bool { phase != .idle || runTask != nil }
 
     var selectedDisplay: DisplaySource? { displays.first { $0.id == selectedDisplayID } }
     var selectedWindow: WindowSource? { windows.first { $0.id == selectedWindowID } }
@@ -79,13 +80,25 @@ final class RecordScreenModel {
     // MARK: Sources
 
     func refresh() async {
-        guard !isBusy, !isLoading else { return }
+        guard !isBusy else { return }
+        if isLoading {
+            needsRefresh = true
+            return
+        }
         isLoading = true
         defer { isLoading = false }
+        repeat {
+            needsRefresh = false
+            await loadOnce()
+        } while needsRefresh && !isBusy && access == .allowed
+    }
+
+    private func loadOnce() async {
         let preflightAllowed = screenAccess.preflight()
         if access == .unknown && !preflightAllowed { screenAccess.request() }
         do {
             let listing = try await screenAccess.loadSources()
+            guard !isBusy else { return }
             access = .allowed
             let previousDisplayThumbs = Dictionary(displays.compactMap { d in d.thumbnail.map { (d.id, $0) } }, uniquingKeysWith: { first, _ in first })
             let previousWindowThumbs = Dictionary(windows.compactMap { w in w.thumbnail.map { (w.id, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -103,6 +116,7 @@ final class RecordScreenModel {
             if selectedWindow == nil { selectedWindowID = windows.first?.id }
             loadThumbnails()
         } catch {
+            guard !isBusy else { return }
             Log.warning("Screen Recording is off", category: "record",
                         Log.details(error, ["preflight_allowed": String(preflightAllowed)]))
             access = .denied
@@ -145,16 +159,18 @@ final class RecordScreenModel {
 
     private func loadDisplayThumbnails(_ snapshot: [SCDisplay]) async {
         for d in snapshot {
+            if Task.isCancelled || isBusy { return }
             let image = await CaptureSources.thumbnail(display: d)
-            if Task.isCancelled { return }
+            if Task.isCancelled || isBusy { return }
             if let i = displays.firstIndex(where: { $0.id == d.displayID }) { displays[i].thumbnail = image }
         }
     }
 
     private func loadWindowThumbnails(_ snapshot: [SCWindow]) async {
-        for w in snapshot.prefix(30) {
+        for w in snapshot {
+            if Task.isCancelled || isBusy { return }
             let image = await CaptureSources.thumbnail(window: w)
-            if Task.isCancelled { return }
+            if Task.isCancelled || isBusy { return }
             if let i = windows.firstIndex(where: { $0.id == w.windowID }) { windows[i].thumbnail = image }
         }
     }
@@ -171,7 +187,10 @@ final class RecordScreenModel {
     }
 
     func start() {
-        guard phase == .idle, canRecord else { return }
+        guard !isBusy, canRecord else { return }
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        needsRefresh = false
         savedFile = nil
         notice = nil
         runTask = Task { await run() }

@@ -68,6 +68,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
         let filter: SCContentFilter
         let points: CGSize
         let sourceRect: CGRect?
+        var effectiveCaptureRect = captureRect
         switch target {
         case .display(let display):
             let liveDisplay = content.displays.first { $0.displayID == display.displayID } ?? display
@@ -81,6 +82,11 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
             filter = SCContentFilter(desktopIndependentWindow: liveWindow)
             let info = SCShareableContent.info(for: filter)
             points = CaptureSources.windowCaptureSize(contentRect: info.contentRect, fallback: liveWindow.frame)
+            let extra = CGSize(width: max(0, points.width - liveWindow.frame.width),
+                               height: max(0, points.height - liveWindow.frame.height))
+            if extra.width > 0 || extra.height > 0 {
+                effectiveCaptureRect = { captureRect().map { CaptureSources.adjustedWindowRect($0, extraSize: extra) } }
+            }
             sourceRect = nil
         case .area(let display, let rect):
             let liveDisplay = content.displays.first { $0.displayID == display.displayID } ?? display
@@ -113,7 +119,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
         lastSystemAudio = 0
 
         if options.highlightClicks {
-            highlighter = ClickHighlighter(captureRect: captureRect)
+            highlighter = ClickHighlighter(captureRect: effectiveCaptureRect)
             highlighter?.start()
         }
 

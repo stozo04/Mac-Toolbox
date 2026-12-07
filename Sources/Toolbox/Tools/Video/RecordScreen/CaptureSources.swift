@@ -111,6 +111,14 @@ enum CaptureSources {
         return fallback.size
     }
 
+    /// Expands a window's AppKit bottom-left screen bounds by any extra chrome (e.g. a full-screen toolbar strip
+    /// above the content window) that ScreenCaptureKit includes in `contentRect` beyond `SCWindow.frame`.
+    static func adjustedWindowRect(_ bounds: CGRect, extraSize: CGSize) -> CGRect {
+        CGRect(x: bounds.minX, y: bounds.minY,
+               width: bounds.width + max(0, extraSize.width),
+               height: bounds.height + max(0, extraSize.height))
+    }
+
     private static func trimmedTitle(_ title: String) -> String {
         title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
