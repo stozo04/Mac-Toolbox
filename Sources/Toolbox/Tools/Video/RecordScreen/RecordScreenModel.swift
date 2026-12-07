@@ -40,6 +40,7 @@ final class RecordScreenModel {
     private var runTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
     private var needsRefresh = false
+    private var needsThumbnails = false
     private var recordingStart = Date()
 
     var isBusy: Bool { phase != .idle || runTask != nil }
@@ -80,7 +81,10 @@ final class RecordScreenModel {
     // MARK: Sources
 
     func refresh() async {
-        guard !isBusy else { return }
+        if isBusy {
+            if access == .allowed { needsRefresh = true }
+            return
+        }
         if isLoading {
             needsRefresh = true
             return
@@ -98,7 +102,10 @@ final class RecordScreenModel {
         if access == .unknown && !preflightAllowed { screenAccess.request() }
         do {
             let listing = try await screenAccess.loadSources()
-            guard !isBusy else { return }
+            if isBusy {
+                needsRefresh = true
+                return
+            }
             access = .allowed
             let previousDisplayThumbs = Dictionary(displays.compactMap { d in d.thumbnail.map { (d.id, $0) } }, uniquingKeysWith: { first, _ in first })
             let previousWindowThumbs = Dictionary(windows.compactMap { w in w.thumbnail.map { (w.id, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -116,18 +123,22 @@ final class RecordScreenModel {
             if selectedWindow == nil { selectedWindowID = windows.first?.id }
             loadThumbnails()
         } catch {
-            guard !isBusy else { return }
+            if isBusy {
+                needsRefresh = true
+                return
+            }
             Log.warning("Screen Recording is off", category: "record",
                         Log.details(error, ["preflight_allowed": String(preflightAllowed)]))
             access = .denied
             displays = []
             windows = []
+            needsThumbnails = false
         }
     }
 
     /// Refreshes automatically when Toolbox returns to the front, so popped-out or changed windows appear without clicking Refresh.
     func refreshOnActivate() async {
-        guard access == .allowed, !isBusy else { return }
+        guard access == .allowed else { return }
         await refresh()
     }
 
@@ -144,6 +155,11 @@ final class RecordScreenModel {
 
     private func loadThumbnails() {
         thumbnailTask?.cancel()
+        guard !isBusy else {
+            needsThumbnails = true
+            return
+        }
+        needsThumbnails = true
         let displaySnapshot = displays.map(\.display), windowSnapshot = windows.map(\.window)
         let windowsFirst = kind == .window
         thumbnailTask = Task {
@@ -154,6 +170,17 @@ final class RecordScreenModel {
                 await loadDisplayThumbnails(displaySnapshot)
                 await loadWindowThumbnails(windowSnapshot)
             }
+            if !Task.isCancelled && !isBusy { needsThumbnails = false }
+        }
+    }
+
+    /// Resumes any source refresh or thumbnail pass that was deferred or cancelled while recording was busy.
+    private func resumeIdleWork() {
+        guard !isBusy, access == .allowed else { return }
+        if needsRefresh {
+            Task { await refresh() }
+        } else if needsThumbnails {
+            loadThumbnails()
         }
     }
 
@@ -190,7 +217,6 @@ final class RecordScreenModel {
         guard !isBusy, canRecord else { return }
         thumbnailTask?.cancel()
         thumbnailTask = nil
-        needsRefresh = false
         savedFile = nil
         notice = nil
         runTask = Task { await run() }
@@ -202,7 +228,10 @@ final class RecordScreenModel {
     }
 
     private func run() async {
-        defer { runTask = nil }
+        defer {
+            runTask = nil
+            resumeIdleWork()
+        }
         guard let target = await resolveTarget() else { return }
         let screen = Self.screen(for: target)
         panel.show(model: self, on: screen)
@@ -252,6 +281,7 @@ final class RecordScreenModel {
         guard phase == .recording else { return }
         elapsed = Date().timeIntervalSince(recordingStart)
         phase = .finishing
+        runTask?.cancel()
         Task {
             do {
                 savedFile = try await recorder.stop()
@@ -261,6 +291,7 @@ final class RecordScreenModel {
             }
             panel.hide()
             phase = .idle
+            resumeIdleWork()
         }
     }
 
@@ -301,7 +332,10 @@ final class RecordScreenModel {
         if let recorderError = error as? RecorderError {
             let url: URL? = if case .microphoneDenied = recorderError { Self.microphoneSettingsURL } else { nil }
             notice = Notice(message: recorderError.localizedDescription, settingsURL: url)
-            if case .windowClosed = recorderError { Task { await refresh() } }
+            if case .windowClosed = recorderError {
+                needsRefresh = true
+                if !isBusy { Task { await refresh() } }
+            }
         } else if ns.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && ns.code == -3801 {
             access = .denied
         } else {
