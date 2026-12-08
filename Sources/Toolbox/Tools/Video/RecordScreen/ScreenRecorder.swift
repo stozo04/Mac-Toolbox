@@ -12,6 +12,7 @@ enum RecordingTarget {
 enum RecorderError: LocalizedError {
     case microphoneDenied
     case noMicrophone
+    case windowClosed
     case noFrames
     case writerFailed(String)
 
@@ -19,6 +20,7 @@ enum RecorderError: LocalizedError {
         switch self {
         case .microphoneDenied: "Microphone access is off. Allow it for Toolbox in System Settings > Privacy & Security > Microphone."
         case .noMicrophone: "No microphone was found."
+        case .windowClosed: "The selected window is no longer open. Pick another window and try again."
         case .noFrames: "Nothing was recorded. The recording was too short or the screen could not be captured."
         case .writerFailed(let why): "The recording could not be saved. \(why)"
         }
@@ -54,7 +56,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
                excludedWindowIDs: Set<CGWindowID>, captureRect: @escaping () -> CGRect?) async throws {
         if options.microphone { try await Self.requireMicrophone() }
 
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        // Fetch fresh shareable content right before capture so we resolve the live SCWindow/SCDisplay
+        // rather than reusing a stale snapshot from when the picker last refreshed.
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let excluded = content.windows.filter {
             excludedWindowIDs.contains($0.windowID)
@@ -64,17 +68,29 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
         let filter: SCContentFilter
         let points: CGSize
         let sourceRect: CGRect?
+        var effectiveCaptureRect = captureRect
         switch target {
         case .display(let display):
-            filter = SCContentFilter(display: display, excludingWindows: excluded)
-            points = CGSize(width: display.width, height: display.height)
+            let liveDisplay = content.displays.first { $0.displayID == display.displayID } ?? display
+            filter = SCContentFilter(display: liveDisplay, excludingWindows: excluded)
+            points = CGSize(width: liveDisplay.width, height: liveDisplay.height)
             sourceRect = nil
         case .window(let window):
-            filter = SCContentFilter(desktopIndependentWindow: window)
-            points = window.frame.size
+            guard let liveWindow = content.windows.first(where: { $0.windowID == window.windowID }) else {
+                throw RecorderError.windowClosed
+            }
+            filter = SCContentFilter(desktopIndependentWindow: liveWindow)
+            let info = SCShareableContent.info(for: filter)
+            points = CaptureSources.windowCaptureSize(contentRect: info.contentRect, fallback: liveWindow.frame)
+            let extra = CGSize(width: max(0, points.width - liveWindow.frame.width),
+                               height: max(0, points.height - liveWindow.frame.height))
+            if extra.width > 0 || extra.height > 0 {
+                effectiveCaptureRect = { captureRect().map { CaptureSources.adjustedWindowRect($0, extraSize: extra) } }
+            }
             sourceRect = nil
         case .area(let display, let rect):
-            filter = SCContentFilter(display: display, excludingWindows: excluded)
+            let liveDisplay = content.displays.first { $0.displayID == display.displayID } ?? display
+            filter = SCContentFilter(display: liveDisplay, excludingWindows: excluded)
             points = rect.size
             sourceRect = rect
         }
@@ -103,7 +119,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
         lastSystemAudio = 0
 
         if options.highlightClicks {
-            highlighter = ClickHighlighter(captureRect: captureRect)
+            highlighter = ClickHighlighter(captureRect: effectiveCaptureRect)
             highlighter?.start()
         }
 

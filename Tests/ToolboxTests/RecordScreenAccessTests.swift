@@ -51,4 +51,60 @@ final class RecordScreenAccessTests: XCTestCase {
 
         XCTAssertEqual(requests.count, 1)
     }
+
+    func testRefreshOnActivateReloadsOnlyWhenAllowed() async {
+        let loads = Requests()
+        var shouldFail = false
+        let model = RecordScreenModel(screenAccess: access(preflight: true) {
+            loads.count += 1
+            if shouldFail { throw Refused() }
+            return CaptureSources.Listing(displays: [], windows: [])
+        })
+
+        // Before initial refresh (access is unknown): skipped.
+        await model.refreshOnActivate()
+        XCTAssertEqual(loads.count, 0)
+
+        // Once allowed: reloads whenever Toolbox returns to the front.
+        await model.refresh()
+        XCTAssertEqual(loads.count, 1)
+        await model.refreshOnActivate()
+        XCTAssertEqual(loads.count, 2)
+
+        // When denied: does not keep retrying and logging on every focus change.
+        shouldFail = true
+        await model.refresh()
+        XCTAssertEqual(model.access, .denied)
+        XCTAssertEqual(loads.count, 3)
+        await model.refreshOnActivate()
+        XCTAssertEqual(loads.count, 3)
+    }
+
+    func testRefreshCoalescesFollowUpRequestedWhileLoading() async throws {
+        let loads = Requests()
+        var gate: CheckedContinuation<Void, Never>?
+        let model = RecordScreenModel(screenAccess: access(preflight: true) {
+            loads.count += 1
+            if loads.count == 1 {
+                await withCheckedContinuation { continuation in
+                    gate = continuation
+                }
+            }
+            return CaptureSources.Listing(displays: [], windows: [])
+        })
+
+        let first = Task { await model.refresh() }
+        try await waitUntil("first refresh starts loading") { gate != nil }
+
+        // Multiple refreshes requested while in flight coalesce into one follow-up load.
+        await model.refresh()
+        await model.refresh()
+        XCTAssertEqual(loads.count, 1)
+
+        gate?.resume()
+        await first.value
+
+        XCTAssertEqual(loads.count, 2)
+        XCTAssertFalse(model.isLoading)
+    }
 }

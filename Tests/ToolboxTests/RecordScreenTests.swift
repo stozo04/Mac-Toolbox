@@ -76,4 +76,68 @@ final class RecordScreenTests: XCTestCase {
         let out = AudioSamples.resample(stereo, from: 44_100)
         XCTAssertEqual(out.count / 2, 4_800, accuracy: 2)
     }
+
+    func testSelectWindowsDropsChromeFullscreenOverlays() {
+        let candidates = [
+            WindowCandidate(id: 3385, pid: 686, app: "Google Chrome", title: "", layer: 0, isOnScreen: true, frame: CGRect(x: 1920, y: -47, width: 1920, height: 41)),
+            WindowCandidate(id: 3384, pid: 686, app: "Google Chrome", title: "", layer: 0, isOnScreen: true, frame: CGRect(x: 1920, y: -6, width: 1920, height: 81)),
+            WindowCandidate(id: 3387, pid: 686, app: "Google Chrome", title: "   ", layer: 0, isOnScreen: true, frame: CGRect(x: 1920, y: -47, width: 1920, height: 158)),
+            WindowCandidate(id: 3383, pid: 686, app: "Google Chrome", title: "The bitter lesson", layer: 0, isOnScreen: true, frame: CGRect(x: 1920, y: 75, width: 1920, height: 958)),
+            WindowCandidate(id: 183, pid: 210, app: "Messages", title: "Chat", layer: 0, isOnScreen: true, frame: CGRect(x: 448, y: 102, width: 1024, height: 768)),
+        ]
+        let selected = CaptureSources.selectWindows(from: candidates, ownPID: 999)
+        XCTAssertEqual(selected.map(\.id), [3383, 183])
+    }
+
+    func testSelectWindowsDropsUntitledHelpersButKeepsStandaloneUntitledWindow() {
+        let candidates = [
+            // Strip-like untitled windows with no titled sibling: dropped.
+            WindowCandidate(id: 1, pid: 10, app: "OverlayA", title: "", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 1920, height: 158)),
+            WindowCandidate(id: 2, pid: 11, app: "OverlayB", title: "", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 1600, height: 220)),
+            // Real standalone borderless app window with no title: kept.
+            WindowCandidate(id: 3, pid: 12, app: "CanvasApp", title: "", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 900, height: 600)),
+            // Untitled sibling of a titled window from the same app: dropped.
+            WindowCandidate(id: 4, pid: 13, app: "Browser", title: "", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+            WindowCandidate(id: 5, pid: 13, app: "Browser", title: "Main Tab", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 1200, height: 800)),
+            // Own process, off-screen, wrong layer, empty app name: dropped.
+            WindowCandidate(id: 6, pid: 999, app: "Toolbox", title: "Record Screen", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 1200, height: 800)),
+            WindowCandidate(id: 7, pid: 14, app: "Hidden", title: "Off", layer: 0, isOnScreen: false, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+            WindowCandidate(id: 8, pid: 15, app: "Floating", title: "HUD", layer: 3, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+            WindowCandidate(id: 9, pid: 16, app: "", title: "Nameless", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+        ]
+        let selected = CaptureSources.selectWindows(from: candidates, ownPID: 999)
+        XCTAssertEqual(selected.map(\.id), [5, 3])
+    }
+
+    func testSelectWindowsSortsTitledBeforeUntitledDeterministically() {
+        let candidates = [
+            WindowCandidate(id: 20, pid: 1, app: "Finder", title: "Downloads", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+            WindowCandidate(id: 10, pid: 1, app: "Finder", title: "Downloads", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+            WindowCandidate(id: 30, pid: 2, app: "Finder", title: "", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+            WindowCandidate(id: 40, pid: 1, app: "Finder", title: "alpha", layer: 0, isOnScreen: true, frame: CGRect(x: 0, y: 0, width: 800, height: 600)),
+        ]
+        let selected = CaptureSources.selectWindows(from: candidates, ownPID: 999)
+        XCTAssertEqual(selected.map(\.id), [40, 10, 20, 30])
+    }
+
+    func testWindowCaptureSizePrefersNonEmptyContentRect() {
+        let full = CaptureSources.windowCaptureSize(
+            contentRect: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+            fallback: CGRect(x: 1920, y: 75, width: 1920, height: 958)
+        )
+        XCTAssertEqual(full, CGSize(width: 1920, height: 1080))
+
+        let fallback = CaptureSources.windowCaptureSize(
+            contentRect: .zero,
+            fallback: CGRect(x: 0, y: 0, width: 800, height: 600)
+        )
+        XCTAssertEqual(fallback, CGSize(width: 800, height: 600))
+    }
+
+    func testAdjustedWindowRectExtendsUpwardForFullscreenToolbar() {
+        let contentBounds = CGRect(x: 1920, y: 47, width: 1920, height: 958)
+        let expanded = CaptureSources.adjustedWindowRect(contentBounds, extraSize: CGSize(width: 0, height: 122))
+        XCTAssertEqual(expanded, CGRect(x: 1920, y: 47, width: 1920, height: 1080))
+        XCTAssertEqual(CaptureSources.adjustedWindowRect(contentBounds, extraSize: .zero), contentBounds)
+    }
 }

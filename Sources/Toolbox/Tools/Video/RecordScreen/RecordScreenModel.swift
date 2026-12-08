@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import ScreenCaptureKit
 
 @MainActor @Observable
 final class RecordScreenModel {
@@ -38,9 +39,11 @@ final class RecordScreenModel {
     private let panel = RecordingControlPanel()
     private var runTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
+    private var needsRefresh = false
+    private var needsThumbnails = false
     private var recordingStart = Date()
 
-    var isBusy: Bool { phase != .idle }
+    var isBusy: Bool { phase != .idle || runTask != nil }
 
     var selectedDisplay: DisplaySource? { displays.first { $0.id == selectedDisplayID } }
     var selectedWindow: WindowSource? { windows.first { $0.id == selectedWindowID } }
@@ -78,26 +81,65 @@ final class RecordScreenModel {
     // MARK: Sources
 
     func refresh() async {
-        guard !isBusy else { return }
+        if isBusy {
+            if access == .allowed { needsRefresh = true }
+            return
+        }
+        if isLoading {
+            needsRefresh = true
+            return
+        }
         isLoading = true
         defer { isLoading = false }
+        repeat {
+            needsRefresh = false
+            await loadOnce()
+        } while needsRefresh && !isBusy && access == .allowed
+    }
+
+    private func loadOnce() async {
         let preflightAllowed = screenAccess.preflight()
         if access == .unknown && !preflightAllowed { screenAccess.request() }
         do {
             let listing = try await screenAccess.loadSources()
+            if isBusy {
+                needsRefresh = true
+                return
+            }
             access = .allowed
-            displays = listing.displays
-            windows = listing.windows
+            let previousDisplayThumbs = Dictionary(displays.compactMap { d in d.thumbnail.map { (d.id, $0) } }, uniquingKeysWith: { first, _ in first })
+            let previousWindowThumbs = Dictionary(windows.compactMap { w in w.thumbnail.map { (w.id, $0) } }, uniquingKeysWith: { first, _ in first })
+            displays = listing.displays.map {
+                var item = $0
+                if item.thumbnail == nil { item.thumbnail = previousDisplayThumbs[item.id] }
+                return item
+            }
+            windows = listing.windows.map {
+                var item = $0
+                if item.thumbnail == nil { item.thumbnail = previousWindowThumbs[item.id] }
+                return item
+            }
             if selectedDisplay == nil { selectedDisplayID = displays.first?.id }
             if selectedWindow == nil { selectedWindowID = windows.first?.id }
             loadThumbnails()
         } catch {
+            if isBusy {
+                needsRefresh = true
+                return
+            }
             Log.warning("Screen Recording is off", category: "record",
                         Log.details(error, ["preflight_allowed": String(preflightAllowed)]))
             access = .denied
             displays = []
             windows = []
+            needsThumbnails = false
         }
+    }
+
+    /// Refreshes automatically when Toolbox returns to the front, so popped-out or changed windows appear without clicking Refresh.
+    func refreshOnActivate() async {
+        guard access == .allowed else { return }
+        await refresh()
     }
 
     func selectDisplay(_ id: CGDirectDisplayID) {
@@ -113,18 +155,50 @@ final class RecordScreenModel {
 
     private func loadThumbnails() {
         thumbnailTask?.cancel()
+        guard !isBusy else {
+            needsThumbnails = true
+            return
+        }
+        needsThumbnails = true
         let displaySnapshot = displays.map(\.display), windowSnapshot = windows.map(\.window)
+        let windowsFirst = kind == .window
         thumbnailTask = Task {
-            for d in displaySnapshot {
-                let image = await CaptureSources.thumbnail(display: d)
-                if Task.isCancelled { return }
-                if let i = displays.firstIndex(where: { $0.id == d.displayID }) { displays[i].thumbnail = image }
+            if windowsFirst {
+                await loadWindowThumbnails(windowSnapshot)
+                await loadDisplayThumbnails(displaySnapshot)
+            } else {
+                await loadDisplayThumbnails(displaySnapshot)
+                await loadWindowThumbnails(windowSnapshot)
             }
-            for w in windowSnapshot.prefix(30) {
-                let image = await CaptureSources.thumbnail(window: w)
-                if Task.isCancelled { return }
-                if let i = windows.firstIndex(where: { $0.id == w.windowID }) { windows[i].thumbnail = image }
-            }
+            if !Task.isCancelled && !isBusy { needsThumbnails = false }
+        }
+    }
+
+    /// Resumes any source refresh or thumbnail pass that was deferred or cancelled while recording was busy.
+    private func resumeIdleWork() {
+        guard !isBusy, access == .allowed else { return }
+        if needsRefresh {
+            Task { await refresh() }
+        } else if needsThumbnails {
+            loadThumbnails()
+        }
+    }
+
+    private func loadDisplayThumbnails(_ snapshot: [SCDisplay]) async {
+        for d in snapshot {
+            if Task.isCancelled || isBusy { return }
+            let image = await CaptureSources.thumbnail(display: d)
+            if Task.isCancelled || isBusy { return }
+            if let i = displays.firstIndex(where: { $0.id == d.displayID }) { displays[i].thumbnail = image }
+        }
+    }
+
+    private func loadWindowThumbnails(_ snapshot: [SCWindow]) async {
+        for w in snapshot {
+            if Task.isCancelled || isBusy { return }
+            let image = await CaptureSources.thumbnail(window: w)
+            if Task.isCancelled || isBusy { return }
+            if let i = windows.firstIndex(where: { $0.id == w.windowID }) { windows[i].thumbnail = image }
         }
     }
 
@@ -140,7 +214,9 @@ final class RecordScreenModel {
     }
 
     func start() {
-        guard phase == .idle, canRecord else { return }
+        guard !isBusy, canRecord else { return }
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
         savedFile = nil
         notice = nil
         runTask = Task { await run() }
@@ -152,7 +228,10 @@ final class RecordScreenModel {
     }
 
     private func run() async {
-        defer { runTask = nil }
+        defer {
+            runTask = nil
+            resumeIdleWork()
+        }
         guard let target = await resolveTarget() else { return }
         let screen = Self.screen(for: target)
         panel.show(model: self, on: screen)
@@ -202,6 +281,7 @@ final class RecordScreenModel {
         guard phase == .recording else { return }
         elapsed = Date().timeIntervalSince(recordingStart)
         phase = .finishing
+        runTask?.cancel()
         Task {
             do {
                 savedFile = try await recorder.stop()
@@ -211,6 +291,7 @@ final class RecordScreenModel {
             }
             panel.hide()
             phase = .idle
+            resumeIdleWork()
         }
     }
 
@@ -251,6 +332,10 @@ final class RecordScreenModel {
         if let recorderError = error as? RecorderError {
             let url: URL? = if case .microphoneDenied = recorderError { Self.microphoneSettingsURL } else { nil }
             notice = Notice(message: recorderError.localizedDescription, settingsURL: url)
+            if case .windowClosed = recorderError {
+                needsRefresh = true
+                if !isBusy { Task { await refresh() } }
+            }
         } else if ns.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && ns.code == -3801 {
             access = .denied
         } else {
