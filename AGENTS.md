@@ -29,6 +29,8 @@ swift run Toolbox
 ```
 A development run (a debug build, or anything run from `.build/`) keeps its vault in `~/Library/Application Support/Toolbox/.vault-dev.noindex`; only the installed app uses the real one (`VaultLocation.launch`).
 
+**Rebuilding or installing the local app:** always run `scripts/make-app.sh` directly (without `SIGN_IDENTITY=-`), then copy `dist/Toolbox.app` into `/Applications/Toolbox.app` if updating the installed app. Without `SIGN_IDENTITY`, `scripts/make-app.sh` automatically signs with the first `"Toolbox Local Signing"` or `"Apple Development"` certificate in the Mac's keychain so macOS preserves Screen Recording and Microphone permissions across rebuilds. Never launch for local TCC testing or install into `/Applications` the `Toolbox.app` left behind by `scripts/mac-check.sh` or packaged in `scripts/release.sh`'s DMG: both call `build_app` in `scripts/lib/checks.sh` with `SIGN_IDENTITY=-` (ad-hoc signing), which changes the binary's code hash on every build and breaks existing Screen Recording / Microphone grants.
+
 ## Code map
 - `Sources/Toolbox/Models/ToolCatalog.swift` - single source of truth for every tool (name, category, SF Symbol, tagline, workspace type). Add or rename tools here.
 - `Sources/Toolbox/Models/Tool.swift`, `ToolCategory.swift` - models; `ToolInput` picks the generic workspace.
