@@ -15,12 +15,13 @@ Built. Code in `Sources/Toolbox/Tools/Images/AnnotateScreenshot/`:
 | File | What it holds |
 | --- | --- |
 | `AnnotateScreenshot.swift` | `AnnotationTool`, `Annotation`, `AnnotationStyle`; `AnnotateGeometry` (hit tests, handles, resize, Shift constraints); `AnnotateRenderer` (the one drawing path for preview, thumbnail and export); `AnnotateBlurCache`; PNG/JPEG encoding and saving |
+| `AnnotatePixelSelection.swift` | MS Paint-style Rectangle Select and Free-Form Select: pixel extraction, white fill erase, floating move/stamp, clipboard copy/cut/paste |
 | `AnnotateScreenshotModel.swift` | Document, selection, undo/redo, crop, copy, save, keyboard shortcuts (`@Observable`, shared) |
 | `AnnotateCanvas.swift` | `NSView` canvas: mouse gestures, grips, crop overlay, inline text editor, drop |
 | `AnnotateCapture.swift` | Capture Area: `AreaSelector` + ScreenCaptureKit |
 | `AnnotateScreenshotView.swift` | Empty state, toolbar, panel, thumbnail you can drag out |
 
-Tools and keys: Select `V`, Arrow `A`, Line `L`, Rectangle `R`, Ellipse `E`, Text `T`, Highlighter `H`, Numbered Step `N`, Pen `P`, Blur `B` (blur or pixelate), Crop `C`.
+Tools and keys: Select `V`, Free-Form Select `F`, Rectangle Select `M`, Arrow `A`, Line `L`, Rectangle `R`, Ellipse `E`, Text `T`, Highlighter `H`, Numbered Step `N`, Pen `P`, Blur `B` (blur or pixelate), Crop `C`, plus New / Clear `⌘N`.
 
 - Input: drop or choose an image, paste with ⌘V (image data or a copied file), or Capture Area (needs Screen Recording permission; Toolbox hides itself while you select).
 - Style: color (palette + custom), width, shadow, text size, fill for rectangle/ellipse, blur effect and amount. Selecting a mark loads its style into the panel; changing the panel restyles it.

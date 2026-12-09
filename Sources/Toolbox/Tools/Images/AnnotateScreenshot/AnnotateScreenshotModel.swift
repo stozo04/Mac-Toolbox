@@ -25,6 +25,10 @@ final class AnnotateScreenshotModel {
     private(set) var selectedID: UUID?
     /// While the Crop tool is picked: the part of the picture that stays, in image pixels.
     private(set) var cropRect: CGRect?
+    /// Active pixel region from Rectangle Select or Free-Form Select.
+    var pixelSelection: PixelSelection?
+    /// Shown when the user clicks New / Clear or presses ⌘N.
+    var confirmClear = false
     /// The text being typed right now. The canvas shows an editor for it and leaves it out of the drawing.
     private(set) var editingID: UUID?
     var format = AnnotateFormat.png
@@ -57,6 +61,11 @@ final class AnnotateScreenshotModel {
     var pixelSize: CGSize { document?.size ?? .zero }
     var isCropping: Bool { tool == .crop && cropRect != nil }
     var cropChanged: Bool { cropRect.map { $0 != fullRect } ?? false }
+    var hasPixelSelection: Bool { pixelSelection != nil }
+    var floatingOverlay: (image: CGImage, origin: CGPoint)? {
+        guard let sel = pixelSelection, let image = sel.floatingImage else { return nil }
+        return (image, sel.currentFloatingOrigin)
+    }
     private var fullRect: CGRect { CGRect(origin: .zero, size: pixelSize) }
 
     // MARK: Opening
@@ -84,21 +93,42 @@ final class AnnotateScreenshotModel {
         return true
     }
 
-    func paste() { open(from: .general) }
+    func paste(from pasteboard: NSPasteboard = .general) {
+        if !hasDocument {
+            open(from: pasteboard)
+            return
+        }
+        let isSelectionCopy = pasteboard.types?.contains(AnnotatePixelOps.selectionPasteboardType) == true
+        if isSelectionCopy || tool.isPixelSelect {
+            if !pastePixelSelection(from: pasteboard) {
+                notice = "There is no image on the clipboard."
+            }
+            return
+        }
+        open(from: pasteboard)
+    }
 
     /// A new picture replaces the old one, which stays one undo away.
     private func replace(with image: CGImage, name: String) {
         commitEditing()
+        commitPixelSelection()
         if let old = document { record(old) }
         document = Document(image: image, name: name)
         selectedID = nil
         cropRect = nil
+        pixelSelection = nil
         editingID = nil
         savedURL = nil
         notice = nil
         style = AnnotationStyle(color: style.color, width: style.width, shadow: style.shadow, textSize: style.textSize)
         if tool == .crop { tool = .arrow }
         touch()
+    }
+
+    func requestClear() {
+        guard hasDocument else { return }
+        commitEditing()
+        confirmClear = true
     }
 
     func close() {
@@ -108,6 +138,8 @@ final class AnnotateScreenshotModel {
         redoStack = []
         selectedID = nil
         cropRect = nil
+        pixelSelection = nil
+        confirmClear = false
         savedURL = nil
         notice = nil
         touch()
@@ -136,6 +168,7 @@ final class AnnotateScreenshotModel {
     func setTool(_ new: AnnotationTool) {
         guard new != tool else { return }
         commitEditing()
+        commitPixelSelection()
         if tool == .highlight, let before = colorBeforeHighlighter {
             style.color = before
             colorBeforeHighlighter = nil
@@ -160,7 +193,10 @@ final class AnnotateScreenshotModel {
 
     func select(_ id: UUID?) {
         guard id != selectedID else { return }
-        if id != nil { commitEditing() }
+        if id != nil {
+            commitEditing()
+            commitPixelSelection()
+        }
         selectedID = id
         if let a = selected {
             // The panel shows the mark's own style. The tool's blur and fill details stay as they were for kinds that lack them.
@@ -336,21 +372,49 @@ final class AnnotateScreenshotModel {
 
     // MARK: Undo
 
-    private func record(_ before: Document) {
+    func record(_ before: Document) {
         undoStack.append(before)
         if undoStack.count > 100 { undoStack.removeFirst() }
         redoStack = []
     }
 
+    func updateImage(_ image: CGImage) {
+        document?.image = image
+        touch()
+    }
+
+    func selectPixelToolIfNeeded() {
+        if !tool.isPixelSelect { tool = .rectSelect }
+        selectedID = nil
+    }
+
+    func clearNotice() { notice = nil }
+
+    func markCopied() {
+        notice = nil
+        copied = true
+        copiedTask?.cancel()
+        copiedTask = Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if !Task.isCancelled { copied = false }
+        }
+    }
+
     func undo() {
         commitEditing()
-        guard let previous = undoStack.popLast(), let current = document else { return }
+        guard let previous = undoStack.popLast(), var current = document else { return }
+        if let sel = pixelSelection, let floating = sel.floatingImage,
+           let stamped = AnnotatePixelOps.stamp(floating, at: sel.currentFloatingOrigin, onto: current.image) {
+            current.image = stamped
+        }
+        pixelSelection = nil
         redoStack.append(current)
         restore(previous)
     }
 
     func redo() {
         commitEditing()
+        commitPixelSelection()
         guard let next = redoStack.popLast(), let current = document else { return }
         undoStack.append(current)
         restore(next)
@@ -358,6 +422,7 @@ final class AnnotateScreenshotModel {
 
     private func restore(_ doc: Document) {
         document = doc
+        pixelSelection = nil
         if selected == nil { selectedID = nil }
         cropRect = tool == .crop ? CGRect(origin: .zero, size: doc.size) : nil
         lastStyleEdit = nil
@@ -369,26 +434,20 @@ final class AnnotateScreenshotModel {
     /// The finished picture at full size, or at `scale` for a thumbnail.
     func rendered(scale: CGFloat = 1, opaque: Bool? = nil) -> CGImage? {
         guard let doc = document else { return nil }
-        return AnnotateRenderer.render(image: doc.image, annotations: doc.annotations, blurs: blurs, scale: scale, opaque: opaque ?? (format == .jpeg))
+        return AnnotateRenderer.render(image: doc.image, annotations: doc.annotations, blurs: blurs, scale: scale,
+                                       opaque: opaque ?? (format == .jpeg), floating: floatingOverlay)
     }
 
-    func copy() {
+    func copy(to pasteboard: NSPasteboard = .general) {
         commitEditing()
         guard let image = rendered(opaque: false), let png = try? AnnotateScreenshot.encode(image, as: .png, quality: 1) else {
             notice = AnnotateError.encodeFailed.localizedDescription
             return
         }
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setData(png, forType: .png)
         if let tiff = NSBitmapImageRep(cgImage: image).tiffRepresentation { pasteboard.setData(tiff, forType: .tiff) }
-        notice = nil
-        copied = true
-        copiedTask?.cancel()
-        copiedTask = Task {
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if !Task.isCancelled { copied = false }
-        }
+        markCopied()
         Log.info("Annotated image copied", category: "annotate-screenshot", ["marks": "\(annotations.count)"])
     }
 
@@ -425,7 +484,7 @@ final class AnnotateScreenshotModel {
 
     func reveal(_ url: URL) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
 
-    private func touch() { revision += 1 }
+    func touch() { revision += 1 }
 
     // MARK: Keys
 
@@ -435,39 +494,28 @@ final class AnnotateScreenshotModel {
         let key = event.charactersIgnoringModifiers ?? ""
 
         if flags.contains(.command) {
-            guard !flags.contains(.option), !flags.contains(.control) else { return false }
-            switch key.lowercased() {
-            case "v": paste(); return true
-            case "z": if flags.contains(.shift) { redo() } else { undo() }; return true
-            case "c": guard hasDocument else { return false }; copy(); return true
-            case "s": guard hasDocument else { return false }; save(); return true
-            case "d": guard selected != nil else { return false }; duplicateSelected(); return true
-            default: return false
-            }
+            return handleCommand(key: key.lowercased(), flags: flags)
         }
         guard !flags.contains(.control), !flags.contains(.option) else { return false }
 
         switch event.keyCode {
         case 51, 117: // delete, forward delete
-            guard selected != nil else { return false }
-            deleteSelected()
+            guard hasPixelSelection || selected != nil else { return false }
+            deleteSelectionOrAnnotation()
             return true
         case 53: // escape
-            if isCropping { cancelCrop() } else if selected != nil { select(nil) } else if tool != .select, hasDocument { setTool(.select) } else { return false }
-            return true
+            return handleEscape()
         case 36, 76: // return, enter
+            if hasPixelSelection { commitPixelSelection(); return true }
             if isCropping { applyCrop(); return true }
             if let a = selected, a.kind == .text { NotificationCenter.default.post(name: .annotateEditSelectedText, object: a.id); return true }
             return false
         case 123, 124, 125, 126: // arrows
-            guard selected != nil else { return false }
+            guard hasPixelSelection || selected != nil else { return false }
             let step: CGFloat = flags.contains(.shift) ? 10 : 1
-            switch event.keyCode {
-            case 123: nudge(-step, 0)
-            case 124: nudge(step, 0)
-            case 125: nudge(0, step)
-            default: nudge(0, -step)
-            }
+            let dx: CGFloat = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
+            let dy: CGFloat = event.keyCode == 125 ? step : event.keyCode == 126 ? -step : 0
+            if hasPixelSelection { nudgePixelSelection(dx, dy) } else { nudge(dx, dy) }
             return true
         default:
             break
@@ -475,6 +523,37 @@ final class AnnotateScreenshotModel {
         guard hasDocument, let character = key.first, !flags.contains(.shift) || character.isLetter, let picked = AnnotationTool(key: character) else { return false }
         setTool(picked)
         return true
+    }
+
+    private func handleCommand(key: String, flags: NSEvent.ModifierFlags) -> Bool {
+        guard !flags.contains(.option), !flags.contains(.control) else { return false }
+        switch key {
+        case "v": paste(); return true
+        case "z": if flags.contains(.shift) { redo() } else { undo() }; return true
+        case "c":
+            guard hasDocument else { return false }
+            if hasPixelSelection { copyPixelSelection() } else { copy() }
+            return true
+        case "x":
+            guard hasDocument, hasPixelSelection else { return false }
+            cutPixelSelection()
+            return true
+        case "n":
+            guard hasDocument else { return false }
+            requestClear()
+            return true
+        case "s": guard hasDocument else { return false }; save(); return true
+        case "d": guard selected != nil else { return false }; duplicateSelected(); return true
+        default: return false
+        }
+    }
+
+    private func handleEscape() -> Bool {
+        if hasPixelSelection { commitPixelSelection(); return true }
+        if isCropping { cancelCrop(); return true }
+        if selected != nil { select(nil); return true }
+        if tool != .select, hasDocument { setTool(.select); return true }
+        return false
     }
 }
 

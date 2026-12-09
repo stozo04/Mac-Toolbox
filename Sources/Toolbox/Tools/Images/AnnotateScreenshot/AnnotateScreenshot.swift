@@ -7,13 +7,15 @@ import UniformTypeIdentifiers
 // MARK: - Tools
 
 enum AnnotationTool: String, CaseIterable, Identifiable {
-    case select, arrow, line, rectangle, ellipse, text, highlight, step, pen, blur, crop
+    case select, freeformSelect, rectSelect, arrow, line, rectangle, ellipse, text, highlight, step, pen, blur, crop
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .select: "Select"
+        case .freeformSelect: "Free-Form Select"
+        case .rectSelect: "Rectangle Select"
         case .arrow: "Arrow"
         case .line: "Line"
         case .rectangle: "Rectangle"
@@ -30,6 +32,8 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .select: "cursorarrow"
+        case .freeformSelect: "lasso"
+        case .rectSelect: "rectangle.dashed"
         case .arrow: "arrow.up.right"
         case .line: "line.diagonal"
         case .rectangle: "rectangle"
@@ -47,6 +51,8 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
     var key: Character {
         switch self {
         case .select: "v"
+        case .freeformSelect: "f"
+        case .rectSelect: "m"
         case .arrow: "a"
         case .line: "l"
         case .rectangle: "r"
@@ -65,13 +71,33 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         self = tool
     }
 
-    /// Tools that leave a mark on the picture (Select and Crop only change what you see or keep).
-    var draws: Bool { self != .select && self != .crop }
+    /// Tools that select raw image pixels (MS Paint-style).
+    var isPixelSelect: Bool { self == .freeformSelect || self == .rectSelect }
+    /// Tools that leave a mark on the picture (Select, pixel selectors and Crop only change what you see or keep).
+    var draws: Bool { self != .select && self != .crop && !isPixelSelect }
     /// Tools whose mark is dragged out between two corners.
     var isBox: Bool { self == .rectangle || self == .ellipse || self == .highlight || self == .blur }
     var isLine: Bool { self == .arrow || self == .line }
 
-    var help: String { "\(label) (\(key.uppercased()))" }
+    var summary: String {
+        switch self {
+        case .select: "Click, move, resize, or restyle arrows, shapes, and text"
+        case .freeformSelect: "Draw a freehand outline to cut, copy, move, or erase part of the image"
+        case .rectSelect: "Drag a rectangle to cut, copy, move, or erase part of the image"
+        case .arrow: "Draw a directional arrow (hold Shift for 45° angles)"
+        case .line: "Draw a straight line (hold Shift for 45° angles)"
+        case .rectangle: "Draw an outlined or filled rectangle (hold Shift for a square)"
+        case .ellipse: "Draw an outlined or filled oval (hold Shift for a circle)"
+        case .text: "Click anywhere on the image to add a text label"
+        case .highlight: "Drag to highlight an area with translucent color"
+        case .step: "Click to place auto-numbered callout badges (1, 2, 3…)"
+        case .pen: "Draw smooth freehand strokes on the image"
+        case .blur: "Drag to blur or pixelate sensitive areas underneath"
+        case .crop: "Trim the image to a smaller frame"
+        }
+    }
+
+    var help: String { "\(label) (\(key.uppercased())) — \(summary)" }
 }
 
 // MARK: - Style
@@ -91,6 +117,20 @@ struct AnnotationColor: Equatable, Hashable {
     static let white = AnnotationColor(red: 1, green: 1, blue: 1)
 
     static let palette: [AnnotationColor] = [.red, .orange, .yellow, .green, .blue, .purple, .black, .white]
+
+    var paletteName: String {
+        switch self {
+        case .red: "Red"
+        case .orange: "Orange"
+        case .yellow: "Yellow"
+        case .green: "Green"
+        case .blue: "Blue"
+        case .purple: "Purple"
+        case .black: "Black"
+        case .white: "White"
+        default: "Custom color"
+        }
+    }
 
     var cgColor: CGColor { CGColor(srgbRed: red, green: green, blue: blue, alpha: 1) }
     var nsColor: NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: 1) }
@@ -181,7 +221,7 @@ enum AnnotateGeometry {
             let angle = (atan2(dy, dx) / step).rounded() * step
             return CGPoint(x: start.x + cos(angle) * length, y: start.y + sin(angle) * length)
         }
-        if tool.isBox || tool == .crop {
+        if tool.isBox || tool == .crop || tool == .rectSelect {
             let side = max(abs(dx), abs(dy))
             return CGPoint(x: start.x + (dx < 0 ? -side : side), y: start.y + (dy < 0 ? -side : side))
         }
@@ -247,7 +287,7 @@ enum AnnotateGeometry {
             guard let first = a.points.first else { return .null }
             let box = a.points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
             return box.insetBy(dx: -lw / 2, dy: -lw / 2)
-        case .select, .crop:
+        case .select, .freeformSelect, .rectSelect, .crop:
             return .null
         }
     }
@@ -290,7 +330,7 @@ enum AnnotateGeometry {
         case .pen:
             guard a.points.count > 1 else { return a.points.first.map { hypot(point.x - $0.x, point.y - $0.y) <= max(lw / 2, tolerance) } ?? false }
             return zip(a.points, a.points.dropFirst()).contains { distance(from: point, toSegment: $0, $1) <= max(lw / 2, tolerance) }
-        case .select, .crop:
+        case .select, .freeformSelect, .rectSelect, .crop:
             return false
         }
     }
@@ -432,11 +472,16 @@ enum AnnotateRenderer {
     /// at the top left and y pointing down. `scale` is how many device units an image pixel covers (shadows ignore the transform).
     /// `baseIsFlipped` says which way the context's untransformed space points: a view's does (y down), a bitmap's does not.
     static func draw(image: CGImage, annotations: [Annotation], blurs: AnnotateBlurCache, in ctx: CGContext, scale: CGFloat = 1,
-                     baseIsFlipped: Bool = false, skipping: UUID? = nil) {
+                     baseIsFlipped: Bool = false, skipping: UUID? = nil, floating: (image: CGImage, origin: CGPoint)? = nil) {
         let size = CGSize(width: image.width, height: image.height)
         let unit = AnnotateGeometry.unit(for: size)
         ctx.interpolationQuality = .high
         drawUpright(image, in: CGRect(origin: .zero, size: size), ctx)
+        if let floating {
+            let rect = CGRect(x: floating.origin.x.rounded(), y: floating.origin.y.rounded(),
+                              width: CGFloat(floating.image.width), height: CGFloat(floating.image.height))
+            drawUpright(floating.image, in: rect, ctx)
+        }
 
         // Blur hides the picture, never the other annotations, so it goes first.
         for a in annotations where a.kind == .blur && a.id != skipping {
@@ -512,7 +557,7 @@ enum AnnotateRenderer {
                 drawBadge(a, unit: unit, ctx)
             case .pen:
                 drawPen(a.points, lineWidth: lw, color: color, ctx)
-            case .blur, .select, .crop:
+            case .blur, .select, .freeformSelect, .rectSelect, .crop:
                 break
             }
         }
@@ -586,7 +631,8 @@ enum AnnotateRenderer {
 
     /// The finished picture: the image at `scale` times its size with every annotation drawn in.
     /// `opaque` flattens onto white, for formats that cannot hold transparency.
-    static func render(image: CGImage, annotations: [Annotation], blurs: AnnotateBlurCache, scale: CGFloat = 1, opaque: Bool = false) -> CGImage? {
+    static func render(image: CGImage, annotations: [Annotation], blurs: AnnotateBlurCache, scale: CGFloat = 1, opaque: Bool = false,
+                       floating: (image: CGImage, origin: CGPoint)? = nil) -> CGImage? {
         let width = max(1, Int((CGFloat(image.width) * scale).rounded()))
         let height = max(1, Int((CGFloat(image.height) * scale).rounded()))
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -602,7 +648,7 @@ enum AnnotateRenderer {
         }
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: CGFloat(width) / CGFloat(image.width), y: -CGFloat(height) / CGFloat(image.height))
-        draw(image: image, annotations: annotations, blurs: blurs, in: ctx, scale: scale)
+        draw(image: image, annotations: annotations, blurs: blurs, in: ctx, scale: scale, floating: floating)
         return ctx.makeImage()
     }
 }
@@ -637,6 +683,9 @@ enum AnnotateError: LocalizedError, CustomNSError, Equatable {
 }
 
 enum AnnotateScreenshot {
+    /// Allowed image types in the Upload panel (explicitly covers .png, .jpg, .jpeg, .heic, .webp, plus any macOS image).
+    static let supportedContentTypes: [UTType] = [.png, .jpeg, .heic, .webP, .image]
+
     /// The upright, full-size picture in `url` (the first frame of an animated one), or nil if macOS can't read it.
     static func load(_ url: URL) -> CGImage? {
         guard let reader = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(reader) > 0,
