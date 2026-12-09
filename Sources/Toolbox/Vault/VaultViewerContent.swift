@@ -36,9 +36,13 @@ struct VaultViewerContent: View {
         }
         .task { await load() }
         .onDisappear {
-            player?.pause()
-            player?.replaceCurrentItem(with: nil)
-            if let player, vault.player === player { vault.player = nil }
+            autoreleasepool {
+                player?.currentItem?.asset.cancelLoading()
+                player?.pause()
+                player?.replaceCurrentItem(with: nil)
+                if let player, vault.player === player { vault.player = nil }
+                player = nil
+            }
         }
     }
 
@@ -46,7 +50,7 @@ struct VaultViewerContent: View {
         if let image {
             VaultZoomablePhoto(image: image, name: item.name, size: size, zoom: $zoom)
         } else if let player {
-            PlayerView(player: player)
+            PlayerView(player: player, vault: vault)
         }
     }
 
@@ -54,13 +58,14 @@ struct VaultViewerContent: View {
         switch item.kind {
         case .image:
             let url = item.url
-            guard let decoded = await Task.detached(priority: .userInitiated, operation: { VaultPicture.uprightImage(at: url) }).value else { return }
+            guard let decoded = await Task.detached(priority: .userInitiated, operation: { VaultPicture.uprightImage(at: url) }).value,
+                  !Task.isCancelled, !vault.isLocking, vault.viewing == item.id else { return }
             image = decoded
             pictureSize = CGSize(width: decoded.width, height: decoded.height)
         case .video:
             let url = await vault.playableURL(for: item)
             let size = await VaultPicture.uprightVideoSize(at: url)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !vault.isLocking, vault.viewing == item.id else { return }
             let made = AVPlayer(url: url)
             player = made
             vault.player = made
@@ -145,15 +150,55 @@ struct VaultZoomControls: View {
     }
 }
 
-private struct PlayerView: NSViewRepresentable {
-    let player: AVPlayer
+/// Hosts an `AVPlayerView` so the vault can remove and deallocate it synchronously when locking (including during Quit,
+/// before SwiftUI dismantles the view): macOS's `AVPlayerView` keeps the video file open until the view itself is gone.
+final class VaultPlayerHostView: NSView {
+    private var playerView: AVPlayerView?
+    private var tornDown = false
 
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
+    func attach(_ player: AVPlayer) {
+        guard !tornDown else { return }
+        if let playerView {
+            if playerView.player !== player { playerView.player = player }
+            return
+        }
+        let view = AVPlayerView(frame: bounds)
+        view.autoresizingMask = [.width, .height]
         view.controlsStyle = .floating
         view.player = player
-        return view
+        addSubview(view)
+        playerView = view
     }
 
-    func updateNSView(_ view: AVPlayerView, context: Context) { view.player = player }
+    func tearDown() {
+        tornDown = true
+        guard let view = playerView else { return }
+        autoreleasepool {
+            if let window = view.window, (window.firstResponder as? NSView)?.isDescendant(of: view) == true {
+                window.makeFirstResponder(nil)
+            }
+            view.player?.currentItem?.asset.cancelLoading()
+            view.player?.pause()
+            view.player?.replaceCurrentItem(with: nil)
+            view.player = nil
+            view.removeFromSuperview()
+            playerView = nil
+        }
+    }
+}
+
+private struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+    let vault: VaultModel
+
+    func makeNSView(context: Context) -> VaultPlayerHostView {
+        let host = VaultPlayerHostView()
+        host.attach(player)
+        vault.releasePlayerView = { [weak host] in host?.tearDown() }
+        return host
+    }
+
+    func updateNSView(_ host: VaultPlayerHostView, context: Context) { host.attach(player) }
+
+    static func dismantleNSView(_ host: VaultPlayerHostView, coordinator: ()) { host.tearDown() }
 }

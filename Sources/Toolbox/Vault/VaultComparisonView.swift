@@ -251,4 +251,8 @@ private struct VaultPlayerSurface: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         (view.layer as? AVPlayerLayer)?.player = player
     }
+
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {
+        (view.layer as? AVPlayerLayer)?.player = nil
+    }
 }

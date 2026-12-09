@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct VaultLocation: Equatable, Sendable {
@@ -80,6 +81,30 @@ struct VaultDisk: Sendable {
     var isOpen: Bool {
         let values = try? location.mountPoint.resourceValues(forKeys: [.isVolumeKey])
         return values?.isVolume == true
+    }
+
+    /// True when this process still holds an open file descriptor on the mounted vault volume
+    /// (for example CoreMedia finishing teardown after `AVPlayer` drops a video).
+    var hasOpenFileInThisProcess: Bool {
+        var volume = stat()
+        guard isOpen, stat(location.mountPoint.path, &volume) == 0 else { return false }
+        let device = UInt32(bitPattern: volume.st_dev)
+        let pid = getpid()
+        let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return false }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        let capacity = Int(needed) / stride + 32
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: capacity)
+        let actual = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(capacity * stride))
+        guard actual > 0 else { return false }
+        let count = Int(actual) / stride
+        let infoSize = Int32(MemoryLayout<vnode_fdinfo>.size)
+        for index in 0..<count where fds[index].proc_fdtype == PROX_FDTYPE_VNODE {
+            var info = vnode_fdinfo()
+            guard proc_pidfdinfo(pid, fds[index].proc_fd, PROC_PIDFDVNODEINFO, &info, infoSize) == infoSize else { continue }
+            if info.pvi.vi_stat.vst_dev == device { return true }
+        }
+        return false
     }
 
     static func hasInvalidPasswordCharacter(_ password: String) -> Bool {

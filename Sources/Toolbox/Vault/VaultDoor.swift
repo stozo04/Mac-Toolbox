@@ -34,11 +34,13 @@ final class VaultDoor: @unchecked Sendable {
     struct Bounds: Equatable, Sendable {
         var attach: TimeInterval = 60
         var lockStep: TimeInterval = 6
+        /// How long the door waits before ejecting for this process's own open files (such as AVFoundation closing a video) to let go.
+        var openFileRelease: TimeInterval = 2
         /// How long Shell gives a program it stopped before killing it.
         var stopGrace: TimeInterval = Shell.secondsFromTerminateToKill
 
-        /// Longest a lock can take once it has started: the attach it interrupts is killed, then an eject and a forced detach each run out.
-        var lock: TimeInterval { stopGrace + 2 * (lockStep + stopGrace) }
+        /// Longest a lock can take once it has started: the attach it interrupts is killed, own open files settle, then an eject and a forced detach each run out.
+        var lock: TimeInterval { stopGrace + openFileRelease + 2 * (lockStep + stopGrace) }
     }
 
     /// The answer to a lock that was started without waiting for it. Sleep blocks on it from the main thread.
@@ -68,6 +70,7 @@ final class VaultDoor: @unchecked Sendable {
     static let maximumSize = "2T"
     static let volumeName = "Vault"
     static let lockFileName = "Vault.lock"
+    private static let openFilePoll: Duration = .milliseconds(25)
 
     let disk: VaultDisk
     let bounds: Bounds
@@ -130,10 +133,10 @@ final class VaultDoor: @unchecked Sendable {
         }
     }
 
-    func lock() async -> LockOutcome {
+    func lock(waitedForOwnOpenFiles: Bool = false) async -> LockOutcome {
         interruptUnlock()
         if let settled = guardLock.withLock({ settledWithoutATurn }) { return settled }
-        return await inTurn { await self.closeVolume() }
+        return await inTurn { await self.closeVolume(waitedForOwnOpenFiles: waitedForOwnOpenFiles) }
     }
 
     func startLock() -> PendingLock {
@@ -294,14 +297,14 @@ final class VaultDoor: @unchecked Sendable {
 
     // MARK: Closing
 
-    private func closeVolume() async -> LockOutcome {
+    private func closeVolume(waitedForOwnOpenFiles: Bool) async -> LockOutcome {
         let settled: LockOutcome? = guardLock.withLock {
             if let settled = settledWithoutATurn { return settled }
             current = .closing
             return nil
         }
         if let settled { return settled }
-        if let failure = await ejectThenForce() {
+        if let failure = await ejectThenForce(waitedForOwnOpenFiles: waitedForOwnOpenFiles) {
             guardLock.withLock { current = .open }
             return .stillMounted(reason: failure)
         }
@@ -333,7 +336,9 @@ final class VaultDoor: @unchecked Sendable {
     }
 
     /// The only place an eject or a detach is run, and only ever from the operation whose turn it is.
-    private func ejectThenForce() async -> String? {
+    private func ejectThenForce(waitedForOwnOpenFiles: Bool = false) async -> String? {
+        guard disk.isOpen else { return nil }
+        if !waitedForOwnOpenFiles { await waitForOwnOpenFilesToClose() }
         guard disk.isOpen else { return nil }
         let path = disk.location.mountPoint.path
         let ejectStarted = Date()
@@ -350,6 +355,14 @@ final class VaultDoor: @unchecked Sendable {
         }
         Log.error("Vault eject failed", category: VaultLog.category, ["eject": VaultDisk.reason(eject), "forced_detach": VaultDisk.reason(forced)])
         return VaultDisk.reason(forced)
+    }
+
+    private func waitForOwnOpenFilesToClose() async {
+        guard bounds.openFileRelease > 0, disk.hasOpenFileInThisProcess else { return }
+        let deadline = ContinuousClock.now + .seconds(bounds.openFileRelease)
+        while !Task.isCancelled, disk.hasOpenFileInThisProcess, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: Self.openFilePoll)
+        }
     }
 
     private func noteFailedEject(_ eject: Shell.Result, seconds: TimeInterval, closedBy: String) {

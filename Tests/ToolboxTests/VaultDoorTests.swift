@@ -99,7 +99,7 @@ final class VaultDoorTests: XCTestCase {
         XCTAssertEqual(locked, .locked)
         XCTAssertEqual(stand.timeouts.value, ["create": .untilFinished, "chpass": .untilFinished, "attach": .seconds(60), "eject": .seconds(6)])
         XCTAssertFalse(stand.timeouts.value.values.contains(.untilCancelled), "quitting stops programs that run until cancelled")
-        XCTAssertEqual(VaultDoor.Bounds().lock, 18)
+        XCTAssertEqual(VaultDoor.Bounds().lock, 20)
     }
 
     func testAnEncryptedVaultOpensOnlyWithItsPassword() async throws {
@@ -274,6 +274,51 @@ final class VaultDoorTests: XCTestCase {
 
         XCTAssertEqual(locked, .locked)
         XCTAssertEqual(sink.events.filter { $0.category == VaultLog.category }.map(\.message), [])
+    }
+
+    func testDoorWaitsForThisProcesssOpenFileBeforeEjecting() async throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let stand = DoorStandIn()
+        let door = try await makeOpenDoor(in: folder("own-open-file"), tool: stand.tool,
+                                          bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac, openFileRelease: 2))
+        XCTAssertFalse(door.disk.hasOpenFileInThisProcess, "Vault.lock outside the mount was mistaken for an open file on the vault")
+        let file = door.disk.location.mountPoint.appendingPathComponent("note.txt")
+        try Data("held open briefly".utf8).write(to: file)
+        let handle = try FileHandle(forReadingFrom: file)
+        var closed = false
+        defer { if !closed { try? handle.close() } }
+        XCTAssertTrue(door.disk.hasOpenFileInThisProcess)
+
+        let locking = Task { await door.lock() }
+        try await pause(for: .milliseconds(100), because: "confirm the door waits rather than running eject while the file is open")
+        XCTAssertEqual(stand.steps.value, ["attach"], "eject ran before the open file was closed")
+        try handle.close()
+        closed = true
+
+        let outcome = await locking.value
+        XCTAssertEqual(outcome, .locked)
+        XCTAssertFalse(door.disk.isOpen)
+        XCTAssertEqual(stand.steps.value, ["attach", "eject"], "eject needed a forced detach after the file had already closed")
+        XCTAssertEqual(sink.events.filter { $0.category == VaultLog.category }.map(\.message), [])
+    }
+
+    func testDoorStopsWaitingForAStuckOpenFileAtItsReleaseBound() async throws {
+        let stand = DoorStandIn()
+        let door = try await makeOpenDoor(in: folder("stuck-open-file"), tool: stand.tool,
+                                          bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac, openFileRelease: 0.2))
+        let file = door.disk.location.mountPoint.appendingPathComponent("stuck.txt")
+        try Data("stays open".utf8).write(to: file)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        XCTAssertTrue(door.disk.hasOpenFileInThisProcess)
+
+        let outcome = await door.lock()
+
+        XCTAssertEqual(outcome, .locked)
+        XCTAssertFalse(door.disk.isOpen)
+        XCTAssertEqual(stand.steps.value, ["attach", "eject", "detach"])
     }
 
     func testAVaultThatWillNotEjectStaysOursAndSaysWhy() async throws {

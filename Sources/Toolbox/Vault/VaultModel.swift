@@ -22,6 +22,7 @@ final class VaultModel {
     private(set) var thumbnails: VaultThumbnails?
     private(set) var isLocking = false
     @ObservationIgnored var player: AVPlayer?
+    @ObservationIgnored var releasePlayerView: (() -> Void)?
     private(set) var searchState: SearchState = .off
     var query = "" {
         didSet { if query != oldValue { runQuery() } }
@@ -189,7 +190,8 @@ final class VaultModel {
             await checkingDownloads?.value
             await findingDuplicates?.value
             for task in readingLengths { await task.value }
-            settle(await door.lock())
+            await waitForOwnOpenFilesToClose()
+            settle(await door.lock(waitedForOwnOpenFiles: true))
         }
         lockInFlight = locking
         return locking
@@ -205,12 +207,6 @@ final class VaultModel {
         stopSearch()
         clearOpenState()
         if phase == .open || phase == .opening { phase = .locked }
-    }
-
-    private func releasePlayer() {
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
     }
 
     fileprivate func settle(_ outcome: VaultDoor.LockOutcome) {
