@@ -215,6 +215,75 @@ final class AnnotatePixelSelectionTests: XCTestCase {
         XCTAssertEqual(try rgba(try XCTUnwrap(m.document?.image), 160, 50).r, 255, "undo removes the pasted cutout")
     }
 
+    @MainActor func testSecondPasteUndoPreservesFirstCommittedCutout() throws {
+        let board = makeScratchPasteboard()
+        let m = AnnotateScreenshotModel()
+        m.open(image: try splitPicture(width: 200, height: 100), name: "PasteUndo")
+
+        // Copy a 40x30 black patch, then lift and move it onto the white right half.
+        m.setTool(.rectSelect)
+        m.setPixelSelection(.rectangle(CGRect(x: 10, y: 10, width: 40, height: 30)))
+        XCTAssertTrue(m.copyPixelSelection(to: board))
+        m.beginMovingPixelSelection()
+        m.movePixelSelection(toOffset: CGSize(width: 110, height: 0))
+
+        // Paste while the moved cutout is still floating: commits the first move, then floats the new paste.
+        XCTAssertTrue(m.pastePixelSelection(from: board))
+        XCTAssertTrue(m.pixelSelection?.isFloating == true)
+
+        // Undoing the paste must keep the first moved cutout at (140, 25), not lose it.
+        m.undo()
+        let afterFirstUndo = try XCTUnwrap(m.document?.image)
+        XCTAssertEqual(try rgba(afterFirstUndo, 140, 25).r, 0, "first committed cutout survives undoing the second paste")
+        XCTAssertEqual(try rgba(afterFirstUndo, 30, 25).r, 255, "first move's white hole stays")
+
+        // A second undo restores the original untouched picture.
+        m.undo()
+        let original = try XCTUnwrap(m.document?.image)
+        XCTAssertEqual(try rgba(original, 30, 25).r, 0)
+        XCTAssertEqual(try rgba(original, 140, 25).r, 255)
+    }
+
+    @MainActor func testRedoWhenEmptyDoesNotCommitFloatingSelection() throws {
+        let m = AnnotateScreenshotModel()
+        m.open(image: try splitPicture(width: 200, height: 100), name: "RedoEmpty")
+
+        m.setTool(.rectSelect)
+        m.setPixelSelection(.rectangle(CGRect(x: 10, y: 10, width: 40, height: 40)))
+        m.beginMovingPixelSelection()
+        m.movePixelSelection(toOffset: CGSize(width: 110, height: 0))
+        XCTAssertFalse(m.canRedo)
+
+        m.redo()
+        XCTAssertTrue(m.pixelSelection?.isFloating == true, "empty redo must not bake or drop the floating cutout")
+        XCTAssertEqual(m.pixelSelection?.offset, CGSize(width: 110, height: 0))
+    }
+
+    @MainActor func testCopyingLiftedSelectionIncludesOverlappingMarks() throws {
+        let board = makeScratchPasteboard()
+        let m = AnnotateScreenshotModel()
+        m.open(image: try splitPicture(width: 200, height: 100), name: "CopyMarks")
+
+        // Draw a filled red box on the right half.
+        var style = AnnotationStyle()
+        style.shadow = false
+        style.filled = true
+        style.color = .red
+        m.add(Annotation(kind: .rectangle, start: CGPoint(x: 120, y: 20), end: CGPoint(x: 160, y: 60), style: style))
+
+        // Lift a black block from the left and drag it under the red box, then copy.
+        m.setTool(.rectSelect)
+        m.setPixelSelection(.rectangle(CGRect(x: 10, y: 20, width: 40, height: 40)))
+        m.beginMovingPixelSelection()
+        m.movePixelSelection(toOffset: CGSize(width: 110, height: 0))
+        XCTAssertTrue(m.copyPixelSelection(to: board))
+
+        let copied = try XCTUnwrap(AnnotateScreenshot.image(from: board)?.image)
+        let center = try rgba(copied, 20, 20)
+        XCTAssertGreaterThan(center.r, 200, "copied lifted selection includes the red mark drawn on top")
+        XCTAssertLessThan(center.b, 80)
+    }
+
     @MainActor func testCommandNRequestsClearConfirmationOnlyWhenImageIsOpen() throws {
         let m = AnnotateScreenshotModel()
         let cmdN = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
