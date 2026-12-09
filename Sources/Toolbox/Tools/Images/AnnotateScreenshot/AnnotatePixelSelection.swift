@@ -206,8 +206,14 @@ extension AnnotateScreenshotModel {
 
     @discardableResult
     func copyPixelSelection(to pasteboard: NSPasteboard = .general) -> Bool {
-        guard let sel = pixelSelection, let visible = rendered(opaque: false) else { return false }
-        let cutout = AnnotatePixelOps.extract(from: visible, shape: sel.currentShape)
+        guard let sel = pixelSelection else { return false }
+        let cutout: CGImage?
+        if let floating = sel.floatingImage {
+            cutout = floating
+        } else {
+            guard let doc = document else { return false }
+            cutout = AnnotatePixelOps.extract(from: doc.image, shape: sel.currentShape)
+        }
         guard let cutout, let png = try? AnnotateScreenshot.encode(cutout, as: .png, quality: 1) else { return false }
         pasteboard.clearContents()
         pasteboard.setData(png, forType: .png)
