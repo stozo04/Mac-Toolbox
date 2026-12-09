@@ -259,29 +259,24 @@ final class AnnotatePixelSelectionTests: XCTestCase {
         XCTAssertEqual(m.pixelSelection?.offset, CGSize(width: 110, height: 0))
     }
 
-    @MainActor func testCopyingLiftedSelectionIncludesOverlappingMarks() throws {
+    @MainActor func testCopyingFloatingSelectionPreservesExactCutoutPastEdgeAndTransparency() throws {
         let board = makeScratchPasteboard()
         let m = AnnotateScreenshotModel()
-        m.open(image: try splitPicture(width: 200, height: 100), name: "CopyMarks")
+        m.open(image: try picture(width: 200, height: 100, top: (0, 0, 255), bottom: (0, 0, 255)), name: "FloatCopy")
 
-        // Draw a filled red box on the right half.
-        var style = AnnotationStyle()
-        style.shadow = false
-        style.filled = true
-        style.color = .red
-        m.add(Annotation(kind: .rectangle, start: CGPoint(x: 120, y: 20), end: CGPoint(x: 160, y: 60), style: style))
-
-        // Lift a black block from the left and drag it under the red box, then copy.
-        m.setTool(.rectSelect)
-        m.setPixelSelection(.rectangle(CGRect(x: 10, y: 20, width: 40, height: 40)))
+        // Lift a free-form triangle cutout, then drag it by a fractional offset partly past the right edge.
+        let triangle = [CGPoint(x: 60, y: 10), CGPoint(x: 100, y: 90), CGPoint(x: 20, y: 90)]
+        m.setTool(.freeformSelect)
+        m.setPixelSelection(.freeform(triangle))
         m.beginMovingPixelSelection()
-        m.movePixelSelection(toOffset: CGSize(width: 110, height: 0))
+        m.movePixelSelection(toOffset: CGSize(width: 130.4, height: 0.6))
         XCTAssertTrue(m.copyPixelSelection(to: board))
 
         let copied = try XCTUnwrap(AnnotateScreenshot.image(from: board)?.image)
-        let center = try rgba(copied, 20, 20)
-        XCTAssertGreaterThan(center.r, 200, "copied lifted selection includes the red mark drawn on top")
-        XCTAssertLessThan(center.b, 80)
+        XCTAssertEqual(copied.width, 80, "off-canvas floating cutout is not clipped")
+        XCTAssertEqual(copied.height, 80)
+        XCTAssertEqual(try rgba(copied, 40, 55).b, 255, "inside the triangle stays blue")
+        XCTAssertEqual(try rgba(copied, 4, 4).a, 0, "transparent corners stay transparent without background fringe")
     }
 
     @MainActor func testCommandNRequestsClearConfirmationOnlyWhenImageIsOpen() throws {
