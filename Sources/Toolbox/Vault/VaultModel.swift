@@ -614,12 +614,23 @@ extension VaultModel {
     func lockBeforeSleep() {
         noteLockTrigger("Vault locking before sleep")
         if lockInFlight == nil { beginLocking() } else { door.interruptUnlock() }
+        waitForOwnOpenFilesToCloseSync()
         let pending = door.startLock()
         if pending.wait(upTo: door.bounds.lock) == nil {
             Log.error("Mac went to sleep before the vault locked", category: VaultLog.category,
                       ["reason": VaultNotices.whyNotLocked(during: door.unfinishedWrite, failure: lastLockFailure)])
         }
         if lockInFlight == nil { lockInFlight = Task { settle(await pending.value()) } }
+    }
+
+    /// Synchronous wait for open files to close, running the main run loop so AVFoundation cleanup can happen.
+    /// Called from lockBeforeSleep before blocking the main thread.
+    private func waitForOwnOpenFilesToCloseSync() {
+        guard door.bounds.openFileRelease > 0, disk.hasOpenFileInThisProcess else { return }
+        let deadline = Date(timeIntervalSinceNow: door.bounds.openFileRelease)
+        while disk.hasOpenFileInThisProcess, Date() < deadline {
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.025)) }
+        }
     }
 
     func lockBecauseTheScreenLocked() {
