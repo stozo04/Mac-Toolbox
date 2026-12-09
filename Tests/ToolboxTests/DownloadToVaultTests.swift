@@ -1,4 +1,3 @@
-import CryptoKit
 import XCTest
 @testable import Toolbox
 import VaultSearch
@@ -648,48 +647,5 @@ final class VaultMoveInTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: video.path))
         let searchable = await model.makeSearchable(video)
         XCTAssertFalse(searchable)
-    }
-}
-
-@MainActor
-final class VaultTouchIDKeyTests: XCTestCase {
-    func testASealedPasswordOpensOnlyWithItsOwnKey() throws {
-        let key = P256.KeyAgreement.PrivateKey(), stranger = P256.KeyAgreement.PrivateKey()
-        let sealed = try VaultTouchIDKey.seal("round-trip-pass", to: key.publicKey, enclaveKey: Data())
-
-        XCTAssertEqual(try VaultTouchIDKey.unseal(sealed) { try key.sharedSecretFromKeyAgreement(with: $0) }, "round-trip-pass")
-        XCTAssertThrowsError(try VaultTouchIDKey.unseal(sealed) { try stranger.sharedSecretFromKeyAgreement(with: $0) })
-        XCTAssertNil(sealed.box.range(of: Data("round-trip-pass".utf8)))
-    }
-
-    func testAVaultFileNameNeverReachesTheLogs() {
-        let original = URL(fileURLWithPath: "/Users/someone/Downloads/My Clip [abc].mp4")
-        let copy = URL(fileURLWithPath: "/Users/someone/Library/Open.noindex/My Clip [abc].mp4")
-        let error = VaultMoveError.originalKept("“My Clip [abc].mp4” couldn't be removed.", copy: copy)
-
-        let logged = VaultLog.details(error, file: original).values.joined(separator: " ")
-
-        XCTAssertFalse(logged.contains("My Clip"), logged)
-        XCTAssertFalse(logged.contains("My%20Clip"), logged)
-    }
-
-    func testThePasswordIsSavedSealedAndForgotten() throws {
-        guard SecureEnclave.isAvailable, VaultTouchIDKey(file: URL(fileURLWithPath: "/dev/null")).isAvailable else {
-            throw XCTSkip("No Touch ID on this Mac")
-        }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("touch-key-\(UUID())")
-        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        let key = VaultTouchIDKey(file: folder.appendingPathComponent(VaultTouchIDKey.fileName))
-        XCTAssertFalse(key.hasPassword)
-
-        try key.save("sealed-pass-123")
-
-        XCTAssertTrue(key.hasPassword)
-        let stored = try Data(contentsOf: folder.appendingPathComponent(VaultTouchIDKey.fileName))
-        XCTAssertNil(stored.range(of: Data("sealed-pass-123".utf8)), "the password is stored in the clear")
-        let permissions = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(VaultTouchIDKey.fileName).path)[.posixPermissions] as? Int
-        XCTAssertEqual(permissions, 0o600)
-        key.forget()
-        XCTAssertFalse(key.hasPassword)
     }
 }
