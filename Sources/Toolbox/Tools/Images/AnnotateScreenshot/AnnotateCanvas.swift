@@ -28,6 +28,9 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         case cropNew(start: CGPoint)
         case cropMove(original: CGRect, start: CGPoint)
         case cropHandle(AnnotateGeometry.Handle, original: CGRect)
+        case pixelRect(start: CGPoint, current: CGPoint)
+        case pixelFreeform(points: [CGPoint])
+        case pixelMove(start: CGPoint, initialOffset: CGSize)
     }
 
     private var gesture: Gesture?
@@ -53,6 +56,15 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     deinit { observer.map(NotificationCenter.default.removeObserver) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, !(window.firstResponder is AnnotateTextView) else { return }
+            window.makeFirstResponder(self)
+        }
+    }
 
     func refresh() {
         // The editor goes away when something else (a tool change, saving) ended the typing.
@@ -121,14 +133,61 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         ctx.clip(to: frame)
         ctx.translateBy(x: origin.x, y: origin.y)
         ctx.scaleBy(x: scale, y: scale)
-        AnnotateRenderer.draw(image: doc.image, annotations: doc.annotations, blurs: model.blurs, in: ctx, scale: scale, baseIsFlipped: true, skipping: model.editingID)
+        AnnotateRenderer.draw(image: doc.image, annotations: doc.annotations, blurs: model.blurs, in: ctx, scale: scale,
+                              baseIsFlipped: true, skipping: model.editingID, floating: model.floatingOverlay)
         ctx.restoreGState()
 
         NSColor.white.withAlphaComponent(0.12).setStroke()
         NSBezierPath(rect: frame.insetBy(dx: -0.5, dy: -0.5)).stroke()
 
         if let crop = model.cropRect, model.tool == .crop { drawCrop(crop, frame: frame) }
+        if let shape = activePixelSelectionShape { drawPixelSelection(shape) }
         if model.tool != .crop, let a = model.selected, model.editingID != a.id { drawSelection(of: a) }
+    }
+
+    private var activePixelSelectionShape: PixelSelectionShape? {
+        switch gesture {
+        case .pixelRect(let start, let current):
+            let r = AnnotateGeometry.rect(from: start, to: current)
+            return r.width > 0 || r.height > 0 ? .rectangle(r) : nil
+        case .pixelFreeform(let points):
+            return points.count >= 2 ? .freeform(points) : nil
+        default:
+            return model.pixelSelection?.currentShape
+        }
+    }
+
+    private func drawPixelSelection(_ shape: PixelSelectionShape) {
+        let path = NSBezierPath()
+        switch shape {
+        case .rectangle(let rect):
+            path.appendRect(toView(rect))
+        case .freeform(let points):
+            guard let first = points.first else { return }
+            path.move(to: toView(first))
+            for pt in points.dropFirst() { path.line(to: toView(pt)) }
+            path.close()
+        }
+        // High-contrast double dashed outline (white under, dark/accent dashes on top) so it reads on any background.
+        path.lineWidth = 1.5
+        NSColor.white.withAlphaComponent(0.95).setStroke()
+        path.stroke()
+        path.setLineDash([5, 4], count: 2, phase: 0)
+        NSColor.black.withAlphaComponent(0.85).setStroke()
+        path.stroke()
+
+        let box = shape.bounds
+        let area = toView(box)
+        guard area.width >= 8, area.height >= 8 else { return }
+        let label = NSAttributedString(string: "\(Int(box.width.rounded())) × \(Int(box.height.rounded()))", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white,
+        ])
+        let size = label.size()
+        let pill = CGRect(x: area.midX - size.width / 2 - 7, y: min(area.maxY + 8, bounds.height - size.height - 8),
+                          width: size.width + 14, height: size.height + 6)
+        NSColor.black.withAlphaComponent(0.7).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+        label.draw(at: CGPoint(x: pill.minX + 7, y: pill.minY + 3))
     }
 
     private func drawSelection(of a: Annotation) {
@@ -202,6 +261,27 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         model.commitEditing()
         let point = toImage(convert(event.locationInWindow, from: nil))
         let tool = model.tool
+
+        if let sel = model.pixelSelection {
+            if sel.currentShape.contains(point) {
+                model.beginMovingPixelSelection()
+                gesture = .pixelMove(start: point, initialOffset: model.pixelSelection?.offset ?? .zero)
+                return
+            }
+            model.commitPixelSelection()
+        }
+        if tool == .rectSelect {
+            let start = clamped(point)
+            gesture = .pixelRect(start: start, current: start)
+            needsDisplay = true
+            return
+        }
+        if tool == .freeformSelect {
+            gesture = .pixelFreeform(points: [clamped(point)])
+            needsDisplay = true
+            return
+        }
+
         model.beginEdit()
 
         if tool == .crop {
@@ -303,16 +383,53 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
             model.setCrop(moved)
         case .cropHandle(let handle, let original):
             model.setCrop(AnnotateGeometry.resized(original, handle: handle, to: clamped(point)))
+        case .pixelRect(let start, _):
+            let end = clamped(point)
+            let next = constrain ? clamped(AnnotateGeometry.constrained(end, from: start, for: .rectSelect)) : end
+            self.gesture = .pixelRect(start: start, current: next)
+            needsDisplay = true
+        case .pixelFreeform(var points):
+            let p = clamped(point)
+            if let last = points.last, hypot(p.x - last.x, p.y - last.y) * placement.scale < 1.5 { return }
+            points.append(p)
+            self.gesture = .pixelFreeform(points: points)
+            needsDisplay = true
+        case .pixelMove(let start, let initialOffset):
+            let offset = CGSize(width: initialOffset.width + point.x - start.x, height: initialOffset.height + point.y - start.y)
+            model.movePixelSelection(toOffset: offset)
         }
     }
 
     override func mouseUp(with event: NSEvent) {
+        let finished = gesture
+        gesture = nil
+        switch finished {
+        case .pixelRect(let start, let current):
+            let rect = AnnotateGeometry.rect(from: start, to: current)
+            if rect.width * placement.scale >= 3, rect.height * placement.scale >= 3 {
+                model.setPixelSelection(.rectangle(rect))
+            } else {
+                needsDisplay = true
+            }
+            return
+        case .pixelFreeform(let points):
+            let shape = PixelSelectionShape.freeform(points)
+            if points.count >= 3, shape.bounds.width * placement.scale >= 3, shape.bounds.height * placement.scale >= 3 {
+                model.setPixelSelection(shape)
+            } else {
+                needsDisplay = true
+            }
+            return
+        case .pixelMove:
+            return
+        default:
+            break
+        }
         defer {
-            gesture = nil
             // A text being typed keeps its undo step open until the typing ends.
             if model.editingID == nil { model.endEdit() }
         }
-        guard case .create(let id, let tool, _)? = gesture, let a = model.annotations.first(where: { $0.id == id }) else { return }
+        guard case .create(let id, let tool, _)? = finished, let a = model.annotations.first(where: { $0.id == id }) else { return }
         // A box or line too small to be on purpose is a stray click.
         let size = hypot(a.end.x - a.start.x, a.end.y - a.start.y) * placement.scale
         if size < 3 || (tool.isBox && (a.box.width * placement.scale < 3 || a.box.height * placement.scale < 3)) {
@@ -361,6 +478,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
             if let h = AnnotateGeometry.handle(at: point, in: AnnotateGeometry.handles(of: crop), radius: pixels(9)) { return Self.cursor(for: h) }
             return crop.contains(point) && model.cropChanged ? .openHand : .crosshair
         }
+        if let sel = model.pixelSelection, sel.currentShape.contains(point) { return .openHand }
         if let a = model.selected, let h = AnnotateGeometry.handle(at: point, in: AnnotateGeometry.handles(of: a), radius: pixels(9)) {
             return Self.cursor(for: h)
         }

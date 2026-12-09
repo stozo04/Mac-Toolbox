@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.18.1"
+    static let current = "0.19.0"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,11 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.19.0", date: "2026-12-09", changes: [
+            .init(kind: .new, text: "Annotate Screenshot: added MS Paint-style Free-Form Select (F) and Rectangle Select (M) to cut, copy, paste, move, or erase parts of a screenshot."),
+            .init(kind: .new, text: "Annotate Screenshot: added a New / Clear button (⌘N) next to Delete with a confirmation prompt to clear the current image and return to the upload screen."),
+            .init(kind: .improved, text: "Annotate Screenshot: hovering toolbar icons explains what each does, and the empty screen shows a centered Upload, Paste, and Drop box (PNG, JPG, JPEG, HEIC, WebP)."),
+        ]),
         Release(version: "0.18.1", date: "2026-12-07", changes: [
             .init(kind: .fixed, text: "Record Screen: Chrome's hidden full-screen toolbar overlays no longer show as duplicate \"Untitled\" windows or make tiny recordings, and full-screen Chrome windows record without black bars."),
             .init(kind: .fixed, text: "Record Screen: the window list now refreshes automatically when you return to Toolbox after popping out a tab or opening a window, and looks up the live window right before recording starts."),
