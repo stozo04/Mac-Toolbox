@@ -414,8 +414,8 @@ final class AnnotateScreenshotModel {
 
     func redo() {
         commitEditing()
-        commitPixelSelection()
         guard let next = redoStack.popLast(), let current = document else { return }
+        commitPixelSelection()
         undoStack.append(current)
         restore(next)
     }
