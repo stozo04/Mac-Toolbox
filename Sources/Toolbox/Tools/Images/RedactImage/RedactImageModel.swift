@@ -4,7 +4,7 @@ import Observation
 @MainActor @Observable
 final class RedactImageModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = RedactImageModel()
+    static let shared = RedactImageModel().preparingForQuit()
 
     enum Status: BatchStatus {
         case ready

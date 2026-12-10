@@ -4,7 +4,7 @@ import Observation
 @MainActor @Observable
 final class BeautifyScreenshotModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = BeautifyScreenshotModel()
+    static let shared = BeautifyScreenshotModel().preparingForQuit()
 
     enum Status: BatchStatus {
         /// Reading the screenshot's size; it can't be previewed yet.

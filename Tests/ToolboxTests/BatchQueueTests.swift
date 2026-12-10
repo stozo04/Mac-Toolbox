@@ -542,4 +542,144 @@ final class BatchQueueTests: XCTestCase {
         try await waitUntil(timeout: .seconds(30), "the run ends") { !model.isRunning }
         XCTAssertEqual(model.items.first?.isFailed, true, "an empty file is not a video that can be muted")
     }
+
+    // MARK: Quit
+
+    private func answerToQuit(_ preparation: QuitPreparation, file: StaticString = #filePath, line: UInt = #line) async throws -> Bool {
+        var answer: Bool?
+        let reply = preparation.terminateReply { answer = $0 }
+        XCTAssertEqual(reply, .terminateLater, file: file, line: line)
+        try await waitUntil("the quit was answered", file: file, line: line) { answer != nil }
+        return try XCTUnwrap(answer, file: file, line: line)
+    }
+
+    private func startCancellableRun() -> Locked<Bool> {
+        let started = Locked(false)
+        queue.run { job, folder, _ in
+            let partial = folder.appendingPathComponent("\(job.name).part")
+            try Data("partial".utf8).write(to: partial)
+            let (held, release) = AsyncStream<Void>.makeStream()
+            started.update { $0 = true }
+            await withTaskCancellationHandler {
+                for await _ in held {}
+            } onCancel: {
+                release.finish()
+            }
+            try? FileManager.default.removeItem(at: partial)
+            throw CancellationError()
+        }
+        return started
+    }
+
+    func testQuittingWhileIdleAllowsQuitAtOnce() {
+        let preparation = QuitPreparation()
+        queue.prepareForQuit(in: preparation)
+
+        XCTAssertEqual(preparation.terminateReply { _ in XCTFail("should quit immediately without waiting") }, .terminateNow)
+    }
+
+    func testQuittingDuringARunCancelsItRemovesItsEmptyFolderAndAllowsQuit() async throws {
+        let preparation = QuitPreparation()
+        queue.prepareForQuit(in: preparation)
+        add("a.job", "b.job")
+        let started = startCancellableRun()
+        try await waitUntil("the job started writing") { started.value }
+        let folder = try XCTUnwrap(queue.folder)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+
+        let mayQuit = try await answerToQuit(preparation)
+
+        XCTAssertTrue(mayQuit)
+        XCTAssertFalse(queue.isRunning)
+        XCTAssertNil(queue.folder)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
+        XCTAssertEqual(queue.items.map(\.status), [.waiting, .waiting])
+        XCTAssertEqual(preparation.terminateReply { _ in }, .terminateNow, "an idle queue has nothing to do before quitting")
+    }
+
+    func testQuittingDuringARunKeepsAFolderHoldingEarlierResults() async throws {
+        let preparation = QuitPreparation()
+        queue.prepareForQuit(in: preparation)
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+        try bench.finish("a.job")
+        try await waitUntilIdle()
+
+        add("b.job")
+        let started = startCancellableRun()
+        try await waitUntil("the second job started writing") { started.value }
+        let folder = try XCTUnwrap(queue.folder)
+
+        let mayQuit = try await answerToQuit(preparation)
+
+        XCTAssertTrue(mayQuit)
+        XCTAssertFalse(queue.isRunning)
+        XCTAssertEqual(queue.folder, folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["a.job"])
+        XCTAssertEqual(queue.items.map(\.status), [.done("saved a.job"), .waiting])
+    }
+
+    func testQuittingAfterClearingDuringARunStillRemovesTheEmptyFolder() async throws {
+        let preparation = QuitPreparation()
+        queue.prepareForQuit(in: preparation)
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+        let folder = try XCTUnwrap(queue.folder)
+
+        queue.clear()
+        var answer: Bool?
+        XCTAssertEqual(preparation.terminateReply { answer = $0 }, .terminateLater)
+        try bench.fail("a.job", with: CancellationError())
+        try await waitUntil("the quit was answered") { answer != nil }
+
+        XCTAssertEqual(answer, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
+    }
+
+    func testQuittingNeverRefusesEvenWhenARunOutlastsItsPatience() async throws {
+        let preparation = QuitPreparation()
+        queue.prepareForQuit(in: preparation, patience: .milliseconds(50))
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+
+        let mayQuit = try await answerToQuit(preparation)
+
+        XCTAssertTrue(mayQuit)
+        try bench.fail("a.job", with: CancellationError())
+        try await waitUntilIdle()
+    }
+
+    func testPreparingAModelForQuitRegistersItsQueue() async throws {
+        let preparation = QuitPreparation()
+        let model = MuteVideoModel(outputParent: output).preparingForQuit(in: preparation)
+        XCTAssertEqual(preparation.terminateReply { _ in XCTFail("idle model should quit immediately") }, .terminateNow)
+
+        let clip = file("clip.mov")
+        try Data().write(to: clip)
+        model.add([clip])
+        let started = Locked(false)
+        model.queue.run { _, _, _ in
+            let (held, release) = AsyncStream<Void>.makeStream()
+            started.update { $0 = true }
+            await withTaskCancellationHandler {
+                for await _ in held {}
+            } onCancel: {
+                release.finish()
+            }
+            throw CancellationError()
+        }
+        try await waitUntil("model run started") { started.value }
+        let folder = try XCTUnwrap(model.folder)
+
+        let mayQuit = try await answerToQuit(preparation)
+
+        XCTAssertTrue(mayQuit)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertNil(model.folder)
+    }
 }

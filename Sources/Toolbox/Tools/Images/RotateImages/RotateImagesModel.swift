@@ -4,7 +4,7 @@ import Observation
 @MainActor @Observable
 final class RotateImagesModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = RotateImagesModel()
+    static let shared = RotateImagesModel().preparingForQuit()
 
     enum Status: BatchStatus {
         case waiting

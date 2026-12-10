@@ -3,7 +3,7 @@ import Observation
 
 @MainActor @Observable
 final class ExtractAudioModel: BatchQueueModel {
-    static let shared = ExtractAudioModel()
+    static let shared = ExtractAudioModel().preparingForQuit()
     static let outputFolderName = "Toolbox Extracted Audio"
 
     enum Status: BatchStatus {

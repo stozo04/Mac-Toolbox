@@ -36,7 +36,7 @@ final class BatchQueue<Item: BatchItem> {
 
     @ObservationIgnored private let tool: BatchTool
     @ObservationIgnored private let outputParent: URL?
-    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var activeTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private var phase = UUID()
 
@@ -78,7 +78,7 @@ final class BatchQueue<Item: BatchItem> {
     }
 
     func clear() {
-        task?.cancel()
+        activeTasks.values.forEach { $0.cancel() }
         runID = UUID()
         phase = UUID()
         items = []
@@ -130,14 +130,14 @@ final class BatchQueue<Item: BatchItem> {
         isRunning = true
         let run = UUID()
         runID = run
-        task = Task { [weak self] in
+        activeTasks[run] = Task { [weak self] in
             guard let self else { return }
             await process(ids, in: run, into: folder, failureContext: failureContext, work: work)
         }
         return true
     }
 
-    func cancel() { task?.cancel() }
+    func cancel() { activeTasks[runID]?.cancel() }
 
     private func outputFolder() -> URL? {
         do {
@@ -154,6 +154,7 @@ final class BatchQueue<Item: BatchItem> {
     }
 
     private func process(_ ids: [UUID], in run: UUID, into folder: URL, failureContext: [String: String], work: @escaping Work) async {
+        defer { activeTasks.removeValue(forKey: run) }
         for id in ids {
             if Task.isCancelled || runID != run { break }
             guard let item = item(id) else { continue }
@@ -203,6 +204,28 @@ final class BatchQueue<Item: BatchItem> {
         update(id) { $0.status = status }
     }
 
+    // MARK: Quit
+
+    nonisolated static var quitSlack: TimeInterval { 1 }
+    nonisolated static var quitPatience: Duration { .seconds(Shell.secondsFromTerminateToKill + quitSlack) }
+
+    /// Cancels any running batch on quit and waits briefly so its end-of-run cleanup can remove an empty folder.
+    func prepareForQuit(in preparation: QuitPreparation, patience: Duration = quitPatience) {
+        preparation.add(patience: patience, mayQuitUnfinished: { true }) { [weak self] in
+            self?.stopForQuit()
+        }
+    }
+
+    private func stopForQuit() -> Task<Bool, Never>? {
+        guard !activeTasks.isEmpty else { return nil }
+        let running = Array(activeTasks.values)
+        running.forEach { $0.cancel() }
+        return Task {
+            for task in running { await task.value }
+            return true
+        }
+    }
+
     // MARK: Finder
 
     func reveal(_ url: URL) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -228,4 +251,9 @@ extension BatchQueueModel {
     func cancel() { queue.cancel() }
     func reveal(_ url: URL) { queue.reveal(url) }
     func revealFolder() { queue.revealFolder() }
+
+    func preparingForQuit(in preparation: QuitPreparation? = nil) -> Self {
+        queue.prepareForQuit(in: preparation ?? .shared)
+        return self
+    }
 }
