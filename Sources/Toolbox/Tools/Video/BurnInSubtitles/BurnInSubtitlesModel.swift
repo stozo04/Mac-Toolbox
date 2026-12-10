@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class BurnInSubtitlesModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = BurnInSubtitlesModel()
+    static let shared = BurnInSubtitlesModel().preparingForQuit()
 
     enum Source: String, CaseIterable, Identifiable {
         case file = "Subtitle File", transcribe = "Transcribe Automatically"

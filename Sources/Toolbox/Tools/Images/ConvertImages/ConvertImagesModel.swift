@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class ConvertImagesModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = ConvertImagesModel()
+    static let shared = ConvertImagesModel().preparingForQuit()
 
     enum Status: BatchStatus {
         case waiting

@@ -4,7 +4,7 @@ import Observation
 @MainActor @Observable
 final class RemoveBackgroundModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = RemoveBackgroundModel()
+    static let shared = RemoveBackgroundModel().preparingForQuit()
 
     enum Status: BatchStatus {
         case waiting

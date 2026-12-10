@@ -4,7 +4,7 @@ import Observation
 @MainActor @Observable
 final class CompressImagesModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = CompressImagesModel()
+    static let shared = CompressImagesModel().preparingForQuit()
 
     enum Status: BatchStatus {
         case waiting

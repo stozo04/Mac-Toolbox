@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class VideoToGifModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = VideoToGifModel()
+    static let shared = VideoToGifModel().preparingForQuit()
 
     enum Status: BatchStatus {
         case waiting

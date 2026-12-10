@@ -4,7 +4,7 @@ import Observation
 @MainActor @Observable
 final class BlurFacesModel: BatchQueueModel {
     /// Shared so the queue survives switching to another tool and back.
-    static let shared = BlurFacesModel()
+    static let shared = BlurFacesModel().preparingForQuit()
 
     enum Status: BatchStatus {
         /// Looking for faces; the photo can't be previewed yet.
