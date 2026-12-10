@@ -139,10 +139,10 @@ final class VaultDoor: @unchecked Sendable {
         return await inTurn { await self.closeVolume(waitedForOwnOpenFiles: waitedForOwnOpenFiles) }
     }
 
-    func startLock() -> PendingLock {
+    func startLock(waitedForOwnOpenFiles: Bool = false) -> PendingLock {
         let pending = PendingLock()
         pending.task = Task.detached { [self] in
-            let outcome = await lock()
+            let outcome = await lock(waitedForOwnOpenFiles: waitedForOwnOpenFiles)
             pending.settle(outcome)
             return outcome
         }

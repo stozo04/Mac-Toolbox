@@ -41,8 +41,11 @@ extension VaultModel {
     func watchSystem() -> [NSObjectProtocol] {
         var observers: [NSObjectProtocol] = []
         let workspace = NSWorkspace.shared.notificationCenter
-        observers.append(workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.lockBeforeSleep() }
+        // Delivered with queue: nil so sleep waits for lockBeforeSleep and the callback runs outside
+        // DispatchQueue.main, letting waitForOwnOpenFilesBeforeSleep drain AVFoundation's main-queue cleanup.
+        observers.append(workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
+            let lock = { MainActor.assumeIsolated { self?.lockBeforeSleep() } }
+            if Thread.isMainThread { lock() } else { DispatchQueue.main.sync(execute: lock) }
         })
         observers.append(DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.lockBecauseTheScreenLocked() }
@@ -95,6 +98,19 @@ extension VaultModel {
             guard disk.hasOpenFileInThisProcess else { break }
             try? await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    /// Runs the main run loop in `.default` mode while this process still holds a file on the vault,
+    /// returning how long it waited so `lockBeforeSleep` stays within `door.bounds.lock`.
+    func waitForOwnOpenFilesBeforeSleep() -> TimeInterval {
+        guard door.bounds.openFileRelease > 0, disk.hasOpenFileInThisProcess else { return 0 }
+        let started = ContinuousClock.now
+        let deadline = started + .seconds(door.bounds.openFileRelease)
+        while disk.hasOpenFileInThisProcess, ContinuousClock.now < deadline {
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.025)) }
+        }
+        let elapsed = ContinuousClock.now - started
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
     }
 
     func rememberForTouchID(_ password: String) {
