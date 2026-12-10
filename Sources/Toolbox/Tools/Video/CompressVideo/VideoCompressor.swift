@@ -115,6 +115,7 @@ enum VideoCompressor {
         let output = BatchFiles.uniqueURL(in: folder, name: outputBase(for: source), ext: "mp4")
 
         return try await runAttempts(source: source, output: output) { plain, reloadAsset in
+            try Task.checkCancellation()
             if reloadAsset {
                 progress(0)
                 do {
@@ -290,10 +291,12 @@ enum VideoCompressor {
             let first = !isCancelled
             isCancelled = true
             let waiting = gates
+            if first {
+                reader.cancelReading()
+                writer.cancelWriting()
+            }
             lock.unlock()
             guard first else { return }
-            reader.cancelReading()
-            writer.cancelWriting()
             waiting.forEach { $0.open() }
             settled.open()
         }
@@ -301,14 +304,6 @@ enum VideoCompressor {
         private func finishCancelling() async {
             cancel()
             await withCheckedContinuation { settled.hold($0) }
-        }
-
-        private func register(_ gate: Gate) {
-            lock.lock()
-            gates.append(gate)
-            let cancelled = isCancelled
-            lock.unlock()
-            if cancelled { gate.open() }
         }
 
         init(source: Source, size: CGSize, resized: Bool, bitrate: Int,
@@ -414,6 +409,7 @@ enum VideoCompressor {
         }
 
         func run(progress: @escaping @Sendable (Double) -> Void) async throws {
+            try Task.checkCancellation()
             guard writer.startWriting() else { throw StartFailure(underlying: .cannotWrite(writer.error)) }
             guard reader.startReading() else {
                 writer.cancelWriting()
@@ -421,9 +417,11 @@ enum VideoCompressor {
             }
             writer.startSession(atSourceTime: .zero)
 
+            let videoQueue = DispatchQueue(label: "compress.video")
+            let audioQueue = DispatchQueue(label: "compress.audio")
             await withTaskCancellationHandler {
-                async let pictureDone: Void = pump(video, queue: DispatchQueue(label: "compress.video"), progress: progress)
-                async let soundDone: Void = pumpSound()
+                async let pictureDone: Void = pump(video, queue: videoQueue, progress: progress)
+                async let soundDone: Void = pumpSound(queue: audioQueue)
                 _ = await (pictureDone, soundDone)
             } onCancel: {
                 cancel()
@@ -431,6 +429,8 @@ enum VideoCompressor {
 
             if Task.isCancelled || writer.status == .cancelled {
                 await finishCancelling()
+                await drain(videoQueue)
+                if audio != nil { await drain(audioQueue) }
                 throw CancellationError()
             }
             if reader.status == .failed {
@@ -443,17 +443,30 @@ enum VideoCompressor {
             progress(1)
         }
 
-        private func pumpSound() async {
+        private func drain(_ queue: DispatchQueue) async {
+            await withCheckedContinuation { continuation in
+                queue.async { continuation.resume() }
+            }
+        }
+
+        private func pumpSound(queue: DispatchQueue) async {
             guard let audio else { return }
-            await pump(audio, queue: DispatchQueue(label: "compress.audio"), progress: nil)
+            await pump(audio, queue: queue, progress: nil)
         }
 
         /// Moves samples from reader to writer until the reader runs dry or something stops.
         private func pump(_ lane: Lane, queue: DispatchQueue, progress: (@Sendable (Double) -> Void)?) async {
             var reported = 0.0
             let gate = Gate()
-            register(gate)
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                // Hold the lock across requestMediaDataWhenReady so cancel() cannot put the input into a terminal state first.
+                lock.lock()
+                if isCancelled || writer.status != .writing {
+                    lock.unlock()
+                    done.resume()
+                    return
+                }
+                gates.append(gate)
                 gate.hold(done)
                 var finished = false
                 lane.input.requestMediaDataWhenReady(on: queue) { [writer, duration] in
@@ -470,6 +483,7 @@ enum VideoCompressor {
                         }
                     }
                 }
+                lock.unlock()
             }
         }
     }

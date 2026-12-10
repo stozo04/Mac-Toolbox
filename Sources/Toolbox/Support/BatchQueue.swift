@@ -34,9 +34,14 @@ final class BatchQueue<Item: BatchItem> {
     private(set) var folder: URL?
     var notice: String?
 
+    private struct ActiveRun {
+        let task: Task<Void, Never>
+        let folder: URL
+    }
+
     @ObservationIgnored private let tool: BatchTool
     @ObservationIgnored private let outputParent: URL?
-    @ObservationIgnored private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeRuns: [UUID: ActiveRun] = [:]
     @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private var phase = UUID()
 
@@ -78,7 +83,7 @@ final class BatchQueue<Item: BatchItem> {
     }
 
     func clear() {
-        activeTasks.values.forEach { $0.cancel() }
+        activeRuns.values.forEach { $0.task.cancel() }
         runID = UUID()
         phase = UUID()
         items = []
@@ -106,7 +111,8 @@ final class BatchQueue<Item: BatchItem> {
         @MainActor func detached<Output>(showing status: Item.QueueStatus,
                                          _ work: @escaping @Sendable () throws -> Output) async throws -> Output {
             set(status)
-            return try await Task.detached(priority: .userInitiated, operation: work).value
+            let child = Task.detached(priority: .userInitiated, operation: work)
+            return try await withTaskCancellationHandler { try await child.value } onCancel: { child.cancel() }
         }
 
         @MainActor func progress(_ status: @escaping @Sendable (Double) -> Item.QueueStatus) -> @Sendable (Double) -> Void {
@@ -130,14 +136,15 @@ final class BatchQueue<Item: BatchItem> {
         isRunning = true
         let run = UUID()
         runID = run
-        activeTasks[run] = Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
             await process(ids, in: run, into: folder, failureContext: failureContext, work: work)
         }
+        activeRuns[run] = ActiveRun(task: task, folder: folder)
         return true
     }
 
-    func cancel() { activeTasks[runID]?.cancel() }
+    func cancel() { activeRuns[runID]?.task.cancel() }
 
     private func outputFolder() -> URL? {
         do {
@@ -154,7 +161,7 @@ final class BatchQueue<Item: BatchItem> {
     }
 
     private func process(_ ids: [UUID], in run: UUID, into folder: URL, failureContext: [String: String], work: @escaping Work) async {
-        defer { activeTasks.removeValue(forKey: run) }
+        defer { activeRuns.removeValue(forKey: run) }
         for id in ids {
             if Task.isCancelled || runID != run { break }
             guard let item = item(id) else { continue }
@@ -209,21 +216,24 @@ final class BatchQueue<Item: BatchItem> {
     nonisolated static var quitSlack: TimeInterval { 1 }
     nonisolated static var quitPatience: Duration { .seconds(Shell.secondsFromTerminateToKill + quitSlack) }
 
-    /// Cancels any running batch on quit and waits briefly so its end-of-run cleanup can remove an empty folder.
+    /// Cancels any running batch once quitting is confirmed, and removes any empty folder even if work outlasts patience.
     func prepareForQuit(in preparation: QuitPreparation, patience: Duration = quitPatience) {
-        preparation.add(patience: patience, mayQuitUnfinished: { true }) { [weak self] in
+        preparation.addCleanup(patience: patience, onTimeout: { [weak self] in self?.removeEmptyActiveFolders() }) { [weak self] in
             self?.stopForQuit()
         }
     }
 
-    private func stopForQuit() -> Task<Bool, Never>? {
-        guard !activeTasks.isEmpty else { return nil }
-        let running = Array(activeTasks.values)
+    private func stopForQuit() -> Task<Void, Never>? {
+        guard !activeRuns.isEmpty else { return nil }
+        let running = activeRuns.values.map(\.task)
         running.forEach { $0.cancel() }
         return Task {
             for task in running { await task.value }
-            return true
         }
+    }
+
+    private func removeEmptyActiveFolders() {
+        for run in activeRuns.values { removeIfEmpty(run.folder) }
     }
 
     // MARK: Finder

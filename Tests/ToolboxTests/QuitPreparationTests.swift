@@ -93,4 +93,69 @@ final class QuitPreparationTests: XCTestCase {
         delegate.quitPreparation = QuitPreparation()
         XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateNow)
     }
+
+    func testCleanupsDoNotRunWhenAStepRefusesQuit() async throws {
+        let preparation = QuitPreparation()
+        var cleanupRan = false
+        preparation.add(patience: .seconds(60)) { Task { false } }
+        preparation.addCleanup(patience: .seconds(60)) {
+            cleanupRan = true
+            return Task {}
+        }
+        var answer: Bool?
+
+        XCTAssertEqual(preparation.terminateReply { answer = $0 }, .terminateLater)
+        try await waitUntil("the quit was answered") { answer != nil }
+
+        XCTAssertEqual(answer, false)
+        XCTAssertFalse(cleanupRan)
+    }
+
+    func testCleanupsRunAfterStepsAgreeToQuit() async throws {
+        let (held, release) = AsyncStream<Void>.makeStream()
+        addTeardownBlock { release.finish() }
+        let preparation = QuitPreparation()
+        var order: [String] = []
+        var answer: Bool?
+        preparation.add(patience: .seconds(60)) {
+            Task {
+                order.append("step")
+                return true
+            }
+        }
+        preparation.addCleanup(patience: .seconds(60)) {
+            order.append("cleanup-start")
+            return Task {
+                for await _ in held {}
+                order.append("cleanup-end")
+            }
+        }
+
+        XCTAssertEqual(preparation.terminateReply { answer = $0 }, .terminateLater)
+        try await waitUntil("cleanup began") { order == ["step", "cleanup-start"] }
+        try await pause(for: .milliseconds(50), because: "quit must wait for the cleanup to finish")
+        XCTAssertNil(answer)
+
+        release.finish()
+        try await waitUntil("the quit was answered") { answer != nil }
+        XCTAssertEqual(answer, true)
+        XCTAssertEqual(order, ["step", "cleanup-start", "cleanup-end"])
+    }
+
+    func testACleanupThatOutlastsItsPatienceRunsOnTimeoutAndStillQuits() async throws {
+        let (held, release) = AsyncStream<Void>.makeStream()
+        addTeardownBlock { release.finish() }
+        let preparation = QuitPreparation()
+        var timedOut = false
+        var answer: Bool?
+        preparation.addCleanup(patience: .milliseconds(50), onTimeout: { timedOut = true }) {
+            Task { for await _ in held {} }
+        }
+
+        XCTAssertEqual(preparation.terminateReply { answer = $0 }, .terminateLater)
+        try await waitUntil("the quit was answered") { answer != nil }
+
+        XCTAssertEqual(answer, true)
+        XCTAssertTrue(timedOut)
+    }
 }

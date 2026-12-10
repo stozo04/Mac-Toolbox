@@ -640,18 +640,63 @@ final class BatchQueueTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
     }
 
-    func testQuittingNeverRefusesEvenWhenARunOutlastsItsPatience() async throws {
+    func testQuittingRemovesEmptyFolderEvenWhenARunOutlastsItsPatience() async throws {
         let preparation = QuitPreparation()
         queue.prepareForQuit(in: preparation, patience: .milliseconds(50))
         add("a.job")
         start()
         try await waitUntilWorking(on: "a.job")
+        let folder = try XCTUnwrap(queue.folder)
 
         let mayQuit = try await answerToQuit(preparation)
 
         XCTAssertTrue(mayQuit)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertNil(queue.folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: output.path), [])
         try bench.fail("a.job", with: CancellationError())
         try await waitUntilIdle()
+    }
+
+    func testQuittingKeepsEarlierResultsEvenWhenARunOutlastsItsPatience() async throws {
+        let preparation = QuitPreparation()
+        queue.prepareForQuit(in: preparation, patience: .milliseconds(50))
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+        try bench.finish("a.job")
+        try await waitUntilIdle()
+        add("b.job")
+        start()
+        try await waitUntilWorking(on: "b.job")
+        let folder = try XCTUnwrap(queue.folder)
+
+        let mayQuit = try await answerToQuit(preparation)
+
+        XCTAssertTrue(mayQuit)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["a.job"])
+        try bench.fail("b.job", with: CancellationError())
+        try await waitUntilIdle()
+    }
+
+    func testARefusedQuitLeavesARunningBatchAlone() async throws {
+        let preparation = QuitPreparation()
+        preparation.add(patience: .seconds(60)) { Task { false } }
+        queue.prepareForQuit(in: preparation)
+        add("a.job")
+        start()
+        try await waitUntilWorking(on: "a.job")
+        let folder = try XCTUnwrap(queue.folder)
+
+        let mayQuit = try await answerToQuit(preparation)
+
+        XCTAssertFalse(mayQuit)
+        XCTAssertTrue(queue.isRunning)
+        XCTAssertEqual(queue.folder, folder)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        try bench.finish("a.job")
+        try await waitUntilIdle()
+        XCTAssertEqual(queue.items.map(\.status), [.done("saved a.job")])
     }
 
     func testPreparingAModelForQuitRegistersItsQueue() async throws {
