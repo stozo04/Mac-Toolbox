@@ -1,10 +1,11 @@
+import AVFoundation
 import XCTest
 @testable import Toolbox
 
 /// The model on top of the door: what the owner sees when the vault locks, the Mac sleeps or the app quits.
 @MainActor
 final class VaultLockingTests: XCTestCase {
-    private static let shortBounds = VaultDoor.Bounds(attach: 60, lockStep: 0.3, stopGrace: 0.1)
+    private static let shortBounds = VaultDoor.Bounds(attach: 60, lockStep: 0.3, openFileRelease: 0, stopGrace: 0.1)
     private var dir: URL!
 
     override func setUp() async throws {
@@ -273,6 +274,68 @@ final class VaultLockingTests: XCTestCase {
         XCTAssertEqual(model.phase, .locked, "the library was back on screen while the Mac went to sleep")
     }
 
+    func testSleepWhileAVideoPlaysEjectsCleanlyWithoutAForcedDetach() throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let stand = DoorStandIn()
+        let (model, clip) = try awaitOnMainRunLoop {
+            let model = try await self.makeOpenVault("sleep-video", stand: stand,
+                                                     bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
+            let clip = try await VaultTestMedia.video(at: model.root.appendingPathComponent("clip.mov"), seconds: 5)
+            return (model, clip)
+        }
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = VaultPlayerHostView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        window.contentView = host
+        defer {
+            host.tearDown()
+            window.contentView = nil
+            window.close()
+        }
+        autoreleasepool {
+            let player = AVPlayer(url: clip)
+            model.player = player
+            model.releasePlayerView = { [weak host] in host?.tearDown() }
+            host.attach(player)
+            player.play()
+        }
+        try runMainLoopUntil("AVPlayer opened the video on the vault") { model.disk.hasOpenFileInThisProcess }
+
+        model.lockBeforeSleep()
+        try runMainLoopUntil("the sleep lock has settled") { !model.isLocking }
+
+        XCTAssertFalse(model.disk.isOpen)
+        XCTAssertEqual(model.door.state, .closed)
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertEqual(stand.steps.value, ["attach", "eject"], "sleeping while a video played fell back to a forced detach")
+        XCTAssertEqual(sink.events.filter { $0.category == VaultLog.category }.map(\.message), [])
+    }
+
+    func testSleepStopsWaitingForAStuckOpenFileWithoutExceedingItsBound() async throws {
+        let stand = DoorStandIn()
+        let bounds = VaultDoor.Bounds(attach: 60, lockStep: 0.3, openFileRelease: 1.5, stopGrace: 0.1)
+        let model = try await makeOpenVault("sleep-stuck-file", stand: stand, bounds: bounds)
+        let file = model.root.appendingPathComponent("held.txt")
+        try Data("held open".utf8).write(to: file)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        XCTAssertTrue(model.disk.hasOpenFileInThisProcess)
+        stand.play("eject", as: .ignoresItsTimeLimit)
+        XCTAssertEqual(bounds.lock, 2.4, accuracy: 0.001)
+
+        let started = ContinuousClock.now
+        model.lockBeforeSleep()
+        let waited = ContinuousClock.now - started
+
+        XCTAssertGreaterThan(waited, .milliseconds(2300))
+        XCTAssertLessThan(waited, .milliseconds(3400), "sleep double-waited or exceeded door.bounds.lock when an open file stayed open")
+        XCTAssertEqual(stand.steps.value, ["attach", "eject"], "door did not proceed to eject once openFileRelease elapsed")
+    }
+
     // MARK: Quit
 
     func testQuittingLocksTheVaultThenLetsTheAppGo() async throws {
@@ -286,6 +349,82 @@ final class VaultLockingTests: XCTestCase {
         XCTAssertFalse(model.disk.isOpen)
         XCTAssertEqual(model.phase, .locked)
         XCTAssertEqual(preparation.terminateReply { _ in }, .terminateNow, "a locked vault has nothing to do before quitting")
+    }
+
+    func testQuittingWhileAVideoPlaysEjectsCleanlyWithoutAForcedDetach() async throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let stand = DoorStandIn()
+        let model = try await makeOpenVault("quit-video", stand: stand,
+                                            bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
+        let clip = try await VaultTestMedia.video(at: model.root.appendingPathComponent("clip.mov"), seconds: 5)
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = VaultPlayerHostView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        window.contentView = host
+        defer {
+            host.tearDown()
+            window.contentView = nil
+            window.close()
+        }
+        autoreleasepool {
+            let player = AVPlayer(url: clip)
+            model.player = player
+            model.releasePlayerView = { [weak host] in host?.tearDown() }
+            host.attach(player)
+            player.play()
+        }
+        try await waitUntil("AVPlayer opened the video on the vault") { model.disk.hasOpenFileInThisProcess }
+
+        let preparation = QuitPreparation()
+        model.quitGuard.prepare(in: preparation)
+        let mayQuit = try await answerToQuit(preparation)
+
+        XCTAssertTrue(mayQuit)
+        XCTAssertFalse(model.disk.isOpen)
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertEqual(stand.steps.value, ["attach", "eject"], "quitting while a video played fell back to a forced detach")
+        XCTAssertEqual(sink.events.filter { $0.category == VaultLog.category }.map(\.message), [])
+    }
+
+    func testLockingWhileAVideoPlaysEjectsCleanlyWithoutAForcedDetach() async throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let stand = DoorStandIn()
+        let model = try await makeOpenVault("lock-video", stand: stand,
+                                            bounds: VaultDoor.Bounds(lockStep: Self.roomForABusyMac))
+        let clip = try await VaultTestMedia.video(at: model.root.appendingPathComponent("clip.mov"), seconds: 5)
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = VaultPlayerHostView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        window.contentView = host
+        defer {
+            host.tearDown()
+            window.contentView = nil
+            window.close()
+        }
+        autoreleasepool {
+            let player = AVPlayer(url: clip)
+            model.player = player
+            model.releasePlayerView = { [weak host] in host?.tearDown() }
+            host.attach(player)
+            player.play()
+        }
+        try await waitUntil("AVPlayer opened the video on the vault") { model.disk.hasOpenFileInThisProcess }
+
+        await model.lock()
+
+        XCTAssertFalse(model.disk.isOpen)
+        XCTAssertEqual(model.door.state, .closed)
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertEqual(stand.steps.value, ["attach", "eject"], "locking while a video played fell back to a forced detach")
+        XCTAssertEqual(sink.events.filter { $0.category == VaultLog.category }.map(\.message), [])
     }
 
     func testQuittingDuringASlowUnlockStopsItAndLeavesNothingMounted() async throws {
@@ -459,6 +598,23 @@ final class VaultLockingTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private func awaitOnMainRunLoop<T>(_ work: @escaping @MainActor () async throws -> T) throws -> T {
+        var result: Result<T, Error>?
+        Task { @MainActor in
+            do { result = .success(try await work()) } catch { result = .failure(error) }
+        }
+        try runMainLoopUntil("async setup finished", timeout: 60) { result != nil }
+        return try XCTUnwrap(result).get()
+    }
+
+    private func runMainLoopUntil(_ reason: String, timeout: TimeInterval = 15, condition: () -> Bool) throws {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { XCTFail("Timed out waiting: \(reason)"); return }
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02)) }
+        }
+    }
 
     private func answerToQuit(_ preparation: QuitPreparation) async throws -> Bool {
         var answer: Bool?

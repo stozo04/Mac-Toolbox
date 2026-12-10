@@ -150,11 +150,14 @@ final class VaultSyncedPlayback {
         loads += 1
         if let timeObserver { timeObserver.player.removeTimeObserver(timeObserver.token) }
         timeObserver = nil
-        for player in players {
-            player.pause()
-            player.replaceCurrentItem(with: nil)
+        autoreleasepool {
+            for player in players {
+                player.currentItem?.asset.cancelLoading()
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+            }
+            players = []
         }
-        players = []
         lengthsLoad?.cancel()
         lengthsLoad = nil
         lengths = []

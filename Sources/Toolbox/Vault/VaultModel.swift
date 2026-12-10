@@ -22,6 +22,7 @@ final class VaultModel {
     private(set) var thumbnails: VaultThumbnails?
     private(set) var isLocking = false
     @ObservationIgnored var player: AVPlayer?
+    @ObservationIgnored var releasePlayerView: (() -> Void)?
     private(set) var searchState: SearchState = .off
     var query = "" {
         didSet { if query != oldValue { runQuery() } }
@@ -189,7 +190,8 @@ final class VaultModel {
             await checkingDownloads?.value
             await findingDuplicates?.value
             for task in readingLengths { await task.value }
-            settle(await door.lock())
+            await waitForOwnOpenFilesToClose()
+            settle(await door.lock(waitedForOwnOpenFiles: true))
         }
         lockInFlight = locking
         return locking
@@ -205,12 +207,6 @@ final class VaultModel {
         stopSearch()
         clearOpenState()
         if phase == .open || phase == .opening { phase = .locked }
-    }
-
-    private func releasePlayer() {
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
     }
 
     fileprivate func settle(_ outcome: VaultDoor.LockOutcome) {
@@ -618,8 +614,9 @@ extension VaultModel {
     func lockBeforeSleep() {
         noteLockTrigger("Vault locking before sleep")
         if lockInFlight == nil { beginLocking() } else { door.interruptUnlock() }
-        let pending = door.startLock()
-        if pending.wait(upTo: door.bounds.lock) == nil {
+        let waited = waitForOwnOpenFilesBeforeSleep()
+        let pending = door.startLock(waitedForOwnOpenFiles: true)
+        if pending.wait(upTo: max(0, door.bounds.lock - waited)) == nil {
             Log.error("Mac went to sleep before the vault locked", category: VaultLog.category,
                       ["reason": VaultNotices.whyNotLocked(during: door.unfinishedWrite, failure: lastLockFailure)])
         }
