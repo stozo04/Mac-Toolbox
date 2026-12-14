@@ -23,7 +23,8 @@ enum MediaInspector {
             let language = languageName(tag ?? code)
             switch track.mediaType {
             case .video:
-                video.append(videoTrack(track, description, rate, fps, size, transform, language))
+                let flaggedHDR = try await track.load(.mediaCharacteristics).contains(.containsHDRVideo)
+                video.append(videoTrack(description, rate, fps, size, transform, language, flaggedHDR: flaggedHDR))
             case .audio:
                 audio.append(audioTrack(description, rate, language))
             default:
@@ -58,8 +59,8 @@ enum MediaInspector {
         return (d, r, f, s, t, code, tag)
     }
 
-    private static func videoTrack(_ track: AVAssetTrack, _ description: CMFormatDescription?, _ rate: Float, _ fps: Float,
-                                   _ size: CGSize, _ transform: CGAffineTransform, _ language: String?) -> MediaReport.VideoTrack {
+    private static func videoTrack(_ description: CMFormatDescription?, _ rate: Float, _ fps: Float, _ size: CGSize,
+                                   _ transform: CGAffineTransform, _ language: String?, flaggedHDR: Bool) -> MediaReport.VideoTrack {
         let rotation = rotation(of: transform)
         let turned = rotation == 90 || rotation == 270
         let subtype = description.map { MediaFormat.fourCCString($0.mediaSubType.rawValue) }
@@ -70,7 +71,7 @@ enum MediaInspector {
             rotation: rotation,
             frameRate: fps > 0 ? Double(fps) : nil,
             bitrate: rate > 0 ? Double(rate) : nil,
-            dynamicRange: dynamicRange(description, subtype: subtype, flaggedHDR: track.hasMediaCharacteristic(.containsHDRVideo)),
+            dynamicRange: dynamicRange(description, subtype: subtype, flaggedHDR: flaggedHDR),
             colorPrimaries: description.flatMap { string($0, kCMFormatDescriptionExtension_ColorPrimaries) }.map(primariesName),
             bitDepth: description.flatMap { CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent) as? Int },
             language: language)
