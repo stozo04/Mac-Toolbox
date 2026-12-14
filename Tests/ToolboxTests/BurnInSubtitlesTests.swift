@@ -188,11 +188,11 @@ final class BurnInSubtitlesTests: XCTestCase {
 
         // Compare frames with the one before any caption: only the band holding the caption may change.
         let out = AVURLAsset(url: result.url)
-        let bare = try await frame(out, at: 0.4)
-        let first = try await changes(from: bare, to: frame(out, at: 1.5))
-        let between = try await changes(from: bare, to: frame(out, at: 2.5))
-        let second = try await changes(from: bare, to: frame(out, at: 3.2))
-        let after = try await changes(from: bare, to: frame(out, at: 3.8))
+        let bare = try frame(out, at: 0.4)
+        let first = try changes(from: bare, to: frame(out, at: 1.5))
+        let between = try changes(from: bare, to: frame(out, at: 2.5))
+        let second = try changes(from: bare, to: frame(out, at: 3.2))
+        let after = try changes(from: bare, to: frame(out, at: 3.8))
         XCTAssertGreaterThan(first.bottom, 50, "caption near the bottom while the cue shows")
         XCTAssertEqual(first.top, 0)
         XCTAssertEqual(between.bottom, 0, "gone once the cue ends")
@@ -209,7 +209,7 @@ final class BurnInSubtitlesTests: XCTestCase {
         let result = try await SubtitleBurner.burn(source: source, cues: [SubtitleCue(start: 1, end: 5, text: "TOP")], style: style, into: dir) { _ in }
 
         let out = AVURLAsset(url: result.url)
-        let changed = try await changes(from: frame(out, at: 0.4), to: frame(out, at: 1.5))
+        let changed = try changes(from: frame(out, at: 0.4), to: frame(out, at: 1.5))
         XCTAssertGreaterThan(changed.top, 100, "the black box covers a wide patch at the top")
         XCTAssertEqual(changed.bottom, 0)
     }
