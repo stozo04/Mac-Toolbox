@@ -74,10 +74,14 @@ final class StorageExplorerTests: XCTestCase {
         o = StorageCleaner.clear([item(trash, "b")], from: trash, trash: { trashed.append($0.lastPathComponent) }, delete: { deleted.append($0.lastPathComponent) })
         XCTAssertEqual(deleted, ["b"]); XCTAssertEqual(trashed, ["a"])
 
-        o = StorageCleaner.clear([item(docker, "Docker.raw")], from: docker, trash: { _ in XCTFail() }, delete: { _ in XCTFail() })
+        o = StorageCleaner.clear([item(docker, "Docker.raw")], from: docker,
+                                 trash: { _ in XCTFail("Docker's disk image is never trashed") },
+                                 delete: { _ in XCTFail("Docker's disk image is never deleted") })
         XCTAssertEqual(o.failures, ["Docker.raw"]); XCTAssertEqual(o.freed, 0)
 
-        o = StorageCleaner.clear([HogItem(url: home.appendingPathComponent("Documents/secret"), bytes: 5)], from: caches, trash: { _ in XCTFail() }, delete: { _ in XCTFail() })
+        o = StorageCleaner.clear([HogItem(url: home.appendingPathComponent("Documents/secret"), bytes: 5)], from: caches,
+                                 trash: { _ in XCTFail("a file outside the folder is never trashed") },
+                                 delete: { _ in XCTFail("a file outside the folder is never deleted") })
         XCTAssertEqual(o.failures, ["secret"], "outside the folder: refused")
     }
 

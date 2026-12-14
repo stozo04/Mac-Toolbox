@@ -180,8 +180,8 @@ final class ConvertImagesTests: XCTestCase {
     func testWebPBlocksAreWellFormed() throws {
         let source = try makeImage(format: .jpg, name: "riff", metadata: true)
         let data = try Data(contentsOf: try ImageConverter.convert(source: source, settings: ConvertSettings(format: .webp), into: out).url)
-        XCTAssertEqual(String(decoding: data[0..<4], as: UTF8.self), "RIFF")
-        XCTAssertEqual(String(decoding: data[8..<12], as: UTF8.self), "WEBP")
+        XCTAssertEqual(String(bytes: data[0..<4], encoding: .utf8), "RIFF")
+        XCTAssertEqual(String(bytes: data[8..<12], encoding: .utf8), "WEBP")
         XCTAssertEqual(Int(try data.element(at: 4)) | Int(try data.element(at: 5)) << 8 | Int(try data.element(at: 6)) << 16 | Int(try data.element(at: 7)) << 24, data.count - 8)
     }
 
@@ -371,7 +371,7 @@ final class ConvertImagesTests: XCTestCase {
         let data = try Data(contentsOf: url)
         var types: [String] = [], i = 12
         while i + 8 <= data.count {
-            types.append(String(decoding: data[i..<(i + 4)], as: UTF8.self))
+            types.append(try XCTUnwrap(String(bytes: data[i..<(i + 4)], encoding: .utf8)))
             let size = Int(data[i + 4]) | Int(data[i + 5]) << 8 | Int(data[i + 6]) << 16 | Int(data[i + 7]) << 24
             i += 8 + size + (size & 1)
         }

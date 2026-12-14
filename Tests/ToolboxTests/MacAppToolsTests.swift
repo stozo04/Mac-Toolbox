@@ -51,9 +51,13 @@ final class FixDamagedAppTests: XCTestCase {
         XCTAssertEqual(AppInspector.parseAssessment(status: 0, output: "/A.app: accepted\nsource=Notarized Developer ID\n"), .notarized)
         XCTAssertEqual(AppInspector.parseAssessment(status: 0, output: "accepted\nsource=Developer ID\n"), .developerID)
         XCTAssertEqual(AppInspector.parseAssessment(status: 0, output: "accepted\nsource=Mac App Store\n"), .appStore)
-        guard case .rejected(let unsigned) = AppInspector.parseAssessment(status: 3, output: "rejected\nsource=no usable signature") else { return XCTFail() }
+        guard case .rejected(let unsigned) = AppInspector.parseAssessment(status: 3, output: "rejected\nsource=no usable signature") else {
+            return XCTFail("an unsigned app is rejected")
+        }
         XCTAssertTrue(unsigned.contains("not signed"))
-        guard case .rejected(let changed) = AppInspector.parseAssessment(status: 3, output: "a sealed resource is missing or invalid\nrejected") else { return XCTFail() }
+        guard case .rejected(let changed) = AppInspector.parseAssessment(status: 3, output: "a sealed resource is missing or invalid\nrejected") else {
+            return XCTFail("a changed app is rejected")
+        }
         XCTAssertTrue(changed.contains("changed"))
         XCTAssertEqual(AppInspector.parseAssessment(status: 1, output: ""), .unknown)
     }
@@ -75,8 +79,8 @@ final class FixDamagedAppTests: XCTestCase {
 
     func testRefusesNonAppsAndSystemApps() async throws {
         let dir = try makeTempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        do { _ = try await AppInspector.inspect(dir.appendingPathComponent("notes.txt")); XCTFail() } catch AppInspector.InspectError.notAnApp {}
-        do { _ = try await AppInspector.inspect(URL(fileURLWithPath: "/System/Applications/Calculator.app")); XCTFail() } catch AppInspector.InspectError.systemApp {}
+        do { _ = try await AppInspector.inspect(dir.appendingPathComponent("notes.txt")); XCTFail("a text file is refused") } catch AppInspector.InspectError.notAnApp {}
+        do { _ = try await AppInspector.inspect(URL(fileURLWithPath: "/System/Applications/Calculator.app")); XCTFail("a system app is refused") } catch AppInspector.InspectError.systemApp {}
     }
 
     func testInspectsAFakeAppAsQuarantinedAndUnsigned() async throws {
@@ -209,7 +213,7 @@ final class UninstallAppTests: XCTestCase {
         XCTAssertEqual(m.selection.count, 2, "the app and its exact cache folder")
         m.remove()
         XCTAssertEqual(Set(trashed), ["Widget.app", "com.acme.Widget"])
-        guard case .done(let moved, _, let failures) = m.phase else { return XCTFail() }
+        guard case .done(let moved, _, let failures) = m.phase else { return XCTFail("the removal finishes") }
         XCTAssertEqual(moved, 2)
         XCTAssertTrue(failures.isEmpty)
         XCTAssertTrue(FileManager.default.fileExists(atPath: lib.appendingPathComponent("Application Support/Widget").path), "unticked item stays")
@@ -226,7 +230,7 @@ final class UninstallAppTests: XCTestCase {
         XCTAssertEqual(m.phase, .ready)
 
         let apple = try makeApp(in: root, name: "Fake", bundleID: "com.apple.fake")
-        let m2 = UninstallAppModel(library: root, trash: { _ in XCTFail() }, isRunning: { _ in false })
+        let m2 = UninstallAppModel(library: root, trash: { _ in XCTFail("an Apple app is never moved to the Trash") }, isRunning: { _ in false })
         m2.load(apple)
         XCTAssertNil(m2.app)
         XCTAssertNotNil(m2.message)
@@ -303,7 +307,7 @@ final class LoginItemsTests: XCTestCase {
     func testSystemItemsCannotBeToggled() async throws {
         let item = LaunchItem(label: "x", plist: URL(fileURLWithPath: "/Library/LaunchDaemons/x.plist"), scope: .system, program: nil,
                               runsAtLogin: true, isEnabled: true, signature: .unsigned, exists: false)
-        do { try await LaunchItems.setEnabled(false, item: item); XCTFail() } catch LaunchItems.ToggleError.needsAdmin {}
+        do { try await LaunchItems.setEnabled(false, item: item); XCTFail("a system item needs an admin") } catch LaunchItems.ToggleError.needsAdmin {}
     }
 
     func testRealScanOfThisMacRuns() async {

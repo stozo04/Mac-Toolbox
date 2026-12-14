@@ -18,15 +18,16 @@ enum MediaInspector {
         var audio: [MediaReport.AudioTrack] = []
         var other: [MediaReport.OtherTrack] = []
         for track in tracks {
-            let (descriptions, rate, fps, size, transform, code, tag) = try await load(track)
-            let description = descriptions.first
-            let language = languageName(tag ?? code)
+            let facts = try await load(track)
+            let description = facts.descriptions.first
+            let language = languageName(facts.languageTag ?? facts.languageCode)
             switch track.mediaType {
             case .video:
                 let flaggedHDR = try await track.load(.mediaCharacteristics).contains(.containsHDRVideo)
-                video.append(videoTrack(description, rate, fps, size, transform, language, flaggedHDR: flaggedHDR))
+                video.append(videoTrack(description, facts.dataRate, facts.frameRate, facts.naturalSize, facts.transform, language,
+                                        flaggedHDR: flaggedHDR))
             case .audio:
-                audio.append(audioTrack(description, rate, language))
+                audio.append(audioTrack(description, facts.dataRate, language))
             default:
                 other.append(.init(kind: kind(track.mediaType), codec: description.map { MediaFormat.codecName($0.mediaSubType.rawValue) },
                                    language: language))
@@ -52,11 +53,20 @@ enum MediaInspector {
 
     // MARK: Tracks
 
-    private static func load(_ track: AVAssetTrack) async throws
-        -> ([CMFormatDescription], Float, Float, CGSize, CGAffineTransform, String?, String?) {
+    private struct TrackFacts {
+        let descriptions: [CMFormatDescription]
+        let dataRate: Float
+        let frameRate: Float
+        let naturalSize: CGSize
+        let transform: CGAffineTransform
+        let languageCode: String?
+        let languageTag: String?
+    }
+
+    private static func load(_ track: AVAssetTrack) async throws -> TrackFacts {
         let (d, r, f, s, t) = try await track.load(.formatDescriptions, .estimatedDataRate, .nominalFrameRate, .naturalSize, .preferredTransform)
         let (code, tag) = try await track.load(.languageCode, .extendedLanguageTag)
-        return (d, r, f, s, t, code, tag)
+        return TrackFacts(descriptions: d, dataRate: r, frameRate: f, naturalSize: s, transform: t, languageCode: code, languageTag: tag)
     }
 
     private static func videoTrack(_ description: CMFormatDescription?, _ rate: Float, _ fps: Float, _ size: CGSize,
