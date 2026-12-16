@@ -9,36 +9,34 @@ NOTES_SWIFT=Sources/Toolbox/Support/ReleaseNotes.swift
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/release.sh vX.Y.Z [--dry-run] [--yes]
+Usage: scripts/release.sh vX.Y.Z --dry-run
+       scripts/release.sh vX.Y.Z --promote
 
-Checks and builds Toolbox.app and its DMG on this Mac from the tag vX.Y.Z on origin and publishes the GitHub release.
-The tag must be on main, match AppVersion.current at its commit and have no release yet: a release is never replaced.
-The tagged commit goes through the same checks as scripts/mac-check.sh (SwiftLint, build, every test) before it is built.
-
-  --dry-run  run every check and the build, leave the DMG and notes in dist/release-X.Y.Z and publish nothing.
-             A tag that already has a release is reported instead of stopping the run.
-  --yes      publish without asking first.
+Build and verify a candidate under dist/release-X.Y.Z without publishing.
+Only the main release workflow can promote its previously tested candidate.
 USAGE
 }
 
-TAG=""
-DRY_RUN=false
-ASSUME_YES=false
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY_RUN=true ;;
-    --yes) ASSUME_YES=true ;;
-    -h | --help) usage; exit 0 ;;
-    -*) usage >&2; exit 2 ;;
-    *) [ -z "$TAG" ] || { usage >&2; exit 2; }; TAG="$arg" ;;
-  esac
-done
-[ -n "$TAG" ] || { usage >&2; exit 2; }
+[ "$#" = 2 ] || { usage >&2; exit 2; }
+TAG="$1"
+case "$2" in
+  --dry-run) DRY_RUN=true ;;
+  --promote)
+    DRY_RUN=false
+    [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_ACTIONS:-}" = true ] &&
+      [ -n "${GH_TOKEN:-}" ] && [ -n "${CANDIDATE_SHA:-}" ] ||
+      fail "Promotion requires the main release workflow."
+    ;;
+  *) usage >&2; exit 2 ;;
+esac
 
 [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$TAG is not a vMAJOR.MINOR.PATCH tag."
 VERSION="${TAG#v}"
 ASSET="Toolbox-$VERSION-macOS-Apple-Silicon.dmg"
 OUT="$ROOT/dist/release-$VERSION"
+if ! $DRY_RUN; then
+  OUT="${RUNNER_TEMP:?}/candidate"
+fi
 
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || fail "Run this on an Apple silicon Mac."
 command -v gh > /dev/null || fail "gh is missing. Install it with: brew install gh"
@@ -50,10 +48,11 @@ GH_REPO="$origin_repo"
 export GH_REPO
 
 step "Checking $TAG on $GH_REPO"
-git fetch --quiet --no-tags origin main
+git fetch --quiet --no-tags origin main:refs/remotes/origin/main
 git fetch --quiet --no-tags origin "refs/tags/$TAG" 2> /dev/null ||
-  fail "origin has no tag $TAG. Tag main and push it first: git tag $TAG origin/main && git push origin $TAG"
-COMMIT="$(git rev-parse 'FETCH_HEAD^{commit}')"
+  fail "Could not fetch $TAG. Check the Tag version workflow."
+COMMIT="$(git rev-parse FETCH_HEAD)"
+[ "$(git cat-file -t "$COMMIT")" = commit ] || fail "Expected a lightweight version tag."
 local_tag="$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" || true)"
 [ -z "$local_tag" ] || [ "$local_tag" = "$COMMIT" ] || fail "Your local $TAG ($local_tag) is not origin's ($COMMIT)."
 git merge-base --is-ancestor "$COMMIT" origin/main || fail "$TAG is not on main."
@@ -80,18 +79,45 @@ else
 fi
 echo "$TAG is $COMMIT on main. Highest published release: ${highest:-none}; the notes cover every version since ${previous:-the first}. $TAG becomes Latest: $LATEST."
 
-MAIN="$(git rev-parse origin/main)"
+# Bind the candidate to the exact tag, notes, prior release and download.
+candidate_sha() {
+  (cd "$OUT" && shasum -a 256 "$ASSET" "$ASSET.sha256" notes.md commit previous) |
+    shasum -a 256 | cut -d' ' -f1
+}
+
 WORK="$(mktemp -d)"
 cleanup() {
   git -C "$ROOT" worktree remove --force "$WORK/src" > /dev/null 2>&1 || true
-  git -C "$ROOT" worktree remove --force "$WORK/main" > /dev/null 2>&1 || true
+  if [ -d "$WORK/mount" ]; then hdiutil detach -quiet "$WORK/mount" || true; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
-step "Checking out $TAG and main in temporary worktrees"
+if ! $DRY_RUN; then
+  existing="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+  if grep -qxF "$TAG" <<< "$existing"; then fail "Release or draft already exists for $TAG."; fi
+  # Never run build scripts with publishing credentials.
+  [ "$(candidate_sha)" = "$CANDIDATE_SHA" ] || fail "Candidate changed since the build."
+  [ "$(cat "$OUT/commit")" = "$COMMIT" ] || fail "Tag moved."
+  [ "$(cat "$OUT/previous")" = "$previous" ] || fail "Previous release changed. Prepare a new candidate."
+  (cd "$OUT" && shasum -a 256 "$ASSET" > "$WORK/expected.sha256")
+  cmp "$WORK/expected.sha256" "$OUT/$ASSET.sha256"
+  step "Publishing the tested candidate"
+  gh release create "$TAG" "$OUT/$ASSET" "$OUT/$ASSET.sha256" --verify-tag --latest="$LATEST" \
+    --title "Toolbox $VERSION" --notes-file "$OUT/notes.md"
+  gh release download "$TAG" --pattern "$ASSET" --pattern "$ASSET.sha256" --dir "$WORK/published"
+  cmp "$OUT/$ASSET.sha256" "$WORK/published/$ASSET.sha256"
+  (cd "$WORK/published" && shasum -a 256 -c "$ASSET.sha256")
+  if $LATEST; then
+    latest_tag="$(gh release view --json tagName --jq .tagName)"
+    [ "$latest_tag" = "$TAG" ] || fail "Published $TAG but GitHub Latest points at $latest_tag. Inspect the release."
+  fi
+  gh release view "$TAG" --json url --jq .url
+  exit 0
+fi
+
+step "Checking out $TAG in a temporary worktree"
 git worktree add --quiet --detach "$WORK/src" "$COMMIT"
-git worktree add --quiet --detach "$WORK/main" "$MAIN"
 reuse_prebuilt "$WORK/src"
 
 run_checks "$WORK/src" "$WORK/tests.log"
@@ -103,33 +129,37 @@ signature="$(codesign -dv "$WORK/src/dist/Toolbox.app" 2>&1)"
 grep -qx 'Signature=adhoc' <<< "$signature" || fail "Toolbox.app is not ad-hoc signed."
 [ -f "$WORK/src/dist/Toolbox.dmg" ] || fail "$TAG's scripts/make-app.sh makes no Toolbox.dmg; only v0.15.1 and later can be released."
 
+step "Verifying the signed app inside the disk image"
+mkdir "$WORK/mount"
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$WORK/mount" "$WORK/src/dist/Toolbox.dmg"
+app="$WORK/mount/Toolbox.app"
+codesign --verify --strict --deep "$app"
+for binary in "$app" "$app"/Contents/Resources/{yt-dlp,ffmpeg,ffprobe}; do
+  codesign --verify --strict "$binary"
+  signature="$(codesign -dv "$binary" 2>&1)"
+  grep -qx 'Signature=adhoc' <<< "$signature" || fail "Unexpected signature on $binary."
+done
+[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION" ] ||
+  fail "Packaged version differs from $TAG."
+hdiutil detach -quiet "$WORK/mount"
+rmdir "$WORK/mount"
+
 step "Naming the download and writing the notes"
-rm -rf "$OUT"
 mkdir -p "$OUT"
 mv "$WORK/src/dist/Toolbox.dmg" "$OUT/$ASSET"
-"$WORK/main/.github/scripts/release-body.sh" "$WORK/src/$NOTES_SWIFT" "$VERSION" "${previous#v}" > "$OUT/notes.md"
-cat "$OUT/notes.md"
-BUILT="$(shasum -a 256 "$OUT/$ASSET" | cut -d' ' -f1)"
-echo
-echo "$OUT/$ASSET (sha256 $BUILT)"
-
-if $DRY_RUN; then
-  echo
-  echo "Dry run: nothing was published. A real run would publish \"Toolbox $VERSION\" for $TAG with $ASSET (Latest: $LATEST)."
-  exit 0
+"$ROOT/.github/scripts/release-body.sh" "$WORK/src/$NOTES_SWIFT" "$VERSION" "${previous#v}" > "$OUT/notes.md"
+echo "$COMMIT" > "$OUT/commit"
+echo "$previous" > "$OUT/previous"
+(cd "$OUT" && shasum -a 256 "$ASSET" > "$ASSET.sha256")
+cat "$OUT/notes.md" "$OUT/$ASSET.sha256"
+digest="$(candidate_sha)"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+  echo "directory=dist/release-$VERSION" >> "$GITHUB_OUTPUT"
+  {
+    echo "### $TAG at $COMMIT · rollback to $previous"
+    echo
+    cat "$OUT/$ASSET.sha256"
+  } >> "$GITHUB_STEP_SUMMARY"
 fi
-
-if ! $ASSUME_YES; then
-  [ -t 0 ] || fail "Not asking from a terminal. Pass --yes to publish."
-  read -r -p "Publish \"Toolbox $VERSION\" for $TAG on $GH_REPO? [y/N] " answer
-  [ "$answer" = y ] || [ "$answer" = Y ] || fail "Not published."
-fi
-
-step "Publishing the GitHub release"
-gh release create "$TAG" "$OUT/$ASSET" --verify-tag --latest="$LATEST" --title "Toolbox $VERSION" --notes-file "$OUT/notes.md"
-
-step "Checking the published download matches the build"
-gh release download "$TAG" --pattern "$ASSET" --dir "$WORK/published"
-published="$(shasum -a 256 "$WORK/published/$ASSET" | cut -d' ' -f1)"
-[ "$BUILT" = "$published" ] || fail "The published $ASSET ($published) differs from the build ($BUILT)."
-echo "Published $ASSET (sha256 $published): $(gh release view "$TAG" --json url --jq .url)"
+echo "Dry run complete. Nothing published. Candidate $digest in $OUT"

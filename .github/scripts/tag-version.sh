@@ -51,17 +51,28 @@ tagged_commit() {
   awk -v ref="$REF" '$2 == ref { print $1 }' <<< "$listing"
 }
 
+# A docs push can recover a missing tag, but only the introducing commit starts a release.
+release_if_new() {
+  [ "$1" = "$TARGET" ] || error "$TAG points at $1 instead of $TARGET. Inspect the tag before releasing."
+  if [ "$TARGET" = "$SHA" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "version_tag=$TAG" >> "$GITHUB_OUTPUT"
+  fi
+}
+
 EXISTING="$(tagged_commit)"
 if [ -n "$EXISTING" ]; then
+  release_if_new "$EXISTING"
   echo "$TAG already exists on $REMOTE (at $EXISTING); nothing to do."
   exit 0
 fi
 
 if git push "$REMOTE" "$TARGET:$REF"; then
+  release_if_new "$TARGET"
   echo "Created $TAG at $TARGET on $REMOTE."
   exit 0
 fi
 
 EXISTING="$(tagged_commit)"
 [ -n "$EXISTING" ] || error "Could not push $TAG to $REMOTE. If this token may not create it, push it from a Mac: git push $REMOTE $TARGET:$REF"
+release_if_new "$EXISTING"
 echo "$TAG was created on $REMOTE (at $EXISTING) while this ran; nothing to do."
