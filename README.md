@@ -6,7 +6,7 @@ Mac Toolbox puts the small utilities you reach for every day into one free, open
 
 The app itself, its window and the commands below say **Toolbox**.
 
-> **Status: early preview (version 0.15.0).** Thirty-seven tools are fully working: ten **Video**, two **Audio** (**Trim Audio** and **Extract Audio**), all eleven **Images** and all fourteen **Mac** tools. For PDFs, the **Docs** category opens [Folio](https://github.com/Forward-Future/folio), a free PDF app, and **Video** also offers [Scarlet](https://github.com/Forward-Future/scarlet), a free AI video editor. Two pages sit beside the tools: **AI Models**, which finds the AI models on your Mac, and the **Vault**, a password-protected place for private photos and videos. The other tools can be browsed and opened, but don't process anything yet; they are being built one by one. See [What works today](#what-works-today).
+> **Status: early preview (version 0.20.0).** Thirty-eight tools are fully working: ten **Video**, two **Audio** (**Trim Audio** and **Extract Audio**), all eleven **Images** and all fifteen **Mac** tools. For PDFs, the **Docs** category opens [Folio](https://github.com/Forward-Future/folio), a free PDF app, and **Video** also offers [Scarlet](https://github.com/Forward-Future/scarlet), a free AI video editor. Two pages sit beside the tools: **AI Models**, which finds the AI models on your Mac, and the **Vault**, a password-protected place for private photos and videos. The other tools can be browsed and opened, but don't process anything yet; they are being built one by one. See [What works today](#what-works-today).
 
 ## What's inside
 
@@ -16,7 +16,7 @@ The app itself, its window and the commands below say **Toolbox**.
 | **Audio** | Record, clean up and convert audio | Clean Up Audio, Record Audio, Trim Audio, Extract Audio, Convert Audio |
 | **Images** | Edit, convert and protect photos | Blur Faces, Beautify Screenshot, Remove Background, Convert Images, Compress Images, Resize Images, Rotate Images, Remove Metadata, Color Picker, Redact Image, Annotate Screenshot |
 | **Docs** | Read, sign and edit PDFs | Folio (opens the Folio app) |
-| **Mac** | Free up space and fix what's stuck | Network Speed Test, Storage Explorer, Wi-Fi Password & QR, Keep Awake, Uninstall App, Presentation Mode, Clean Keyboard, Eject All Disks, Login & Background Items, Fix "App Is Damaged", Reset Permissions, Hidden Settings, Display Control, Mouse Fixes |
+| **Mac** | Free up space and fix what's stuck | Network Speed Test, Storage Explorer, Wi-Fi Password & QR, Keep Awake, Uninstall App, Presentation Mode, Clean Keyboard, Eject All Disks, Login & Background Items, Fix "App Is Damaged", Reset Permissions, Hidden Settings, Display Control, Mouse Fixes, Windows Manager |
 
 ## Privacy
 
@@ -104,6 +104,7 @@ Download Video can also copy finished downloads to a Google Drive folder, and wi
 | **Reset Permissions** | Unstick an app's Screen Recording, Microphone, Camera and other privacy permissions. |
 | **Hidden Settings** | Dock delay and animation, hidden files, path bar, screenshot format and location, and more, with a reset arrow for each. |
 | **Display Control** | Change an external monitor's brightness, contrast and volume over DDC/CI. Apple silicon only; some adapters and docks block it. |
+| **[Windows Manager](features/Mac/Windows%20Manager/README.md)** | Arrange, preview and restore windows across displays without leaving the desktop. |
 | **Mouse Fixes** | Reverse, speed up or smooth out the mouse wheel without touching the trackpad. Needs Accessibility access and works while the app is open. |
 
 ### AI Models
@@ -136,7 +137,7 @@ These 7 tools can be browsed and opened, but show a "Feature not implemented" ba
 | Browsing all categories and tools | The 7 tools listed under [Coming soon](#coming-soon) |
 | Search, favorites, recent tools | Saving your favorites and settings between launches |
 | Light / dark mode switch | A global hotkey for Record Screen |
-| 37 working tools: ten Video, two Audio, eleven Images and all fourteen Mac | |
+| 38 working tools: ten Video, two Audio, eleven Images and all fifteen Mac | |
 | The AI Models page and the Vault | |
 | Release history (click the version number) | |
 
@@ -161,7 +162,7 @@ To build the packaged app (`Toolbox.app` with yt-dlp and ffmpeg inside), run `sc
 
 ## Permissions you may be asked for
 
-macOS asks for permission the first time a tool needs it. Today that means **Screen Recording** for Record Screen, **Microphone** only if you turn on the microphone there, **Accessibility** for Clean Keyboard and Mouse Fixes, and **Touch ID** if you let Download Video open the Vault. Later tools will ask for more, such as Microphone (Record Audio). When you run with `swift run`, macOS lists your terminal app in these prompts rather than Toolbox. You can change these any time in System Settings > Privacy & Security, or use **Reset Permissions** inside Toolbox.
+macOS asks for permission the first time a tool needs it. Today that means **Screen Recording** for Record Screen, **Microphone** only if you turn on the microphone there, **Accessibility** for Clean Keyboard, Mouse Fixes and Windows Manager, and **Touch ID** if you let Download Video open the Vault. Later tools will ask for more, such as Microphone (Record Audio). When you run with `swift run`, macOS lists your terminal app in these prompts rather than Toolbox. You can change these any time in System Settings > Privacy & Security, or use **Reset Permissions** inside Toolbox.
 
 ## Feedback and contributing
 

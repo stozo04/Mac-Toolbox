@@ -1,0 +1,22 @@
+# Windows Manager
+
+Open **Mac → Windows Manager** to arrange an app’s front window without leaving the desktop. This page adapts WindowFlow 0.3.0. Controls stay in Toolbox. There is no separate floating controller.
+
+## First use
+
+1. Choose an open app. If access is missing, click **Request Access**, allow just the app you need where macOS offers that choice, return and click **Recheck**. Nothing moves until you choose an action.
+2. Click **Preview Target** to outline the front window. Choose **Current Display** or pick a destination. To use the inside halves of two monitors, choose **Left Display** and **Right Half**, or **Right Display** and **Left Half**.
+3. **Fill Desktop** leaves the Dock and menu bar available, so Finder can sit over your work. Exit native Full Screen first. **Undo Last Arrangement** backs up one move. **Restore Window** returns the selected window to its original position.
+4. Use **More Layouts** for top, bottom, corners, thirds and two-thirds. Turn on **Show in menu bar** to act on the foreground app without returning to this page. Pause suspends commands and edge snapping while Toolbox runs.
+
+**Snap Toolbox to edges** is an optional trial for the main Toolbox window. Drag to a side or the top, pause at the join between displays, or leave the edge to cancel. Hold Option to bypass Toolbox for that drag. The trial resets at launch. macOS may also tile windows according to your Mac settings.
+
+## Implementation and checks
+
+Use the Mac tool route, Toolbox’s appearance, Logs and What's New. Selection, Undo and Restore live in memory. The window service checks access, target, screen geometry and focus before writing. It verifies the result and stops if recovery cannot be confirmed. Diagnostics use operation IDs and omit names, titles and document content. No network service is involved.
+
+- [ ] On the signed app, check the Mac card, search, keyboard access, appearance, minimum size and that no floating controller opens.
+- [ ] Try missing access, grant and retry. Check Preview Target on a blank window, both displays, repeat placement, undo and restore. Keep sample files disposable and restore the starting frames.
+- [ ] Test Finder over a filled window, a second app, a window closing, a display changing, menu hover, pause and resume.
+- [ ] Drag Toolbox to both outside edges, the top and both sides of a shared edge. Drag again from a snapped position. Test moving away, Option, Escape, VoiceOver and reduced motion and transparency.
+- [ ] Reopen the tool and relaunch Toolbox. Compare the visible version, console messages and SQLite rows for `windows-manager`. Record build, steps, observed results, remaining gaps and test counts in the PR.

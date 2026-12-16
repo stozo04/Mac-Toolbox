@@ -4,7 +4,7 @@ import SwiftUI
 enum MacTool: Hashable {
     case networkSpeedTest, storageExplorer, wifiPassword, keepAwake, uninstallApp, presentationMode
     case cleanKeyboard, ejectAllDisks, loginItems, fixDamagedApp, resetPermissions, hiddenSettings
-    case displayControl, mouseFixes
+    case displayControl, mouseFixes, windowsManager
 }
 
 struct MacToolView: View {
@@ -26,6 +26,7 @@ struct MacToolView: View {
         case .hiddenSettings: HiddenSettingsView()
         case .displayControl: DisplayControlView()
         case .mouseFixes: MouseFixesView()
+        case .windowsManager: WindowsManagerView()
         }
     }
 }
