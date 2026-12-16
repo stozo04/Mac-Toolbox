@@ -31,6 +31,9 @@ enum ReleaseNotes {
         Release(version: "0.20.0", date: "2026-12-16", changes: [
             .init(kind: .new, text: "Windows Manager in Mac lets you preview, arrange and restore windows on any display. You can undo your last move."),
         ]),
+        Release(version: "0.19.5", date: "2026-12-14", changes: [
+            .init(kind: .improved, text: "Behind the scenes: more code style warnings are gone, and failing tests now say what they expected. Nothing looks or works differently."),
+        ]),
         Release(version: "0.19.4", date: "2026-12-14", changes: [
             .init(kind: .improved, text: "Behind the scenes: Media Info checks whether a video is HDR with the method current macOS versions expect, and a few test warnings are gone. Nothing looks or works differently."),
         ]),

@@ -51,7 +51,7 @@ struct RotateImagesView: View {
         ZStack {
             if let image = model.preview {
                 Image(decorative: image, scale: 1)
-                    .resizable().interpolation(.medium).aspectRatio(contentMode: .fit)
+                    .resizable().interpolation(.medium).scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
                     .padding(24)
