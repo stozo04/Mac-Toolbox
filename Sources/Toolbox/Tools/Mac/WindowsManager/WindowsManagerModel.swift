@@ -263,7 +263,7 @@ struct WindowOperation {
             WindowOperation(command.area).log("No selected app available", .warning)
             return
         }
-        // Check Toolbox’s current grant only when asked to act, before changing focus.
+        // Check Toolbox’s current grant only when asked to act.
         let allowed = AccessibilityAccess.canControl(owner.bundle)
         if permissions.changed(owner.bundle, allowed: allowed) {
             WindowOperation(.access).log(allowed ? "Access available" : "Access unavailable", allowed ? .info : .warning)
@@ -281,11 +281,6 @@ struct WindowOperation {
                 return
             }
             action = .place(layout, display: screens.orderedDisplays[index])
-        }
-        guard app.isActive || app.activate() else {
-            guide = "Select the app window again."
-            WindowOperation(command.area).log("Selected app could not activate", .warning)
-            return
         }
         execute(action, selection: service.select(owner: owner))
     }

@@ -20,6 +20,27 @@ final class WindowsManagerTests: XCTestCase {
         XCTAssertFalse(model.apps.contains { $0.pid == ProcessInfo.processInfo.processIdentifier })
     }
 
+    func testPickedAppDoesNotHaveToBecomeFrontmost() {
+        let target = WindowOwner(pid: 11, bundle: "example", name: "Example")
+        let screens = WindowScreens(primaryHeight: 900, frames: [])
+        let selection = WindowSelection(owner: target, screens: screens, foregroundPID: 33)
+        XCTAssertTrue(selection.stillTargets(target, frontmostPID: 33))
+        XCTAssertFalse(selection.stillTargets(target, frontmostPID: 44))
+        XCTAssertFalse(selection.stillTargets(target, frontmostPID: nil))
+        let replacement = WindowOwner(pid: 22, bundle: target.bundle, name: target.name)
+        XCTAssertFalse(selection.stillTargets(replacement, frontmostPID: 33))
+    }
+
+    func testMenuCommandRequiresTheSameForegroundApp() {
+        let target = WindowOwner(pid: 11, bundle: "example", name: "Example")
+        let screens = WindowScreens(primaryHeight: 900, frames: [])
+        let menu = WindowSelection(owner: target, screens: screens, foregroundPID: target.pid)
+        XCTAssertTrue(menu.stillTargets(target, frontmostPID: target.pid))
+        XCTAssertFalse(menu.stillTargets(target, frontmostPID: 33))
+        let unknown = WindowSelection(owner: target, screens: screens, foregroundPID: nil)
+        XCTAssertFalse(unknown.stillTargets(target, frontmostPID: nil))
+    }
+
     func testPageOffersEveryLayoutOnce() {
         let primary = WindowCommand.controls.compactMap { command -> WindowLayout? in
             if case let .place(layout, _) = command { return layout }

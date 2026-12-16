@@ -40,6 +40,14 @@ enum WindowCommand: Equatable {
 struct WindowSelection: Sendable {
     let owner: WindowOwner?
     let screens: WindowScreens
+    let foregroundPID: pid_t?
+
+    func stillTargets(_ target: WindowOwner, frontmostPID: pid_t?) -> Bool {
+        // The picker names the target. A menu command instead captures the front app.
+        // Neither may continue through a switch to another app during placement.
+        foregroundPID != nil && foregroundPID == frontmostPID && owner == target
+    }
+
     // Accessed only by the service's serial queue.
     fileprivate final class Capture: @unchecked Sendable { var result: Result<WindowTarget, Error>? }
     fileprivate let capture = Capture()
@@ -57,7 +65,9 @@ final class WindowService {
     private let worker = DispatchQueue(label: "Toolbox.window-actions", qos: .userInitiated)
 
     @MainActor func select(owner: WindowOwner? = nil, undo: Bool = false) -> WindowSelection {
-        let selection = WindowSelection(owner: owner ?? WindowOwner.foreground(), screens: .current())
+        let front = NSWorkspace.shared.frontmostApplication
+        let selection = WindowSelection(owner: owner ?? WindowOwner.foreground(front), screens: .current(),
+                                        foregroundPID: front?.processIdentifier)
         if undo { return selection }
         worker.async {
             selection.capture.result = Result { try WindowTarget.focused(selection.owner) }
@@ -77,7 +87,7 @@ final class WindowService {
                 let candidate = try undo ? saved : selection.capture.result?.get()
                 guard let target = candidate else { throw WindowActionFailure.nothing }
                 let validate = { (check: WindowPlacement.Check) in
-                    try target.validate(focused: check == .beforeWrite && !undo)
+                    try target.validate(selection: check == .beforeWrite && !undo ? selection : nil)
                     guard DispatchQueue.main.sync(execute: { WindowScreens.current() }) == selection.screens else {
                         throw WindowActionFailure.changed
                     }

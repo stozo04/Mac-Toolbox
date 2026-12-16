@@ -4,7 +4,7 @@ Open **Mac → Windows Manager** to arrange an app’s front window without leav
 
 ## First use
 
-1. Choose an open app. Nothing moves until you choose an action. Toolbox checks its existing permission when you use a command. If macOS blocks it, the status line explains what happened. Retry by choosing the command again.
+1. Choose an open app. Nothing moves until you choose an action. You can arrange the selected app’s front window without switching to it. Toolbox checks its existing permission when you use a command. If macOS blocks it, the status line explains what happened. Retry by choosing the command again.
 2. Click **Preview Target** to outline the front window. Choose **Current Display** or pick a destination. To use the inside halves of two monitors, choose **Left Display** and **Right Half**, or **Right Display** and **Left Half**.
 3. **Fill Desktop** leaves the Dock and menu bar available, so Finder can sit over your work. Exit native Full Screen first. **Undo Last Arrangement** backs up one move. **Restore Window** returns the selected window to its original position.
 4. Use **More Layouts** for top, bottom, corners, thirds and two-thirds. Turn on **Show in menu bar** to act on the foreground app without returning to this page. Pause suspends commands and edge snapping while Toolbox runs.
@@ -13,7 +13,7 @@ Open **Mac → Windows Manager** to arrange an app’s front window without leav
 
 ## Implementation and checks
 
-Use the Mac tool route, Toolbox’s appearance, Logs and What's New. Selection, Undo and Restore live in memory. The window service checks access, target, screen geometry and focus before writing. It verifies the result and stops if recovery cannot be confirmed. Diagnostics use operation IDs and omit names, titles and document content. No network service is involved.
+Use the Mac tool route, Toolbox’s appearance, Logs and What's New. Selection, Undo and Restore live in memory. The picker uses the chosen app. The menu uses the foreground app. Before writing, the service checks access, display geometry, the same front window in the target app and an unchanged foreground app. It verifies the result and stops if recovery cannot be confirmed. Diagnostics use operation IDs and omit names, titles and document content. No network service is involved.
 
 - [ ] On the signed app, check the Mac card, search, keyboard access, appearance, minimum size and that no floating controller opens.
 - [ ] Verify the sidebar starts with Options and has no permission controls. Try a blocked command and retry using the same button. Check Preview Target on a blank window, both displays, repeat placement, undo and restore. Keep sample files disposable and restore the starting frames.

@@ -33,8 +33,8 @@ struct WindowOwner: Hashable {
     let bundle: String
     let name: String
 
-    static func foreground() -> WindowOwner? {
-        guard let app = NSWorkspace.shared.frontmostApplication,
+    static func foreground(_ app: NSRunningApplication?) -> WindowOwner? {
+        guard let app,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               let bundle = app.bundleIdentifier else { return nil }
         return WindowOwner(pid: app.processIdentifier, bundle: bundle, name: app.localizedName ?? "this app")
@@ -80,14 +80,15 @@ struct WindowTarget: Equatable {
         return WindowTarget(owner: owner, element: window)
     }
 
-    func validate(focused: Bool) throws {
+    func validate(selection: WindowSelection?) throws {
         guard AccessibilityAccess.canControl(owner.bundle) else { throw WindowActionFailure.permission }
         guard let running = NSRunningApplication(processIdentifier: owner.pid),
               !running.isTerminated, !running.isHidden, running.bundleIdentifier == owner.bundle else {
             throw WindowActionFailure.changed
         }
-        if focused {
-            guard WindowOwner.foreground() == owner, try Self.focused(owner) == self else { throw WindowActionFailure.changed }
+        if let selection {
+            guard selection.stillTargets(owner, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier),
+                  try Self.focused(owner) == self else { throw WindowActionFailure.changed }
         }
         guard try Self.read(element, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
               try Self.read(element, kAXMinimizedAttribute) as? Bool == false else { throw WindowActionFailure.unsupported }
