@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.21.0"
+    static let current = "0.21.1"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,9 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.21.1", date: "2026-12-16", changes: [
+            .init(kind: .improved, text: "Toolbox downloads include a checksum so you can verify the disk image before installing."),
+        ]),
         Release(version: "0.21.0", date: "2026-12-16", changes: [
             .init(kind: .new, text: "Windows Manager can send a full-screen window to the Dock when you click its yellow middle button and return it to Full Screen when reopened."),
         ]),

@@ -21,6 +21,8 @@ cat <<BODY
 
 Download **$DMG** below. It is for Macs with Apple silicon (M1 or later) running macOS 14 or later.
 
+Download the matching \`$DMG.sha256\` file too. In Terminal, from the download folder, run \`shasum -a 256 -c "$DMG.sha256"\`. Stop unless it prints \`OK\`.
+
 1. Open the DMG and drag **Toolbox** into **Applications**.
 2. Open Toolbox from Applications. This build is ad-hoc signed and not notarized by Apple, so macOS blocks it the first time. Open **System Settings > Privacy & Security** and click **Open Anyway**. Apple's steps:
 
