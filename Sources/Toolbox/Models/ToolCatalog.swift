@@ -175,5 +175,8 @@ enum ToolCatalog {
         Tool(name: "Mouse Fixes", category: .mac, symbol: "computermouse",
              tagline: "Scroll your mouse and trackpad in different directions, and make the mouse wheel faster.",
              input: .mac(.mouseFixes)),
+        Tool(name: "Windows Manager", category: .mac, symbol: "rectangle.split.2x1",
+             tagline: "Snap, fill and restore windows on any display.",
+             input: .mac(.windowsManager)),
     ]
 }

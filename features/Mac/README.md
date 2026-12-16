@@ -17,3 +17,4 @@ Free up space and fix what is stuck
 - [Hidden Settings](./Hidden Settings/README.md) - Switch on useful macOS settings that aren't in System Settings, like a faster Dock or hidden files.
 - [Display Control](./Display Control/README.md) - Change the brightness, contrast and volume of external monitors, right from your Mac.
 - [Mouse Fixes](./Mouse Fixes/README.md) - Scroll your mouse and trackpad in different directions, and make the mouse wheel faster.
+- [Windows Manager](./Windows%20Manager/README.md) - Arrange, preview and restore windows across displays without leaving the desktop.
