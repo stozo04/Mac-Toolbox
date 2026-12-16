@@ -281,7 +281,7 @@ private struct PalettePane: View {
     private func result(_ image: CGImage) -> some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 8) {
-                Image(decorative: image, scale: 1).resizable().interpolation(.medium).aspectRatio(contentMode: .fit)
+                Image(decorative: image, scale: 1).resizable().interpolation(.medium).scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .padding(14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
