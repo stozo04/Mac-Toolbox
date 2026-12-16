@@ -11,6 +11,10 @@ Open **Mac → Windows Manager** to arrange an app’s front window without leav
 
 If a window resizes partway and stays there, choose **Undo Last Arrangement** to go back or choose another layout. If the window stays at its original size and position, you can try another layout straight away. Toolbox stops sending commands to a window if it cannot verify where it ended up.
 
+**Minimize in Full Screen** is off by default. Turn it on, reveal the title bar in Full Screen and click the yellow middle button. Toolbox exits Full Screen and minimizes that window to the Dock. Reopen it to return to Full Screen. Ordinary windows reopen windowed. Keep Toolbox running and the option active. Pausing, switching the option off or quitting forgets pending restores.
+
+For other apps, allow Toolbox in System Settings → Privacy & Security → Accessibility. The app must expose its disabled minimize button, full-screen state and Dock notifications to macOS Accessibility. Toolbox watches pointer movement and left clicks without blocking them. When the pointer reveals the full-screen title bar, a click-through yellow indicator covers the disabled middle button. Toolbox checks the exact button and remembers the window only in memory. It does not record click positions or window titles.
+
 **Snap Toolbox to edges** is an optional trial for the main Toolbox window. Drag to a side or the top, pause at the join between displays, or leave the edge to cancel. Hold Option to bypass Toolbox for that drag. The trial resets at launch. macOS may also tile windows according to your Mac settings.
 
 ## Implementation and checks
