@@ -8,7 +8,7 @@ extension NSWindow {
 }
 
 enum WindowArea: String {
-    case app, menu, access, fill, layout, restore, undo, preview, settings
+    case app, menu, minimize, access, fill, layout, restore, undo, preview, settings
 }
 
 struct WindowOperation {
@@ -34,6 +34,16 @@ struct WindowOperation {
     private var pending: WindowSelection?
     private let panels = WindowPreviews()
     private let service = WindowService()
+    private let minimizer = FullScreenMinimize()
+    @Published private(set) var minimizeFullScreen = false
+
+    func setMinimizeFullScreen(_ enabled: Bool) {
+        minimizeFullScreen = enabled
+        UserDefaults.standard.set(enabled, forKey: "windowsManager.minimizeFullScreen")
+        if enabled && !paused { minimizer.start() } else { minimizer.stop() }
+        WindowOperation(.settings).log(enabled ? "Full-screen minimize enabled" : "Full-screen minimize disabled")
+    }
+
     private var edgeDrag: WindowEdgeDrag?
     private var permissions = WindowPermissionHistory()
     private var finished: CheckedContinuation<Void, Never>?
@@ -61,6 +71,8 @@ struct WindowOperation {
         guard !started else { return }
         started = true
         let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(appClosed),
+                              name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(switchedSpace),
                               name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(cancelMenu),
@@ -70,12 +82,15 @@ struct WindowOperation {
         QuitPreparation.shared.addCleanup(patience: .seconds(8)) { [weak self] in
             guard let self else { return nil }
             self.quitting = true
+            self.minimizer.stop()
             self.cancelMenu()
             guard self.working else { return nil }
             return Task { @MainActor in
                 if self.working { await withCheckedContinuation { self.finished = $0 } }
             }
         }
+        minimizeFullScreen = UserDefaults.standard.bool(forKey: "windowsManager.minimizeFullScreen")
+        if minimizeFullScreen { minimizer.start() }
         if UserDefaults.standard.bool(forKey: "windowsManager.menu") { setMenuBar(true) }
     }
 
@@ -106,6 +121,12 @@ struct WindowOperation {
               let window = notification.object as? NSWindow,
               window.isToolboxWorkspace, window.styleMask.contains(.resizable), !window.styleMask.contains(.fullScreen) else { return }
         edgeDrag = WindowEdgeDrag(window: window, model: self, panels: panels)
+    }
+
+    @objc private func appClosed(_ event: Notification) {
+        if let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            minimizer.appClosed(app.processIdentifier)
+        }
     }
 
     @objc private func switchedSpace() {
@@ -146,6 +167,9 @@ struct WindowOperation {
     func togglePause() {
         guard !working else { return }
         paused.toggle()
+        if minimizeFullScreen {
+            if paused { minimizer.stop() } else { minimizer.start() }
+        }
         if paused { edgeDrag?.cancel(); panels.hideDestination() }
         status?.button?.appearsDisabled = paused
         WindowOperation(.app).log(paused ? "Paused" : "Resumed")

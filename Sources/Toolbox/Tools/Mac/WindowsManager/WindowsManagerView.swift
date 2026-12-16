@@ -131,6 +131,14 @@ struct WindowsManagerView: View {
             }.toggleStyle(.switch).controlSize(.small)
             Text("Drag Toolbox to a side for half or to the top to fill. Pause at the join to use an inside half. This trial turns off when you quit.")
                 .font(.caption).foregroundStyle(.secondary)
+            InsetGroup {
+                OptionRow(title: "Minimize in Full Screen") {
+                    Toggle("Minimize in Full Screen", isOn: Binding(get: { model.minimizeFullScreen }, set: model.setMinimizeFullScreen))
+                        .labelsHidden()
+                }
+            }.toggleStyle(.switch).controlSize(.small)
+            Text("Click the yellow middle button to minimize to the Dock. Reopen to return to Full Screen. Allow Toolbox in Privacy & Security → Accessibility to use this in other apps.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

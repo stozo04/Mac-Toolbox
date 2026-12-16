@@ -55,6 +55,7 @@ final class WindowsManagerTests: XCTestCase {
     @MainActor func testSessionStartsWithEdgesOffAndPauseCanBeReversed() {
         let model = WindowsManagerModel()
         XCTAssertFalse(model.edgeSnapping)
+        XCTAssertFalse(model.minimizeFullScreen)
         XCTAssertFalse(model.paused)
         model.togglePause()
         XCTAssertTrue(model.paused)
@@ -69,6 +70,30 @@ final class WindowsManagerTests: XCTestCase {
         XCTAssertTrue(model.guide.contains("Preview Target"))
         model.choose(nil)
         XCTAssertTrue(model.guide.contains("Choose the app"))
+    }
+
+    @MainActor func testMinimizeLightCentersOnTheButtonAndRejectsUnrelatedFrames() {
+        let button = CGRect(x: 1951, y: -9, width: 16, height: 16)
+        XCTAssertEqual(MinimizeLight.dotFrame(button), CGRect(x: 1953, y: -7, width: 12, height: 12))
+        XCTAssertNil(MinimizeLight.dotFrame(.zero))
+        XCTAssertNil(MinimizeLight.dotFrame(CGRect(x: 0, y: 0, width: 1920, height: 28)))
+    }
+
+    func testFullScreenClickMustEndInTheSameAppWithoutDragging() {
+        typealias Press = FullScreenMinimize.Press
+        let down = Press(pid: 17, point: CGPoint(x: 36, y: 44))
+        XCTAssertTrue(down.matches(Press(pid: 17, point: CGPoint(x: 37, y: 45))))
+        XCTAssertFalse(down.matches(Press(pid: 18, point: down.point)))
+        XCTAssertFalse(down.matches(Press(pid: 17, point: CGPoint(x: 56, y: 44))))
+    }
+
+    func testFullScreenClickUsesEachDisplaysTopLeftInQuartzCoordinates() {
+        let screen = CGRect(x: 1920, y: 47, width: 1920, height: 1080)
+        let button = FullScreenMinimize.Press(pid: 17, point: CGPoint(x: 1958, y: -3))
+        XCTAssertTrue(button.nearControls(on: screen, primaryHeight: 1080))
+        XCTAssertFalse(button.nearControls(on: CGRect(x: 0, y: 0, width: 1920, height: 1080), primaryHeight: 1080))
+        let content = FullScreenMinimize.Press(pid: 17, point: CGPoint(x: 1958, y: 410))
+        XCTAssertFalse(content.nearControls(on: screen, primaryHeight: 1080))
     }
 
     func testBlockedActionDoesNotReferToFeaturePermissionControls() {
