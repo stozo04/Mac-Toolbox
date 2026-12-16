@@ -9,6 +9,8 @@ Open **Mac → Windows Manager** to arrange an app’s front window without leav
 3. **Fill Desktop** leaves the Dock and menu bar available, so Finder can sit over your work. Exit native Full Screen first. **Undo Last Arrangement** backs up one move. **Restore Window** returns the selected window to its original position.
 4. Use **More Layouts** for top, bottom, corners, thirds and two-thirds. Turn on **Show in menu bar** to act on the foreground app without returning to this page. Pause suspends commands and edge snapping while Toolbox runs.
 
+If a window resizes partway and stays there, choose **Undo Last Arrangement** to go back or choose another layout. If the window stays at its original size and position, you can try another layout straight away. Toolbox stops sending commands to a window if it cannot verify where it ended up.
+
 **Snap Toolbox to edges** is an optional trial for the main Toolbox window. Drag to a side or the top, pause at the join between displays, or leave the edge to cancel. Hold Option to bypass Toolbox for that drag. The trial resets at launch. macOS may also tile windows according to your Mac settings.
 
 ## Implementation and checks

@@ -12,7 +12,7 @@ extension WindowScreens {
 }
 
 enum WindowActionFailure: Error {
-    case permission, unavailable, unsupported, changed, fullScreen, busy, nothing, refused, unsafe, stopped
+    case permission, unavailable, unsupported, changed, fullScreen, busy, nothing, refused, partial, unsafe, stopped
     var userMessage: String {
         switch self {
         case .permission: return "macOS didn’t let Toolbox control this window. Try the action again."
@@ -22,8 +22,9 @@ enum WindowActionFailure: Error {
         case .fullScreen: return "Exit Full Screen first, then choose Fill Desktop."
         case .busy: return "The app didn’t respond in time. No further moves will be sent."
         case .nothing: return "There’s no saved position to restore."
-        case .refused: return "The app couldn’t use that size. Its original position is unchanged."
-        case .unsafe, .stopped: return "Check this window manually. Toolbox will leave it alone until restart."
+        case .refused: return "The window stayed in its original position and size. Try another layout."
+        case .partial: return "The window resized partway. Try another layout or click Undo Last Arrangement."
+        case .unsafe, .stopped: return "Check the window, then quit and reopen Toolbox to try again."
         }
     }
 }

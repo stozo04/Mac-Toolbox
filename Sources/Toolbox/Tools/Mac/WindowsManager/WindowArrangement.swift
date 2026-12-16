@@ -77,6 +77,27 @@ struct WindowPlacement {
     let validate: (Check) throws -> Void
     let write: (WindowAdjustment) throws -> Void
 
+    struct PartialResize: Error {
+        let frame: CGRect
+    }
+
+    // A window may stop at a size limit. Only recognize a stable, bounded size
+    // change at the same origin. Never retry or move it to finish the command.
+    private func checkResize(_ observed: CGRect, from prior: CGRect, toward expected: CGRect) throws -> Never {
+        func between(_ value: CGFloat, _ a: CGFloat, _ b: CGFloat) -> Bool {
+            (min(a, b)...max(a, b)).contains(value)
+        }
+        guard observed.origin == prior.origin,
+              between(observed.width, prior.width, expected.width),
+              between(observed.height, prior.height, expected.height) else { throw WindowActionFailure.unsafe }
+        Thread.sleep(forTimeInterval: 0.30)
+        do {
+            try validate(.beforeWrite)
+            guard try read() == observed else { throw WindowActionFailure.unsafe }
+        } catch { throw WindowActionFailure.unsafe }
+        throw PartialResize(frame: observed)
+    }
+
     // Shrink before moving, then grow. Never chase a user or retry a timed-out write.
     func apply(from start: CGRect, to end: CGRect, simulateFailure: Bool = false) throws -> CGRect {
         var last = start
@@ -91,9 +112,10 @@ struct WindowPlacement {
             }
             issued = true
             try write(adjustment)
+            var measured = last
             for _ in 0..<16 {
                 Thread.sleep(forTimeInterval: 0.025)
-                let measured = try read()
+                measured = try read()
                 if WindowScreens.same(measured, expected) {
                     // Browsers can report the destination while the visible animation
                     // is still running. The next setter would interrupt that change.
@@ -104,9 +126,9 @@ struct WindowPlacement {
                     return
                 }
             }
-            // Never adopt an unexpected intermediate frame as one of our own.
-            guard WindowScreens.same(try read(), last) else { throw WindowActionFailure.unsafe }
-            throw WindowActionFailure.refused
+            if WindowScreens.same(measured, last) { throw WindowActionFailure.refused }
+            guard case .size = adjustment else { throw WindowActionFailure.unsafe }
+            try checkResize(measured, from: last, toward: expected)
         }
         func place(_ goal: CGRect, simulate: Bool) throws -> CGRect {
             let small = CGSize(width: min(last.width, goal.width), height: min(last.height, goal.height))
@@ -123,6 +145,7 @@ struct WindowPlacement {
         }
         do { return try place(end, simulate: simulateFailure) }
         catch {
+            if error is PartialResize { throw error }
             guard issued else { throw error }
             if let failure = error as? WindowActionFailure, failure == .busy || failure == .unsafe {
                 throw WindowActionFailure.unsafe

@@ -79,7 +79,10 @@ final class WindowService {
                  finish: @escaping (WindowFeedback) -> Void) {
         worker.async {
             let op = WindowOperation(command.area)
-            op.log("Started")
+            func dimensions(_ size: CGSize) -> String {
+                String(format: "%.1f × %.1f points", size.width, size.height)
+            }
+            op.log("Started \(command.title)")
             let undo = command == .undo
             let saved = self.arrangements.undo
             let feedback: WindowFeedback
@@ -102,10 +105,10 @@ final class WindowService {
                     op.log("Selected eligible window")
                 } else if let goal = try self.arrangements.destination(for: target, command: command,
                                                                        frame: frame, screens: selection.screens) {
-                    op.log("Captured original frame")
+                    op.log("Starting size \(dimensions(frame.size))")
                     let placement = WindowPlacement(read: target.frame, validate: validate, write: { change in
                         switch change {
-                        case .size: op.log("Applying size")
+                        case .size(let size): op.log("Requesting \(dimensions(size))")
                         case .position: op.log("Applying position")
                         }
                         do { try target.write(change) }
@@ -117,6 +120,10 @@ final class WindowService {
                     let actual: CGRect
                     do {
                         actual = try placement.apply(from: frame, to: goal, simulateFailure: false)
+                    } catch let partial as WindowPlacement.PartialResize {
+                        self.arrangements.confirm(target, original: frame, actual: partial.frame, screens: selection.screens)
+                        op.log("Settled at \(dimensions(partial.frame.size))")
+                        throw WindowActionFailure.partial
                     } catch WindowActionFailure.unsafe {
                         self.arrangements.stop(target, before: frame)
                         throw WindowActionFailure.unsafe
@@ -147,6 +154,7 @@ final class WindowService {
                 case .busy: op.log("Window timed out", .warning, cause: failure)
                 case .nothing: op.log("No saved arrangement")
                 case .refused: op.log("Placement failed, original frame confirmed", .error, cause: failure)
+                case .partial: op.log("Partial resize confirmed, Undo available", .warning, cause: failure)
                 case .unsafe: op.log("Cannot verify recovery, stopped this window", .critical, cause: failure)
                 case .stopped: op.log("Window still blocked pending restart", .warning, cause: failure)
                 case .permission: op.log("Access unavailable", .warning, cause: failure)

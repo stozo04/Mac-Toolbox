@@ -34,6 +34,66 @@ final class WindowArrangementTests: XCTestCase {
         XCTAssertThrowsError(try state.destination(for: 1, command: .fill, frame: original, screens: screens))
         XCTAssertNoThrow(try state.destination(for: 2, command: .fill, frame: original, screens: screens))
     }
+    func testTopLeftToTopHalfLeavesLimitedWindowReadyForAnotherLayout() throws {
+        let topLeft = CGRect(x: 0, y: 30, width: 960, height: 524)
+        let topHalf = CGRect(x: 0, y: 30, width: 1920, height: 524)
+        var frame = topLeft
+        var writes = 0
+        let placement = WindowPlacement(read: { frame }, validate: { _ in }, write: { change in
+            writes += 1
+            if case .size(let size) = change {
+                frame.size = CGSize(width: min(size.width, 1400), height: size.height)
+            }
+        })
+        XCTAssertThrowsError(try placement.apply(from: topLeft, to: topHalf)) {
+            XCTAssertEqual(($0 as? WindowPlacement.PartialResize)?.frame, frame)
+        }
+        XCTAssertEqual(frame.width, 1400)
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(try placement.apply(from: frame, to: topLeft), topLeft)
+    }
+
+    func testUnchangedSizeKeepsTheOriginalFrame() {
+        let start = CGRect(x: 0, y: 30, width: 1400, height: 524)
+        var writes = 0
+        let action = WindowPlacement(read: { start }, validate: { _ in }, write: { _ in writes += 1 })
+        XCTAssertThrowsError(try action.apply(from: start, to: CGRect(x: 0, y: 30, width: 1920, height: 524))) {
+            XCTAssertEqual($0 as? WindowActionFailure, .refused)
+        }
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testUnsettledResizeDoesNotEnableUndo() {
+        let start = CGRect(origin: desktop.origin, size: original.size)
+        var frame = start
+        var writes = 0
+        let action = WindowPlacement(read: { frame }, validate: { _ in
+            if writes > 0 { frame.size.width += 20 }
+        }, write: { _ in
+            writes += 1
+            frame.size.width = 1400
+        })
+        XCTAssertThrowsError(try action.apply(from: start, to: desktop)) {
+            XCTAssertEqual($0 as? WindowActionFailure, .unsafe)
+        }
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testMovementDuringResizeStillStopsTheWindow() {
+        let start = CGRect(origin: desktop.origin, size: original.size)
+        var frame = start
+        var writes = 0
+        let action = WindowPlacement(read: { frame }, validate: { _ in }, write: { _ in
+            writes += 1
+            frame.size.width = 1400
+            frame.origin.x += 12
+        })
+        XCTAssertThrowsError(try action.apply(from: start, to: desktop)) {
+            XCTAssertEqual($0 as? WindowActionFailure, .unsafe)
+        }
+        XCTAssertEqual(writes, 1)
+    }
+
     func testRecoveryAfterOneWrite() {
         var current = original
         let action = WindowPlacement(read: { current }, validate: { _ in }, write: { change in
