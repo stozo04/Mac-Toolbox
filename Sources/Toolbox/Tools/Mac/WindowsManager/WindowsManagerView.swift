@@ -52,7 +52,7 @@ struct WindowsManagerView: View {
 
     private var selectors: some View {
         InsetGroup {
-            LabeledContent("App") {
+            OptionRow(title: "App") {
                 Picker("App", selection: Binding(get: { model.selectedApp }, set: model.choose)) {
                     Text("Choose an app…").tag(nil as WindowOwner?)
                     Divider()
@@ -60,10 +60,10 @@ struct WindowsManagerView: View {
                         Text(owner.name).tag(Optional(owner))
                     }
                 }.labelsHidden().frame(maxWidth: 360)
-            }.padding(.vertical, 10)
+            }
             if model.screens.frames.count > 1 {
                 Divider()
-                LabeledContent("Display") {
+                OptionRow(title: "Display") {
                     Picker("Display", selection: $model.displayIndex) {
                         Text("Current Display").tag(nil as Int?)
                         ForEach(Array(model.screens.orderedDisplays.enumerated()), id: \.offset) { index, frame in
@@ -73,7 +73,7 @@ struct WindowsManagerView: View {
                     .onChange(of: model.displayIndex) { _, _ in
                         WindowOperation(.settings).log("Changed layout destination")
                     }
-                }.padding(.vertical, 10)
+                }
             }
         }
         .disabled(model.working)
@@ -149,13 +149,16 @@ struct WindowsManagerView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Options", systemImage: "slider.horizontal.3").font(.headline)
             InsetGroup {
-                Toggle("Show in menu bar", isOn: Binding(get: { model.inMenuBar }, set: model.setMenuBar))
-                    .padding(.vertical, 10)
+                OptionRow(title: "Show in menu bar") {
+                    Toggle("Show in menu bar", isOn: Binding(get: { model.inMenuBar }, set: model.setMenuBar))
+                        .labelsHidden()
+                }
                 Divider()
-                Toggle("Snap Toolbox to edges", isOn: $model.edgeSnapping)
-                    .padding(.vertical, 10)
+                OptionRow(title: "Snap Toolbox to edges") {
+                    Toggle("Snap Toolbox to edges", isOn: $model.edgeSnapping).labelsHidden()
+                }
             }.toggleStyle(.switch).controlSize(.small)
-            Text("Drag Toolbox to a side for half or to the top to fill. Pause on either side between displays. This trial turns off when you quit.")
+            Text("Drag Toolbox to a side for half or to the top to fill. Pause at the join to use an inside half. This trial turns off when you quit.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

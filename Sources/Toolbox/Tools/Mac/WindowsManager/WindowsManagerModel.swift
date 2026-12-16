@@ -143,7 +143,11 @@ struct WindowOperation {
         selectedApp = owner
         accessNote = ""
         refreshAccess()
-        guide = owner == nil ? "Choose the app whose front window you want to arrange." : "Preview Target outlines the app’s front window."
+        if owner == nil {
+            guide = "Choose the app whose front window you want to arrange."
+        } else {
+            guide = trusted ? "Preview Target outlines the app’s front window." : "Click Request Access under Permissions to arrange this app."
+        }
         WindowOperation(.settings).log("Changed app selection")
     }
 
@@ -151,6 +155,7 @@ struct WindowOperation {
         guard let app = selectedApp else { trusted = false; return }
         trusted = WindowAccess.permitted(app.bundle)
         if permissions.changed(app.bundle, allowed: trusted) {
+            guide = trusted ? "Access allowed. Choose an action when you’re ready." : "Click Request Access under Permissions to arrange this app."
             WindowOperation(.access).log(trusted ? "Access granted" : "Access revoked", trusted ? .info : .warning)
         }
         if trusted { accessNote = "" }
@@ -294,7 +299,7 @@ struct WindowOperation {
         }
         refreshAccess()
         guard trusted else {
-            guide = "Allow access to this app, then choose the action again."
+            guide = "Click Request Access under Permissions, then try again."
             WindowOperation(.access).log("Waiting for access")
             return
         }

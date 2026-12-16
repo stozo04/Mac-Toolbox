@@ -13,7 +13,7 @@ struct WindowPermissionHistory {
 enum WindowAccess {
     static var instructions: String {
         if #available(macOS 27.3, *) {
-            return "Under Privacy & Security, open System & App Protection Override. Add Toolbox with +, then select Choose Apps. "
+            return "Under Privacy & Security, open System & App Protection Override. Select Toolbox or add it with +. Select Choose Apps. "
                 + "Choose only the apps you need. Leave Bypass System Protections off."
         }
         return "In Privacy & Security, turn on Toolbox in the access list for controlling other apps. On older systems this is called Accessibility."
