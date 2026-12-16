@@ -92,7 +92,6 @@ extension WindowLayout {
             panel.contentView = container
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                                  userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-        case .permission: return
         }
         notice = panel
         panel.orderFrontRegardless()

@@ -42,9 +42,6 @@ struct WindowOperation {
     private var openManager: (() -> Void)?
     @Published private(set) var paused = false
     @Published private(set) var inMenuBar = false
-    @Published private(set) var access = WindowAccess.noSelection
-    var trusted: Bool { access == .allowed }
-    @Published var accessNote = ""
     @Published var edgeSnapping = false {
         didSet {
             if !edgeSnapping { edgeDrag?.cancel() }
@@ -53,7 +50,8 @@ struct WindowOperation {
     }
     @Published var selectedApp: WindowOwner?
     @Published var apps: [WindowOwner] = []
-    @Published var guide = "Choose the app whose front window you want to arrange."
+    private static let chooseApp = "Choose the app whose front window you want to arrange."
+    @Published var guide = WindowsManagerModel.chooseApp
     @Published var working = false
     @Published var screens = WindowScreens.current()
     @Published var displayIndex: Int?
@@ -137,50 +135,12 @@ struct WindowOperation {
             screens = current
             guide = "Displays changed. Check the destination before moving."
         }
-        refreshAccess()
     }
 
     func choose(_ owner: WindowOwner?) {
         selectedApp = owner
-        accessNote = ""
-        refreshAccess()
-        guide = access.explanation
+        guide = owner == nil ? Self.chooseApp : "Preview Target outlines the app’s front window."
         WindowOperation(.settings).log("Changed app selection")
-    }
-
-    func refreshAccess() {
-        guard let app = selectedApp else {
-            access = .noSelection
-            accessNote = ""
-            return
-        }
-        let previous = access
-        access = WindowAccess.current(for: app.bundle)
-        if access != previous {
-            guide = access.explanation
-            accessNote = ""
-        }
-        if permissions.changed(app.bundle, allowed: trusted) {
-            WindowOperation(.access).log(trusted ? "Access available" : "Access unavailable", trusted ? .info : .warning)
-        }
-    }
-
-    func recheck() {
-        refreshAccess()
-        guide = trusted ? "Toolbox can reach this app. Choose an action when you’re ready." : access.explanation
-        WindowOperation(.access).log(trusted ? "Recheck confirmed access" : "Recheck could not confirm access")
-    }
-
-    func openSettings(open: (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
-        let operation = WindowOperation(.access)
-        accessNote = ""
-        let address = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        guard let url = URL(string: address), open(url) else {
-            accessNote = "Couldn’t open System Settings. Open Privacy & Security manually."
-            operation.log("Could not open Accessibility settings", .warning)
-            return
-        }
-        operation.log("Opened Accessibility settings")
     }
 
     func togglePause() {
@@ -303,10 +263,14 @@ struct WindowOperation {
             WindowOperation(command.area).log("No selected app available", .warning)
             return
         }
-        refreshAccess()
-        guard trusted else {
-            guide = access.explanation
-            WindowOperation(.access).log("Toolbox access unavailable")
+        // Check Toolbox’s current grant only when asked to act, before changing focus.
+        let allowed = AccessibilityAccess.canControl(owner.bundle)
+        if permissions.changed(owner.bundle, allowed: allowed) {
+            WindowOperation(.access).log(allowed ? "Access available" : "Access unavailable", allowed ? .info : .warning)
+        }
+        guard allowed else {
+            guide = WindowActionFailure.permission.userMessage
+            WindowOperation(command.area).log("Toolbox access unavailable")
             return
         }
         var action = command
@@ -343,16 +307,6 @@ struct WindowOperation {
 
     // A command from another app must never navigate away from an active Toolbox task.
     private func receive(_ result: WindowFeedback, fromMenu: Bool) {
-        if case let .permission(owner) = result {
-            if fromMenu {
-                panels.show(.message("macOS blocked this window. Recheck access in Mac → Windows Manager."))
-            } else {
-                choose(owner)
-                access = .appUnavailable
-                guide = access.explanation
-            }
-            return
-        }
         panels.show(result) { message in
             if !fromMenu { guide = message }
         }

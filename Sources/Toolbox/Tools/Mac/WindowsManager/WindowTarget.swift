@@ -15,7 +15,7 @@ enum WindowActionFailure: Error {
     case permission, unavailable, unsupported, changed, fullScreen, busy, nothing, refused, unsafe, stopped
     var userMessage: String {
         switch self {
-        case .permission: return "macOS blocked this window. Recheck Toolbox’s access."
+        case .permission: return "macOS didn’t let Toolbox control this window. Try the action again."
         case .unavailable: return "Select a regular app window, then try again."
         case .unsupported: return "This window can’t be resized. Select a regular window instead."
         case .changed: return "The window or display changed. Select the window again."

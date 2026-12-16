@@ -3,25 +3,11 @@ import XCTest
 @testable import Toolbox
 
 final class WindowPermissionTests: XCTestCase {
-    func testExistingAppPermissionDoesNotRequireAnotherGrant() {
-        let access = WindowAccess.current(for: "sample", canControl: { $0 == "sample" }, toolboxGranted: {
-            XCTFail("An existing app permission is sufficient")
-            return false
+    func testEmptyTargetNeverAsksForControl() {
+        XCTAssertFalse(AccessibilityAccess.canControl("") { _ in
+            XCTFail("No target was chosen")
+            return true
         })
-        XCTAssertEqual(access, .allowed)
-        for state in [access, .appUnavailable, .toolboxUnavailable, .noSelection] {
-            XCTAssertFalse(state.explanation.contains("Request Access"))
-        }
-    }
-
-    func testSharedGrantNeverExpandsToAnUnapprovedApp() {
-        let allowed = WindowAccess.current(for: "one", canControl: { $0 == "one" }, toolboxGranted: { true })
-        XCTAssertEqual(allowed, .allowed)
-        let other = WindowAccess.current(for: "two", canControl: { $0 == "one" }, toolboxGranted: { true })
-        XCTAssertEqual(other, .appUnavailable)
-        let unavailable = WindowAccess.current(for: "one", canControl: { _ in false }, toolboxGranted: { false })
-        XCTAssertEqual(unavailable, .toolboxUnavailable)
-        XCTAssertFalse(unavailable.explanation.contains("Request Access"))
     }
 
     #if compiler(>=6.4)
@@ -40,6 +26,24 @@ final class WindowPermissionTests: XCTestCase {
         }
         XCTAssertEqual(calls, 2)
     }
+
+    @available(macOS 27.3, *)
+    func testNoActionRequestsBlanketControl() {
+        XCTAssertFalse(AccessibilityAccess.canControl(kAXTrustedCheckTargetAllApplications as String) { _ in
+            XCTFail("Only individual targets are valid")
+            return true
+        })
+    }
+
+    @available(macOS 27.3, *)
+    func testOneGrantDoesNotAuthorizeAnotherApp() {
+        func allowed(_ query: CFDictionary) -> Bool {
+            let options = query as NSDictionary
+            return options[kAXTrustedCheckOptionTargetBundleIdentifier as String] as? String == "one"
+        }
+        XCTAssertTrue(AccessibilityAccess.canControl("one", check: allowed))
+        XCTAssertFalse(AccessibilityAccess.canControl("two", check: allowed))
+    }
     #endif
 
     func testSwitchingAppsIsNotRevocation() {
@@ -48,21 +52,5 @@ final class WindowPermissionTests: XCTestCase {
         XCTAssertFalse(history.changed("file-manager", allowed: false))
         XCTAssertTrue(history.changed("browser", allowed: false))
         XCTAssertTrue(history.changed("browser", allowed: true))
-    }
-    func testPermissionGuidanceMatchesNewSystemPane() {
-        if #available(macOS 27.3, *) {
-            XCTAssertTrue(WindowAccess.instructions.contains("System & App Protection Override"))
-            XCTAssertFalse(WindowAccess.instructions.contains("Choose Apps"))
-            XCTAssertTrue(WindowAccess.instructions.contains("Toolbox"))
-        }
-    }
-    @MainActor func testOpeningSettingsNeverRequestsAnotherGrant() async {
-        let model = WindowsManagerModel()
-        var destinations: [URL] = []
-        for _ in 0..<2 {
-            model.openSettings(open: { destinations.append($0); return true })
-        }
-        XCTAssertEqual(destinations.map(\.absoluteString), Array(repeating:
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", count: 2))
     }
 }

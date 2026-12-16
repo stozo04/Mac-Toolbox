@@ -26,29 +26,3 @@ extension AccessibilityAccess {
         return isGranted
     }
 }
-
-enum WindowAccess: Equatable {
-    case noSelection, allowed, toolboxUnavailable, appUnavailable
-
-    static func current(for bundle: String, canControl: (String) -> Bool = { AccessibilityAccess.canControl($0) },
-                        toolboxGranted: () -> Bool = { AccessibilityAccess.isGranted }) -> Self {
-        if canControl(bundle) { return .allowed }
-        return toolboxGranted() ? .appUnavailable : .toolboxUnavailable
-    }
-
-    static var instructions: String {
-        if #available(macOS 27.3, *) {
-            return "Windows Manager uses Toolbox’s existing access. View it in Privacy & Security → System & App Protection Override."
-        }
-        return "Windows Manager uses Toolbox’s existing access. View it in Privacy & Security → Accessibility."
-    }
-
-    var explanation: String {
-        switch self {
-        case .noSelection: return "Choose an app to check its window controls."
-        case .allowed: return "Preview Target outlines the app’s front window."
-        case .toolboxUnavailable: return "macOS isn’t confirming Toolbox’s access. Click Recheck to try again."
-        case .appUnavailable: return "macOS isn’t allowing Toolbox to control this app. Try another app or click Recheck."
-        }
-    }
-}

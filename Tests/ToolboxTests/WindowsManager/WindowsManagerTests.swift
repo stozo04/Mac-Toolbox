@@ -16,7 +16,7 @@ final class WindowsManagerTests: XCTestCase {
         model.selectedApp = WindowOwner(pid: -1, bundle: "test.closed", name: "Closed")
         model.refreshControls()
         XCTAssertNil(model.selectedApp)
-        XCTAssertFalse(model.trusted)
+        XCTAssertEqual(model.guide, "That app closed. Choose another app.")
         XCTAssertFalse(model.apps.contains { $0.pid == ProcessInfo.processInfo.processIdentifier })
     }
 
@@ -41,11 +41,19 @@ final class WindowsManagerTests: XCTestCase {
         XCTAssertFalse(model.paused)
     }
 
-    @MainActor func testAccessPanelFailureShowsRecoveryAndRetryClearsIt() {
+    @MainActor func testChoosingAnAppGivesLayoutGuidanceBeforeAnyAction() {
         let model = WindowsManagerModel()
-        model.openSettings(open: { _ in false })
-        XCTAssertFalse(model.accessNote.isEmpty)
-        model.openSettings(open: { _ in true })
-        XCTAssertTrue(model.accessNote.isEmpty)
+        let window = WindowOwner(pid: -1, bundle: "", name: "Example")
+        model.choose(window)
+        XCTAssertTrue(model.guide.contains("Preview Target"))
+        model.choose(nil)
+        XCTAssertTrue(model.guide.contains("Choose the app"))
+    }
+
+    func testBlockedActionDoesNotReferToFeaturePermissionControls() {
+        let message = WindowActionFailure.permission.userMessage
+        XCTAssertTrue(message.contains("Toolbox"))
+        XCTAssertFalse(message.contains("Recheck"))
+        XCTAssertFalse(message.contains("Settings"))
     }
 }

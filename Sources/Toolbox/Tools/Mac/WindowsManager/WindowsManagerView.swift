@@ -27,8 +27,6 @@ struct WindowsManagerView: View {
             MacCard {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        permissions
-                        Divider()
                         options
                         Divider()
                         Label("Keep Finder in reach", systemImage: "macwindow.on.rectangle").font(.headline)
@@ -116,33 +114,6 @@ struct WindowsManagerView: View {
             }
         }
         .disabled(model.working || model.paused || model.selectedApp == nil)
-    }
-
-    private var permissions: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Label("Access", systemImage: "hand.raised.fill").font(.headline)
-                Spacer()
-                if model.selectedApp != nil {
-                    Pill(text: model.trusted ? "Allowed" : "Unavailable", color: model.trusted ? .green : .orange)
-                }
-            }
-            if let app = model.selectedApp {
-                Text(model.trusted ? "Toolbox can arrange windows in \(app.name)." : "Toolbox can’t currently arrange windows in \(app.name).")
-                    .font(.callout)
-                if !model.trusted {
-                    Text(WindowAccess.instructions).font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button("Open Settings") { model.openSettings() }
-                    Button("Recheck") { model.recheck() }
-                }
-                if !model.accessNote.isEmpty { Text(model.accessNote).font(.caption) }
-            } else {
-                Text("Choose an app to check whether Toolbox can move its windows.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }.disabled(model.working)
     }
 
     private var options: some View {

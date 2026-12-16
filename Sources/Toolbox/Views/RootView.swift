@@ -32,7 +32,7 @@ struct RootView: View {
         }
         .background(Theme.background)
         .onAppear {
-            WindowsManagerModel.shared.start { [weak state, openWindow] in
+            WindowsManagerModel.shared.start { [weak state = state, openWindow] in
                 guard let tool = ToolCatalog.tool(id: "Mac/Windows Manager") else { return }
                 state?.open(tool)
                 NSApp.activate()

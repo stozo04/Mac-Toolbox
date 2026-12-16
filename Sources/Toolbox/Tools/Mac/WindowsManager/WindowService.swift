@@ -46,7 +46,7 @@ struct WindowSelection: Sendable {
 }
 
 enum WindowFeedback {
-    case outline(CGRect), message(String), permission(WindowOwner?), complete(String)
+    case outline(CGRect), message(String), complete(String)
 }
 
 final class WindowService {
@@ -126,9 +126,6 @@ final class WindowService {
                     op.log("Already in position, kept original frame")
                     feedback = .complete(command.area == .fill ? "Already filled" : "Already in position")
                 }
-            } catch WindowActionFailure.permission {
-                op.log("Access required", .warning, cause: WindowActionFailure.permission)
-                feedback = .permission(undo ? saved?.owner : selection.owner)
             } catch {
                 let failure = (error as? WindowActionFailure) ?? .unavailable
                 if undo { self.arrangements.failedUndo(failure) }
