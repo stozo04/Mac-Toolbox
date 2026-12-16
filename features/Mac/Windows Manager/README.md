@@ -4,7 +4,7 @@ Open **Mac → Windows Manager** to arrange an app’s front window without leav
 
 ## First use
 
-1. Choose an open app. If access is missing, click **Request Access**, allow just the app you need where macOS offers that choice, return and click **Recheck**. Nothing moves until you choose an action.
+1. Choose an open app. Windows Manager uses Toolbox’s existing access. **Recheck** refreshes the status, and **Open Settings** shows the system pane without asking for another grant. Nothing moves until you choose an action.
 2. Click **Preview Target** to outline the front window. Choose **Current Display** or pick a destination. To use the inside halves of two monitors, choose **Left Display** and **Right Half**, or **Right Display** and **Left Half**.
 3. **Fill Desktop** leaves the Dock and menu bar available, so Finder can sit over your work. Exit native Full Screen first. **Undo Last Arrangement** backs up one move. **Restore Window** returns the selected window to its original position.
 4. Use **More Layouts** for top, bottom, corners, thirds and two-thirds. Turn on **Show in menu bar** to act on the foreground app without returning to this page. Pause suspends commands and edge snapping while Toolbox runs.

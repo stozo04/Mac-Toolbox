@@ -42,7 +42,8 @@ struct WindowOperation {
     private var openManager: (() -> Void)?
     @Published private(set) var paused = false
     @Published private(set) var inMenuBar = false
-    @Published private(set) var trusted = false
+    @Published private(set) var access = WindowAccess.noSelection
+    var trusted: Bool { access == .allowed }
     @Published var accessNote = ""
     @Published var edgeSnapping = false {
         didSet {
@@ -143,34 +144,39 @@ struct WindowOperation {
         selectedApp = owner
         accessNote = ""
         refreshAccess()
-        if owner == nil {
-            guide = "Choose the app whose front window you want to arrange."
-        } else {
-            guide = trusted ? "Preview Target outlines the app’s front window." : "Click Request Access under Permissions to arrange this app."
-        }
+        guide = access.explanation
         WindowOperation(.settings).log("Changed app selection")
     }
 
     func refreshAccess() {
-        guard let app = selectedApp else { trusted = false; return }
-        trusted = WindowAccess.permitted(app.bundle)
-        if permissions.changed(app.bundle, allowed: trusted) {
-            guide = trusted ? "Access allowed. Choose an action when you’re ready." : "Click Request Access under Permissions to arrange this app."
-            WindowOperation(.access).log(trusted ? "Access granted" : "Access revoked", trusted ? .info : .warning)
+        guard let app = selectedApp else {
+            access = .noSelection
+            accessNote = ""
+            return
         }
-        if trusted { accessNote = "" }
+        let previous = access
+        access = WindowAccess.current(for: app.bundle)
+        if access != previous {
+            guide = access.explanation
+            accessNote = ""
+        }
+        if permissions.changed(app.bundle, allowed: trusted) {
+            WindowOperation(.access).log(trusted ? "Access available" : "Access unavailable", trusted ? .info : .warning)
+        }
     }
 
-    func requestAccess(prompt: (() -> Void)? = nil, open: (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
+    func recheck() {
+        refreshAccess()
+        guide = trusted ? "Toolbox can reach this app. Choose an action when you’re ready." : access.explanation
+        WindowOperation(.access).log(trusted ? "Recheck confirmed access" : "Recheck could not confirm access")
+    }
+
+    func openSettings(open: (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         let operation = WindowOperation(.access)
-        operation.log("Requested system access panel")
         accessNote = ""
-        if let prompt { prompt() }
-        else if let selectedApp, !trusted { _ = WindowAccess.permitted(selectedApp.bundle, prompt: true) }
-        // macOS can suppress a previously dismissed prompt. Always navigate as well.
         let address = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         guard let url = URL(string: address), open(url) else {
-            accessNote = "Open System Settings manually and follow the steps above."
+            accessNote = "Couldn’t open System Settings. Open Privacy & Security manually."
             operation.log("Could not open Accessibility settings", .warning)
             return
         }
@@ -299,8 +305,8 @@ struct WindowOperation {
         }
         refreshAccess()
         guard trusted else {
-            guide = "Click Request Access under Permissions, then try again."
-            WindowOperation(.access).log("Waiting for access")
+            guide = access.explanation
+            WindowOperation(.access).log("Toolbox access unavailable")
             return
         }
         var action = command
@@ -339,10 +345,11 @@ struct WindowOperation {
     private func receive(_ result: WindowFeedback, fromMenu: Bool) {
         if case let .permission(owner) = result {
             if fromMenu {
-                panels.show(.message("Open Mac → Windows Manager in Toolbox to allow access to this app."))
+                panels.show(.message("macOS blocked this window. Recheck access in Mac → Windows Manager."))
             } else {
                 choose(owner)
-                guide = "Allow access, then choose your action again."
+                access = .appUnavailable
+                guide = access.explanation
             }
             return
         }

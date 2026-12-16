@@ -121,21 +121,21 @@ struct WindowsManagerView: View {
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label("Permissions", systemImage: "hand.raised.fill").font(.headline)
+                Label("Access", systemImage: "hand.raised.fill").font(.headline)
                 Spacer()
                 if model.selectedApp != nil {
-                    Pill(text: model.trusted ? "Allowed" : "Needs access", color: model.trusted ? .green : .orange)
+                    Pill(text: model.trusted ? "Allowed" : "Unavailable", color: model.trusted ? .green : .orange)
                 }
             }
             if let app = model.selectedApp {
-                Text(model.trusted ? "Toolbox can arrange windows in \(app.name)." : "Allow Toolbox to move and resize windows in \(app.name).")
+                Text(model.trusted ? "Toolbox can arrange windows in \(app.name)." : "Toolbox can’t currently arrange windows in \(app.name).")
                     .font(.callout)
                 if !model.trusted {
                     Text(WindowAccess.instructions).font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button(model.trusted ? "Open Settings" : "Request Access") { model.requestAccess() }
-                    Button("Recheck") { model.refreshAccess() }
+                    Button("Open Settings") { model.openSettings() }
+                    Button("Recheck") { model.recheck() }
                 }
                 if !model.accessNote.isEmpty { Text(model.accessNote).font(.caption) }
             } else {

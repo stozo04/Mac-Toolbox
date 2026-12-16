@@ -43,9 +43,9 @@ final class WindowsManagerTests: XCTestCase {
 
     @MainActor func testAccessPanelFailureShowsRecoveryAndRetryClearsIt() {
         let model = WindowsManagerModel()
-        model.requestAccess(prompt: {}, open: { _ in false })
+        model.openSettings(open: { _ in false })
         XCTAssertFalse(model.accessNote.isEmpty)
-        model.requestAccess(prompt: {}, open: { _ in true })
+        model.openSettings(open: { _ in true })
         XCTAssertTrue(model.accessNote.isEmpty)
     }
 }

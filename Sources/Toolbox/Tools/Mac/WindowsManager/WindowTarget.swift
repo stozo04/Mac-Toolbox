@@ -15,7 +15,7 @@ enum WindowActionFailure: Error {
     case permission, unavailable, unsupported, changed, fullScreen, busy, nothing, refused, unsafe, stopped
     var userMessage: String {
         switch self {
-        case .permission: return "Allow access in Settings, then select the window again."
+        case .permission: return "macOS blocked this window. Recheck Toolbox’s access."
         case .unavailable: return "Select a regular app window, then try again."
         case .unsupported: return "This window can’t be resized. Select a regular window instead."
         case .changed: return "The window or display changed. Select the window again."
@@ -68,7 +68,7 @@ struct WindowTarget: Equatable {
 
     static func focused(_ owner: WindowOwner?) throws -> WindowTarget {
         guard let owner else { throw WindowActionFailure.unavailable }
-        guard WindowAccess.permitted(owner.bundle) else { throw WindowActionFailure.permission }
+        guard AccessibilityAccess.canControl(owner.bundle) else { throw WindowActionFailure.permission }
         let app = AXUIElementCreateApplication(owner.pid)
         AXUIElementSetMessagingTimeout(app, 0.35)
         let value = try read(app, kAXFocusedWindowAttribute)
@@ -81,7 +81,7 @@ struct WindowTarget: Equatable {
     }
 
     func validate(focused: Bool) throws {
-        guard WindowAccess.permitted(owner.bundle) else { throw WindowActionFailure.permission }
+        guard AccessibilityAccess.canControl(owner.bundle) else { throw WindowActionFailure.permission }
         guard let running = NSRunningApplication(processIdentifier: owner.pid),
               !running.isTerminated, !running.isHidden, running.bundleIdentifier == owner.bundle else {
             throw WindowActionFailure.changed

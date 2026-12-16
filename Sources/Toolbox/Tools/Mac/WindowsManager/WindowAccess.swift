@@ -10,22 +10,45 @@ struct WindowPermissionHistory {
     }
 }
 
-enum WindowAccess {
-    static var instructions: String {
-        if #available(macOS 27.3, *) {
-            return "Under Privacy & Security, open System & App Protection Override. Select Toolbox or add it with +. Select Choose Apps. "
-                + "Choose only the apps you need. Leave Bypass System Protections off."
-        }
-        return "In Privacy & Security, turn on Toolbox in the access list for controlling other apps. On older systems this is called Accessibility."
-    }
-
-    static func permitted(_ bundle: String?, prompt: Bool = false) -> Bool {
-        var options: [String: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt]
+// Window controls run as Toolbox. A general grant can be limited to specific apps.
+// Only macOS's check for the chosen app can authorize a move on a scoped system.
+extension AccessibilityAccess {
+    static func canControl(_ bundle: String, check: (CFDictionary) -> Bool = { AXIsProcessTrustedWithOptions($0) }) -> Bool {
+        guard !bundle.isEmpty else { return false }
         #if compiler(>=6.4)
-        if #available(macOS 27.3, *), let bundle {
-            options[kAXTrustedCheckOptionTargetBundleIdentifier as String] = bundle
+        if #available(macOS 27.3, *) {
+            let target = kAXTrustedCheckOptionTargetBundleIdentifier as String
+            guard bundle != kAXTrustedCheckTargetAllApplications as String else { return false }
+            let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            return check([target: bundle, prompt: false] as CFDictionary)
         }
         #endif
-        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+        return isGranted
+    }
+}
+
+enum WindowAccess: Equatable {
+    case noSelection, allowed, toolboxUnavailable, appUnavailable
+
+    static func current(for bundle: String, canControl: (String) -> Bool = { AccessibilityAccess.canControl($0) },
+                        toolboxGranted: () -> Bool = { AccessibilityAccess.isGranted }) -> Self {
+        if canControl(bundle) { return .allowed }
+        return toolboxGranted() ? .appUnavailable : .toolboxUnavailable
+    }
+
+    static var instructions: String {
+        if #available(macOS 27.3, *) {
+            return "Windows Manager uses Toolbox’s existing access. View it in Privacy & Security → System & App Protection Override."
+        }
+        return "Windows Manager uses Toolbox’s existing access. View it in Privacy & Security → Accessibility."
+    }
+
+    var explanation: String {
+        switch self {
+        case .noSelection: return "Choose an app to check its window controls."
+        case .allowed: return "Preview Target outlines the app’s front window."
+        case .toolboxUnavailable: return "macOS isn’t confirming Toolbox’s access. Click Recheck to try again."
+        case .appUnavailable: return "macOS isn’t allowing Toolbox to control this app. Try another app or click Recheck."
+        }
     }
 }
