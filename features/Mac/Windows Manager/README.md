@@ -15,7 +15,13 @@ If a window resizes partway and stays there, choose **Undo Last Arrangement** to
 
 For other apps, allow Toolbox in System Settings → Privacy & Security → Accessibility. The app must expose its disabled minimize button, full-screen state and Dock notifications to macOS Accessibility. Toolbox watches pointer movement and left clicks without blocking them. When the pointer reveals the full-screen title bar, a click-through yellow indicator covers the disabled middle button. Toolbox checks the exact button and remembers the window only in memory. It does not record click positions or window titles.
 
-**Snap Toolbox to edges** is an optional trial for the main Toolbox window. Drag to a side or the top, pause at the join between displays, or leave the edge to cancel. Hold Option to bypass Toolbox for that drag. The trial resets at launch. macOS may also tile windows according to your Mac settings.
+**Snap windows to edges** remembers your setting between launches. Drag a title bar to either side of a display. Pause at a shared edge. Keep dragging onto either free rectangle. It turns blue and previews the matching half of that display. The chooser follows you up and down along the edge. Release on a blue target to snap, or drag past the chooser toward the middle of the display to cancel. Return to the edge to try again during the same drag. You can also release at the edge and click a rectangle. A lock marks only a window snapped by Toolbox in this session. Moving, resizing, minimizing or closing it releases the lock, even if another window has the same size and position. Hold Option to bypass snapping. Dragging Toolbox to the top still fills the desktop.
+
+![Left target highlighted](../../../images/Mac/Window%20Snap%20Left.png) ![Right target highlighted](../../../images/Mac/Window%20Snap%20Right.png) ![Left side locked by a snapped window](../../../images/Mac/Window%20Snap%20Locked.png)
+
+Toolbox tries an equal split first. If an app stops shrinking at a wider size, its neighbor gets the remaining space. A gallery choice can resize the window you just snapped, but never an unrelated window. If both minimum widths cannot fit, choose a different window. Messages dismiss automatically after five seconds.
+
+After a side snap, click a window preview in the free half or click the empty background, press Escape or click × to keep just the first snap. Each eligible document or Finder folder appears separately. Manually arranged windows stay available in the gallery. Other apps require Accessibility access. The picker skips hidden, minimized, full-screen and nonresizable windows and stays closed when nothing qualifies. Window previews use ScreenCaptureKit on this Mac. Without Screen Recording access you can still choose by app icon and title. Open Settings in the picker to review access. Previews and titles are not saved or logged. macOS may also tile windows according to your Mac settings.
 
 ## Implementation and checks
 

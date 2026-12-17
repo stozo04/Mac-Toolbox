@@ -125,11 +125,11 @@ struct WindowsManagerView: View {
                         .labelsHidden()
                 }
                 Divider()
-                OptionRow(title: "Snap Toolbox to edges") {
-                    Toggle("Snap Toolbox to edges", isOn: $model.edgeSnapping).labelsHidden()
+                OptionRow(title: "Snap windows to edges") {
+                    Toggle("Snap windows to edges", isOn: $model.edgeSnapping).labelsHidden()
                 }
             }.toggleStyle(.switch).controlSize(.small)
-            Text("Drag Toolbox to a side for half or to the top to fill. Pause at the join to use an inside half. This trial turns off when you quit.")
+            Text("Drag to either edge. Pause between displays. Release on blue to snap or move away to cancel. Pick another window or click outside. Other apps need Accessibility access.")
                 .font(.caption).foregroundStyle(.secondary)
             InsetGroup {
                 OptionRow(title: "Minimize in Full Screen") {

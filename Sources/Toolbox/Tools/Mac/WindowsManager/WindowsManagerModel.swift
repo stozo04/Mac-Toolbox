@@ -44,6 +44,10 @@ struct WindowOperation {
         WindowOperation(.settings).log(enabled ? "Full-screen minimize enabled" : "Full-screen minimize disabled")
     }
 
+    private var monitor: Any?
+    private var external: ExternalEdgeDrag?
+    private var picker: WindowPairPicker?
+    private var offerID = UUID()
     private var edgeDrag: WindowEdgeDrag?
     private var permissions = WindowPermissionHistory()
     private var finished: CheckedContinuation<Void, Never>?
@@ -54,8 +58,19 @@ struct WindowOperation {
     @Published private(set) var inMenuBar = false
     @Published var edgeSnapping = false {
         didSet {
-            if !edgeSnapping { edgeDrag?.cancel() }
-            WindowOperation(.settings).log(edgeSnapping ? "Window edge trial enabled" : "Window edge trial disabled")
+            UserDefaults.standard.set(edgeSnapping, forKey: "windowsManager.edgeSnapping")
+            stopSnapping()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            if edgeSnapping {
+                monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+                    self?.observe(event)
+                }
+            }
+            WindowOperation(.settings).log(edgeSnapping ? "Edge snapping enabled" : "Edge snapping disabled")
+            if edgeSnapping && monitor == nil {
+                guide = "Couldn’t monitor window drags. Turn snapping off and back on."
+                WindowOperation(.settings).log("Mouse monitor unavailable", .warning, cause: WindowActionFailure.unavailable)
+            }
         }
     }
     @Published var selectedApp: WindowOwner?
@@ -89,6 +104,7 @@ struct WindowOperation {
                 if self.working { await withCheckedContinuation { self.finished = $0 } }
             }
         }
+        if UserDefaults.standard.bool(forKey: "windowsManager.edgeSnapping") { edgeSnapping = true }
         minimizeFullScreen = UserDefaults.standard.bool(forKey: "windowsManager.minimizeFullScreen")
         if minimizeFullScreen { minimizer.start() }
         if UserDefaults.standard.bool(forKey: "windowsManager.menu") { setMenuBar(true) }
@@ -114,8 +130,57 @@ struct WindowOperation {
         WindowOperation(.settings).log(enabled ? "Menu bar enabled" : "Menu bar hidden")
     }
 
-    @objc func windowWillMove(_ notification: Notification) {
+    private func stopSnapping() {
+        panels.hideDestination()
         edgeDrag?.cancel()
+        external?.cancel()
+        external = nil
+        offerID = UUID()
+        picker?.orderOut(nil)
+        picker = nil
+    }
+
+    private func observe(_ event: NSEvent) {
+        guard edgeSnapping, !paused, !quitting, !working else { return }
+        switch event.type {
+        case .leftMouseDown:
+            stopSnapping()
+            if !event.modifierFlags.contains(.option) { external = ExternalEdgeDrag(panels: panels) }
+        case .leftMouseDragged: external?.begin()
+        case .leftMouseUp:
+            external?.finish(model: self)
+        default: break
+        }
+    }
+
+    func snap(_ request: WindowSnap) {
+        guard edgeSnapping, !paused, !quitting, !working, request.pair.screens == .current() else { return }
+        let pair = request.pair
+        let selection = service.select(owner: request.choice?.target.owner, undo: request.choice != nil)
+        execute(.place(pair.side, display: pair.display), selection: selection, fromMenu: true, snap: request)
+    }
+
+    func offer(_ pair: WindowPair, after id: CGWindowID, first: WindowSelection? = nil) {
+        guard edgeSnapping, pair.canOffer(after: id, in: WindowPinMonitor.shared.current()) else { return }
+        let token = UUID()
+        offerID = token
+        let owners = NSWorkspace.shared.runningApplications.compactMap(WindowOwner.init(running:))
+        service.choices(excluding: WindowPinMonitor.shared.current(), owners: owners) { [weak self] choices in
+            guard let self, self.offerID == token, !choices.isEmpty, self.edgeSnapping,
+                  !self.paused, !self.quitting, !self.working, pair.screens == .current() else { return }
+            guard pair.canOffer(after: id, in: WindowPinMonitor.shared.current()) else { return }
+            let picker = WindowPairPicker(pair: pair, choices: choices) { [weak self] choice in
+                self?.snap(WindowSnap(pair: pair, draggedID: id, choice: choice, first: first))
+            }
+            picker.onDismiss = { [weak self] in self?.picker = nil }
+            self.picker = picker
+            picker.makeKeyAndOrderFront(nil)
+            WindowOperation(.layout).log("Offered windows for the other half")
+        }
+    }
+
+    @objc func windowWillMove(_ notification: Notification) {
+        stopSnapping()
         guard edgeSnapping, !paused, !working, !quitting,
               NSEvent.pressedMouseButtons & 1 != 0,
               let window = notification.object as? NSWindow,
@@ -126,6 +191,7 @@ struct WindowOperation {
     @objc private func appClosed(_ event: Notification) {
         if let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
             minimizer.appClosed(app.processIdentifier)
+            WindowPinMonitor.shared.appClosed(app.processIdentifier)
         }
     }
 
@@ -135,7 +201,7 @@ struct WindowOperation {
     }
 
     @objc private func cancelMenu() {
-        edgeDrag?.cancel()
+        stopSnapping()
         panels.hideDestination()
         pending = nil
         refreshControls()
@@ -170,7 +236,7 @@ struct WindowOperation {
         if minimizeFullScreen {
             if paused { minimizer.stop() } else { minimizer.start() }
         }
-        if paused { edgeDrag?.cancel(); panels.hideDestination() }
+        if paused { stopSnapping(); panels.hideDestination() }
         status?.button?.appearsDisabled = paused
         WindowOperation(.app).log(paused ? "Paused" : "Resumed")
     }
@@ -187,7 +253,7 @@ struct WindowOperation {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === status?.menu else { return }
-        edgeDrag?.cancel()
+        stopSnapping()
         refreshControls()
         menu.removeAllItems()
         menuEvent = WindowOperation(.menu)
@@ -309,15 +375,23 @@ struct WindowOperation {
         execute(action, selection: service.select(owner: owner))
     }
 
-    private func execute(_ command: WindowCommand, selection: WindowSelection, fromMenu: Bool = false) {
+    private func execute(_ command: WindowCommand, selection: WindowSelection, fromMenu: Bool = false, snap: WindowSnap? = nil) {
         guard !quitting, !working, !paused else { return }
         working = true
-        service.perform(command, selection: selection) { [weak self] result in
+        service.perform(command, selection: selection, snap: snap) { [weak self] result in
             guard let self else { return }
             self.working = false
             if self.quitting {
                 self.finished?.resume()
                 self.finished = nil
+                return
+            }
+            if let snap, case .complete = result {
+                if snap.choice == nil,
+                   let placed = DesktopWindow.visible().first(where: { $0.id == snap.draggedID }),
+                   let pair = snap.pair.fitting(width: placed.frame.width) {
+                    self.offer(pair.reversed(), after: snap.draggedID, first: selection)
+                }
                 return
             }
             self.receive(result, fromMenu: fromMenu)

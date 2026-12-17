@@ -104,7 +104,7 @@ Download Video can also copy finished downloads to a Google Drive folder, and wi
 | **Reset Permissions** | Unstick an app's Screen Recording, Microphone, Camera and other privacy permissions. |
 | **Hidden Settings** | Dock delay and animation, hidden files, path bar, screenshot format and location, and more, with a reset arrow for each. |
 | **Display Control** | Change an external monitor's brightness, contrast and volume over DDC/CI. Apple silicon only; some adapters and docks block it. |
-| **[Windows Manager](features/Mac/Windows%20Manager/README.md)** | Arrange, preview and restore windows across displays without leaving the desktop. |
+| **[Windows Manager](features/Mac/Windows%20Manager/README.md)** | Snap two windows side by side on any display, preview layouts and restore earlier positions. |
 | **Mouse Fixes** | Reverse, speed up or smooth out the mouse wheel without touching the trackpad. Needs Accessibility access and works while the app is open. |
 
 ### AI Models
@@ -162,7 +162,7 @@ To build the packaged app (`Toolbox.app` with yt-dlp and ffmpeg inside), run `sc
 
 ## Permissions you may be asked for
 
-macOS asks for permission the first time a tool needs it. Today that means **Screen Recording** for Record Screen, **Microphone** only if you turn on the microphone there, **Accessibility** for Clean Keyboard, Mouse Fixes and Windows Manager, and **Touch ID** if you let Download Video open the Vault. Later tools will ask for more, such as Microphone (Record Audio). When you run with `swift run`, macOS lists your terminal app in these prompts rather than Toolbox. You can change these any time in System Settings > Privacy & Security, or use **Reset Permissions** inside Toolbox.
+macOS asks for permission the first time a tool needs it. Today that means **Screen Recording** for Record Screen and optional window previews in Windows Manager, **Microphone** only if you turn on the microphone there, **Accessibility** for Clean Keyboard, Mouse Fixes and Windows Manager, and **Touch ID** if you let Download Video open the Vault. Later tools will ask for more, such as Microphone (Record Audio). When you run with `swift run`, macOS lists your terminal app in these prompts rather than Toolbox. You can change these any time in System Settings > Privacy & Security, or use **Reset Permissions** inside Toolbox.
 
 ## Feedback and contributing
 

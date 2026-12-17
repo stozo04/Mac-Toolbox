@@ -16,17 +16,25 @@ extension WindowLayout {
 }
 
 @MainActor final class WindowPreviews {
+    var chooser: WindowSideChooser?
     private var notice: NSPanel?
     private var destination: NSPanel?
     private var previewEvent: WindowOperation?
 
     func hideDestination() {
+        chooser?.orderOut(nil)
+        chooser = nil
+        hideOutline()
+    }
+
+    func hideOutline() {
         destination?.orderOut(nil)
         previewEvent?.log("Destination preview dismissed")
         previewEvent = nil
     }
 
-    func showDestination(_ rect: CGRect) {
+    func showDestination(_ rect: CGRect, duringDrag: Bool = false) {
+        if !duringDrag { chooser?.orderOut(nil) }
         if destination == nil {
             let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
@@ -46,9 +54,10 @@ extension WindowLayout {
         }
         let layer = destination?.contentView?.layer
         let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        layer?.borderColor = NSColor.controlAccentColor.cgColor
+        let color = duringDrag ? NSColor.systemBlue : NSColor.controlAccentColor
+        layer?.borderColor = color.cgColor
         layer?.borderWidth = solid ? 6 : 4
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(solid ? 0 : 0.12).cgColor
+        layer?.backgroundColor = color.withAlphaComponent(solid ? 0 : (duringDrag ? 0.22 : 0.12)).cgColor
         layer?.cornerRadius = 12
         destination?.setFrame(rect, display: true, animate: false)
         destination?.orderFrontRegardless()
@@ -61,8 +70,10 @@ extension WindowLayout {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.level = .popUpMenu
+        let duration: TimeInterval
         switch result {
         case .outline(let rect):
+            duration = 2.5
             updateGuide("Preview · \(Int(rect.width)) × \(Int(rect.height)) points")
             panel.setFrame(rect, display: false)
             let border = NSView(frame: NSRect(origin: .zero, size: rect.size))
@@ -72,6 +83,7 @@ extension WindowLayout {
             border.layer?.cornerRadius = 12
             panel.contentView = border
         case .message(let text), .complete(let text):
+            duration = 5
             updateGuide(text)
             guard let screen = NSScreen.main else { return }
             let label = NSTextField(wrappingLabelWithString: text)
@@ -95,6 +107,6 @@ extension WindowLayout {
         }
         notice = panel
         panel.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak panel] in panel?.orderOut(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak panel] in panel?.orderOut(nil) }
     }
 }
