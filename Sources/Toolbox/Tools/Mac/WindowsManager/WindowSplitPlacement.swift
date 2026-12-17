@@ -20,7 +20,8 @@ extension WindowPlacement {
             } catch WindowActionFailure.refused {
                 guard accepted else { throw WindowActionFailure.refused }
                 try validate(.beforeWrite)
-                guard try read() == start else { throw WindowActionFailure.changed }
+                current = try read()
+                guard WindowScreens.same(current, start) else { throw WindowActionFailure.changed }
             }
         }
         var adjustingPartner = false

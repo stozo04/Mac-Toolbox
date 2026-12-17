@@ -208,7 +208,6 @@ struct WindowEdge {
         let goal = pair.map { screens.flip($0.goal) } ?? requested
         guard fits(goal, window) else { return }
         if WindowScreens.same(window.frame, goal) {
-            if let pair { confirm(pair, id: id) }
             event.log("Mac already placed window at edge")
             return
         }
@@ -222,8 +221,8 @@ struct WindowEdge {
         case .restored:
             event.log("Window declined placement, restored drop frame", .warning)
         case .unsafe:
-            model.edgeSnapping = false
-            event.log("Could not restore drop frame, disabled edge snapping", .critical)
+            model.suspendEdgeSnapping()
+            event.log("Could not restore drop frame, suspended edge snapping for this session", .critical, cause: WindowActionFailure.unsafe)
         }
     }
 
