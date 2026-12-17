@@ -39,7 +39,7 @@ struct WindowOperation {
 
     func setMinimizeFullScreen(_ enabled: Bool) {
         minimizeFullScreen = enabled
-        UserDefaults.standard.set(enabled, forKey: "windowsManager.minimizeFullScreen")
+        defaults.set(enabled, forKey: "windowsManager.minimizeFullScreen")
         if enabled && !paused { minimizer.start() } else { minimizer.stop() }
         WindowOperation(.settings).log(enabled ? "Full-screen minimize enabled" : "Full-screen minimize disabled")
     }
@@ -56,9 +56,28 @@ struct WindowOperation {
     private var openManager: (() -> Void)?
     @Published private(set) var paused = false
     @Published private(set) var inMenuBar = false
-    @Published var edgeSnapping = false {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        super.init()
+    }
+
+    var edgeSnapping: Bool {
+        get { snappingActive }
+        set {
+            defaults.set(newValue, forKey: "windowsManager.edgeSnapping")
+            snappingActive = newValue
+        }
+    }
+
+    func suspendEdgeSnapping() {
+        snappingActive = false
+        guide = "Toolbox couldn’t restore the window. Turn snapping back on or reopen Toolbox to try again."
+    }
+
+    @Published private var snappingActive = false {
         didSet {
-            UserDefaults.standard.set(edgeSnapping, forKey: "windowsManager.edgeSnapping")
             stopSnapping()
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
             if edgeSnapping {
@@ -104,10 +123,10 @@ struct WindowOperation {
                 if self.working { await withCheckedContinuation { self.finished = $0 } }
             }
         }
-        if UserDefaults.standard.bool(forKey: "windowsManager.edgeSnapping") { edgeSnapping = true }
-        minimizeFullScreen = UserDefaults.standard.bool(forKey: "windowsManager.minimizeFullScreen")
+        if defaults.bool(forKey: "windowsManager.edgeSnapping") { snappingActive = true }
+        minimizeFullScreen = defaults.bool(forKey: "windowsManager.minimizeFullScreen")
         if minimizeFullScreen { minimizer.start() }
-        if UserDefaults.standard.bool(forKey: "windowsManager.menu") { setMenuBar(true) }
+        if defaults.bool(forKey: "windowsManager.menu") { setMenuBar(true) }
     }
 
     func setMenuBar(_ enabled: Bool) {
@@ -126,7 +145,7 @@ struct WindowOperation {
             self.status = nil
         }
         inMenuBar = enabled
-        UserDefaults.standard.set(enabled, forKey: "windowsManager.menu")
+        defaults.set(enabled, forKey: "windowsManager.menu")
         WindowOperation(.settings).log(enabled ? "Menu bar enabled" : "Menu bar hidden")
     }
 

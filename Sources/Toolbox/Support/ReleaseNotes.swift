@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.22.0"
+    static let current = "0.22.1"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,12 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.22.1", date: "2026-12-17", changes: [
+            .init(kind: .fixed, text: "Windows Manager leaves a side unlocked when the window is already in place."),
+            .init(kind: .fixed, text: "Moving or resizing a snapped window stops tracking its old lock."),
+            .init(kind: .fixed, text: "Wider windows can still snap when an app rounds its size by one point."),
+            .init(kind: .fixed, text: "A failed snap no longer turns off snapping the next time you open Toolbox."),
+        ]),
         Release(version: "0.22.0", date: "2026-12-17", changes: [
             .init(kind: .new, text: "In Windows Manager, drag a window to either edge and release on a blue target. Click a preview to fill the other half."),
             .init(kind: .improved, text: "Windows Manager keeps equal halves when possible and adjusts the split for wider windows. Messages stay visible for five seconds."),

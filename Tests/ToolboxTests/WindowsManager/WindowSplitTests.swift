@@ -93,4 +93,43 @@ final class WindowSplitTests: XCTestCase {
         XCTAssertEqual(first.frame, half.other)
         XCTAssertEqual(second.frame, original)
     }
+
+    func testRefusedShrinkUsesMeasuredFrameWithinOnePoint() throws {
+        let start = CGRect(x: -1600, y: 80, width: 1140, height: 850)
+        for side in [WindowLayout.left, .right] {
+            let half = try pair(side)
+            var frame = start
+            let placement = WindowPlacement(read: { frame }, validate: { _ in }, write: { change in
+                switch change {
+                case .position(let point): frame.origin = point
+                case .size(let size) where size.width == half.goal.width:
+                    // The app rounds its minimum width while declining the smaller size.
+                    frame.size.width = start.width + 1
+                case .size(let size): frame.size = size
+                }
+            })
+            var remainder: CGRect?
+            let result = try placement.snap(from: start, into: half) { remainder = $0.other }
+            let neighbor = try XCTUnwrap(remainder)
+            XCTAssertEqual(result.width, 1141)
+            XCTAssertEqual(neighbor.width, 779)
+            XCTAssertEqual(result.union(neighbor), display)
+            XCTAssertFalse(result.intersects(neighbor))
+        }
+    }
+
+    func testRefusedShrinkStillStopsAfterARealMove() throws {
+        let half = try pair(.right)
+        let start = CGRect(x: -1600, y: 80, width: 1140, height: 850)
+        var frame = start
+        var writes = 0
+        let placement = WindowPlacement(read: { frame }, validate: { _ in }, write: { _ in
+            writes += 1
+            frame.origin.x += 2
+        })
+        XCTAssertThrowsError(try placement.snap(from: start, into: half) { _ in XCTFail("Partner changed") }) {
+            XCTAssertEqual($0 as? WindowActionFailure, .unsafe)
+        }
+        XCTAssertEqual(writes, 1)
+    }
 }

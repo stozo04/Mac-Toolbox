@@ -55,4 +55,19 @@ final class WindowPinTests: XCTestCase {
         XCTAssertNil(DesktopWindow.placed(owner: owner, from: pair.goal, to: pair.goal,
             before: [existing, after], after: [existing, after], knownID: nil))
     }
+
+    func testAlreadyPositionedWindowCannotCreateAPin() throws {
+        let half = try left()
+        let owner = WindowOwner(pid: 10, bundle: "test", name: "Sample")
+        for goal in [half.goal, half.other] {
+            for dx in [CGFloat.zero, 1] {
+                let frame = goal.offsetBy(dx: dx, dy: 0)
+                let window = DesktopWindow(id: 1, pid: owner.pid, frame: frame)
+                for id in [nil, window.id] {
+                    XCTAssertNil(DesktopWindow.placed(owner: owner, from: frame, to: goal,
+                        before: [window], after: [window], knownID: id))
+                }
+            }
+        }
+    }
 }

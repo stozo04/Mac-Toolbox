@@ -37,6 +37,7 @@ struct WindowPins {
 
 @MainActor final class WindowPinMonitor {
     static let shared = WindowPinMonitor()
+    private init() {}
     private var pins = WindowPins()
     private var timer: Timer?
     private var observers: [CGWindowID: PinObserver] = [:]
@@ -72,42 +73,42 @@ struct WindowPins {
     func record(_ pair: WindowPair, window: DesktopWindow, target: WindowTarget? = nil) {
         guard pair.screens == .current(), WindowScreens.same(pair.goal, window.frame) else { return }
         pins.confirm(pair, window: window, target: target)
-        if let target {
-            observers[window.id] = PinObserver(target: target) { [weak self] in
-                self?.pins.remove(window.id)
-                self?.updateMonitoring()
-            }
-        }
+        observers[window.id] = target.flatMap { PinObserver(target: $0) }
+        updateMonitoring()
+    }
+
+    // A delayed callback from a replaced observer cannot unlock a newer pin.
+    fileprivate func notified(_ observer: AXObserver) {
+        guard let id = observers.first(where: { $0.value.observer === observer })?.key else { return }
+        pins.remove(id)
         updateMonitoring()
     }
 }
 
-// The observer belongs to the exact AX window, even if several documents
-// share its frame. A later restore to those coordinates does not re-pin it.
+// Resolve callbacks by observer identity on the main run loop. No Swift
+// object pointer escapes to Accessibility, even during partial registration.
 @MainActor private final class PinObserver {
-    private let observer: AXObserver
-    private let remove: () -> Void
+    let observer: AXObserver
+    private let element: AXUIElement
+    private var registered: [CFString] = []
 
-    init?(target: WindowTarget, remove: @escaping () -> Void) {
-        self.remove = remove
+    init?(target: WindowTarget) {
         var created: AXObserver?
-        guard AXObserverCreate(target.owner.pid, { _, _, _, context in
-            guard let context else { return }
-            MainActor.assumeIsolated {
-                let watch = Unmanaged<PinObserver>.fromOpaque(context).takeUnretainedValue()
-                watch.remove()
-            }
+        guard AXObserverCreate(target.owner.pid, { observer, _, _, _ in
+            MainActor.assumeIsolated { WindowPinMonitor.shared.notified(observer) }
         }, &created) == .success, let created else { return nil }
         observer = created
+        element = target.element
         for key in [kAXMovedNotification, kAXResizedNotification, kAXWindowMiniaturizedNotification, kAXUIElementDestroyedNotification] {
-            guard AXObserverAddNotification(created, target.element, key as CFString,
-                                            Unmanaged.passUnretained(self).toOpaque()) == .success else { return nil }
+            guard AXObserverAddNotification(created, element, key as CFString, nil) == .success else { return nil }
+            registered.append(key as CFString)
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
     }
 
     deinit {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        for key in registered { AXObserverRemoveNotification(observer, element, key) }
     }
 }
 
@@ -116,6 +117,7 @@ extension DesktopWindow {
     // verified move by window number across the two snapshots, never by app alone.
     static func placed(owner: WindowOwner, from start: CGRect, to goal: CGRect,
                        before: [Self], after: [Self], knownID: CGWindowID?) -> Self? {
+        guard !WindowScreens.same(start, goal) else { return nil }
         let matches = after.filter { $0.matches(owner, goal) }
         if let knownID { return matches.first { $0.id == knownID } }
         let original = before.filter { $0.matches(owner, start) }

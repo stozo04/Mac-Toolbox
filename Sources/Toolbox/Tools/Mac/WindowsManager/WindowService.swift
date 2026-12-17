@@ -162,13 +162,13 @@ final class WindowService {
                         self.arrangements.discard(target)
                         feedback = .complete("Window restored")
                     }
+                    if command.isHalf {
+                        self.recordPlacement(command, target: target, selection: selection, snap: snap, before: before, start: frame)
+                    }
                     op.log("Confirmed all four edges within one point")
                 } else {
                     op.log("Already in position, kept original frame")
                     feedback = .complete(command.area == .fill ? "Already filled" : "Already in position")
-                }
-                if command.isHalf {
-                    self.recordPlacement(command, target: target, selection: selection, snap: snap, before: before, start: frame)
                 }
                 if snap?.choice != nil, selection.foregroundPID == NSWorkspace.shared.frontmostApplication?.processIdentifier {
                     AXUIElementPerformAction(target.element, kAXRaiseAction as CFString)

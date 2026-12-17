@@ -102,4 +102,17 @@ final class WindowsManagerTests: XCTestCase {
         XCTAssertFalse(message.contains("Recheck"))
         XCTAssertFalse(message.contains("Settings"))
     }
+
+    @MainActor func testUnsafeSnapSuspendsOnlyThisSession() throws {
+        let defaults = try makeScratchDefaults()
+        let model = WindowsManagerModel(defaults: defaults)
+        model.edgeSnapping = true
+        model.suspendEdgeSnapping()
+        XCTAssertFalse(model.edgeSnapping)
+        XCTAssertTrue(defaults.bool(forKey: "windowsManager.edgeSnapping"))
+        model.edgeSnapping = true
+        XCTAssertTrue(model.edgeSnapping)
+        model.edgeSnapping = false
+        XCTAssertFalse(defaults.bool(forKey: "windowsManager.edgeSnapping"))
+    }
 }
