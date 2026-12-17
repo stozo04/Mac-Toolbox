@@ -57,6 +57,12 @@ struct WindowEdge {
         return Candidate(destination: layout.frame(in: display.usable), shared: shared)
     }
 
+    // A fresh edge entry can reopen the chooser during the same drag.
+    mutating func leaveChooser() {
+        pending = nil
+        preview = nil
+    }
+
     // Remaining in the strip while moving is not a pause. Crossing resets the timer.
     mutating func update(at point: CGPoint, time: TimeInterval) {
         let next = candidate(at: point)
@@ -105,9 +111,9 @@ struct WindowEdge {
     private var timer: Timer?
     private var escape: Any?
     private var moved = false
-    private var released: (goal: CGRect, time: TimeInterval)?
+    private var released: (goal: CGRect, time: TimeInterval, point: CGPoint)?
 
-    private static func screens() -> [WindowEdge.Display] {
+    static func screens() -> [WindowEdge.Display] {
         NSScreen.screens.map {
             .init(frame: $0.frame, usable: $0.visibleFrame,
                   id: ($0.deviceDescription[.init("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0)
@@ -125,7 +131,7 @@ struct WindowEdge {
             if key.keyCode == 53 { self?.cancel() }
             return key
         }
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         self.timer = timer
@@ -142,44 +148,89 @@ struct WindowEdge {
             // Give AppKit time to finish restoring or tiling before we change the frame.
             guard NSEvent.pressedMouseButtons == 0, now - released.time < 0.6,
                   Self.screens() == drag.displays else { cancel(); return }
-            guard now - released.time >= 0.18, !window.inLiveResize else { return }
+            let direct = panels.chooser?.sides.hit(released.point) != nil
+            guard direct || now - released.time >= 0.18, !window.inLiveResize else { return }
             let goal = released.goal
-            guard fits(goal, window) else { cancel(); return }
-            stop()
-            if WindowScreens.same(window.frame, goal) {
-                event.log("Mac already placed window at edge")
-                return
-            }
-            let result = WindowEdge.place(goal, read: { window.frame }) {
-                window.setFrame($0, display: true, animate: false)
-            }
-            switch result {
-            case .placed:
-                event.log("Confirmed Toolbox edge placement")
-            case .restored:
-                event.log("Window declined placement, restored drop frame", .warning)
-            case .unsafe:
-                model.edgeSnapping = false
-                event.log("Could not restore drop frame, disabled edge trial", .critical)
+            let screens = WindowScreens.current()
+            if let pair = WindowPair(goal: screens.flip(goal), screens: screens) {
+                stop(keepChooser: true)
+                panels.chooseSide(pair, at: released.point) { [weak self, weak window] choice in
+                    guard let self, let window, window.isVisible, choice.screens == .current(),
+                          self.model.edgeSnapping, !self.model.paused, !self.model.working else { return }
+                    self.place(choice.screens.flip(choice.goal), window: window, selected: choice)
+                }
+            } else {
+                stop()
+                place(goal, window: window)
             }
             return
         }
         let point = NSEvent.mouseLocation
         if NSEvent.pressedMouseButtons & 1 == 0 {
-            guard let goal = drag.drop(at: point), fits(goal, window) else { cancel(); return }
-            released = (goal, now)
+            guard let goal = panels.chooser != nil ? drag.preview : drag.drop(at: point), panels.chooser != nil || fits(goal, window) else { cancel(); return }
+            released = (goal, now, point)
             return
         }
         if !moved {
             guard WindowEdge.moved(from: original, to: window.frame) else { return }
             moved = true
         }
+        if panels.trackChooser(at: point, drag: &drag) { return }
         let old = drag.preview
         drag.update(at: point, time: now)
         guard old != drag.preview else { return }
-        if let goal = drag.preview, fits(goal, window) {
-            panels.showDestination(goal)
+        if let goal = drag.preview {
+            let screens = WindowScreens.current()
+            if let pair = WindowPair(goal: screens.flip(goal), screens: screens) {
+                panels.preview(pair, pins: WindowPinMonitor.shared.current(), excluding: CGWindowID(window.windowNumber))
+            } else if fits(goal, window) { panels.showDestination(goal) }
         } else { panels.hideDestination() }
+    }
+
+    private func place(_ requested: CGRect, window: NSWindow, selected: WindowPair? = nil) {
+        let screens = WindowScreens.current()
+        let id = CGWindowID(window.windowNumber)
+        var pair = selected ?? WindowPair(goal: screens.flip(requested), screens: screens)
+        if let original = pair {
+            let pins = WindowPinMonitor.shared.current()
+            guard original.available(in: pins, excluding: id) else { return }
+            let content = window.contentRect(forFrameRect: requested)
+            let minimum = max(window.minSize.width, window.contentMinSize.width + requested.width - content.width)
+            if minimum > requested.width {
+                guard original.reversed().available(in: pins, excluding: id),
+                      let wider = original.fitting(width: minimum), wider.other.width >= WindowGalleryLayout.minimumWidth else {
+                    panels.show(.message(WindowActionFailure.noRoom.userMessage))
+                    return
+                }
+                pair = wider
+            }
+        }
+        let goal = pair.map { screens.flip($0.goal) } ?? requested
+        guard fits(goal, window) else { return }
+        if WindowScreens.same(window.frame, goal) {
+            if let pair { confirm(pair, id: id) }
+            event.log("Mac already placed window at edge")
+            return
+        }
+        let result = WindowEdge.place(goal, read: { window.frame }) {
+            window.setFrame($0, display: true, animate: false)
+        }
+        switch result {
+        case .placed:
+            if let pair { confirm(pair, id: id) }
+            event.log("Confirmed Toolbox edge placement")
+        case .restored:
+            event.log("Window declined placement, restored drop frame", .warning)
+        case .unsafe:
+            model.edgeSnapping = false
+            event.log("Could not restore drop frame, disabled edge snapping", .critical)
+        }
+    }
+
+    private func confirm(_ pair: WindowPair, id: CGWindowID) {
+        guard let actual = DesktopWindow.visible().first(where: { $0.id == id }) else { return }
+        WindowPinMonitor.shared.record(pair, window: actual)
+        model.offer(pair.reversed(), after: id)
     }
 
     private func fits(_ goal: CGRect, _ window: NSWindow) -> Bool {
@@ -194,11 +245,11 @@ struct WindowEdge {
         event.log("Cancelled Toolbox edge placement")
     }
 
-    private func stop() {
+    private func stop(keepChooser: Bool = false) {
         timer?.invalidate()
         timer = nil
         if let escape { NSEvent.removeMonitor(escape) }
         escape = nil
-        panels.hideDestination()
+        if !keepChooser { panels.hideDestination() }
     }
 }

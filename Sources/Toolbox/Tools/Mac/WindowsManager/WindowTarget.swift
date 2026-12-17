@@ -13,8 +13,11 @@ extension WindowScreens {
 
 enum WindowActionFailure: Error {
     case permission, unavailable, unsupported, changed, fullScreen, busy, nothing, refused, partial, unsafe, stopped
+    case noRoom, occupied
     var userMessage: String {
         switch self {
+        case .occupied: return "Move the snapped window away to free this half."
+        case .noRoom: return "These windows need more space to fit side by side. Try a different window."
         case .permission: return "macOS didn’t let Toolbox control this window. Try the action again."
         case .unavailable: return "Select a regular app window, then try again."
         case .unsupported: return "This window can’t be resized. Select a regular window instead."
