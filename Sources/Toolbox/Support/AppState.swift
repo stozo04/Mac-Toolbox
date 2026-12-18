@@ -33,6 +33,7 @@ final class AppState {
     var isDark = true
     var favorites: Set<String> = []
     var recents: [String] = []
+    var cardOrder = CardOrder()
     let companionApps: CompanionApps
 
     /// Debug aid: `--page home | <Category> | <Category>/<Tool>` opens that page at launch.

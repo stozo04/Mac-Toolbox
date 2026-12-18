@@ -1,10 +1,6 @@
 import SwiftUI
 
 struct HomeView: View {
-    @Environment(AppState.self) private var state
-
-    private let columns = [GridItem(.adaptive(minimum: 260), spacing: 16)]
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -18,24 +14,19 @@ struct HomeView: View {
                     }
                 }
 
-                LazyVGrid(columns: columns, spacing: 16) {
-                    ForEach(ToolCategory.allCases) { c in
-                        CategoryCard(category: c)
-                    }
-                    FavoritesCard()
-                }
+                CardGrid(section: .all)
             }
             .padding(20)
         }
     }
 }
 
-private struct CategoryCard: View {
+struct CategoryCard: View {
     @Environment(AppState.self) private var state
     let category: ToolCategory
 
     var body: some View {
-        let tools = ToolCatalog.tools(in: category)
+        let tools = state.cardOrder.cards(in: .category(category))
         Button { state.page = .category(category) } label: {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -45,7 +36,9 @@ private struct CategoryCard: View {
                 }
                 Text(category.summary).font(.caption).foregroundStyle(.secondary)
                     .padding(.bottom, 4)
-                ForEach(tools.prefix(4)) { Text($0.name).font(.callout) }
+                ForEach(tools.prefix(4)) { card in
+                    if case .tool(let tool) = card { Text(tool.name).font(.callout) }
+                }
                 if tools.count > 4 {
                     Text("\(tools.count - 4) more").font(.callout).foregroundStyle(.secondary)
                 }
@@ -53,12 +46,13 @@ private struct CategoryCard: View {
             .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
             .padding(18)
             .cardBackground()
+            .catalogDrag(category.id)
         }
         .buttonStyle(.plain)
     }
 }
 
-private struct FavoritesCard: View {
+struct FavoritesCard: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
@@ -71,7 +65,8 @@ private struct FavoritesCard: View {
                 Text("Star a tool to pin it here.").font(.callout).foregroundStyle(.secondary)
             }
             ForEach(state.favoriteTools) { t in
-                Button(t.name) { state.open(t) }.buttonStyle(.plain)
+                Button { state.open(t) } label: { Text(t.name).catalogDrag(CatalogCard.favorites.id) }
+                    .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
         }

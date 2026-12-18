@@ -2,7 +2,6 @@ import SwiftUI
 
 struct CategoryView: View {
     let category: ToolCategory
-    private let columns = [GridItem(.adaptive(minimum: 200), spacing: 16)]
 
     var body: some View {
         let tools = ToolCatalog.tools(in: category)
@@ -16,9 +15,7 @@ struct CategoryView: View {
                         RecentChips()
                     }
                 }
-                LazyVGrid(columns: columns, spacing: 16) {
-                    ForEach(tools) { ToolCard(tool: $0) }
-                }
+                CardGrid(section: .category(category)).id(category)
             }
             .padding(20)
         }
@@ -28,6 +25,7 @@ struct CategoryView: View {
 struct ToolCard: View {
     @Environment(AppState.self) private var state
     let tool: Tool
+    var reorderable = false
     @State private var companionURL: URL?
 
     var body: some View {
@@ -61,14 +59,21 @@ struct ToolCard: View {
             .frame(maxWidth: .infinity, minHeight: 220, alignment: .topLeading)
             .padding(12)
             .cardBackground()
+            .catalogDrag(reorderable ? tool.id : nil)
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button(state.favorites.contains(tool.id) ? "Remove from Favorites" : "Add to Favorites") { state.toggleFavorite(tool) }
-        }
         .task(id: tool.id) {
             if case .companionApp(let app) = tool.input { companionURL = state.companionApps.installedURL(of: app) }
         }
+    }
+}
+
+struct FavoriteMenuButton: View {
+    @Environment(AppState.self) private var state
+    let tool: Tool
+
+    var body: some View {
+        Button(state.favorites.contains(tool.id) ? "Remove from Favorites" : "Add to Favorites") { state.toggleFavorite(tool) }
     }
 }
 
@@ -82,7 +87,9 @@ struct SearchResultsView: View {
                 ContentUnavailableView.search(text: state.search).padding(.top, 80)
             } else {
                 LazyVGrid(columns: columns, spacing: 16) {
-                    ForEach(state.searchResults) { ToolCard(tool: $0) }
+                    ForEach(state.searchResults) { tool in
+                        ToolCard(tool: tool).contextMenu { FavoriteMenuButton(tool: tool) }
+                    }
                 }
                 .padding(20)
             }
