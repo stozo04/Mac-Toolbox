@@ -28,6 +28,7 @@ The app itself, its window and the commands below say **Toolbox**.
 ## Using the app
 
 - **Find a tool:** click a category at the top, or type in **Search tools**. Search matches names and descriptions.
+- **Rearrange cards** by dragging a card onto the one whose position you want. Toolbox remembers the order on **All** (including **Favorites**) and in each category separately. Right-click a card and choose **Reset Card Order** to restore that page.
 - **Open a tool:** click its card. Most tools ask you to **drop a file** onto the window or click **Choose File...**. Some, like Download Video, take a pasted link. Others, like Keep Awake, are switches you flip.
 - **Favorites:** click the star next to a tool's name. Favorites appear on the home screen.
 - **Recent:** the tools you used last show up as quick buttons on the home and category pages.
