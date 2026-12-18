@@ -1,0 +1,296 @@
+import AppKit
+
+/// A nonactivating panel can join a native Full Screen Space. A normal window owned by
+/// another app cannot. Keep the original under that Space until the user returns it.
+@MainActor final class LiveWindow: NSPanel {
+    private let source: LiveWindowSource
+    private let host: DesktopWindow
+    private let crossing: WindowCrossing
+    private let display: CGRect
+    private let operation: WindowOperation
+    private let output = LiveWindowStream()
+    private var anchor: CGPoint?
+    private var landing = WindowLanding.dragging
+    private var ended = false
+    private var press: NSEvent?
+    private var settlingClicks: [NSEvent] = []
+    private var lastScroll: TimeInterval = 0
+    private var activating: Task<Void, Never>?
+    private var releasedClick: NSEvent?
+    private let layout: LiveWindowLayout
+    var onReturn: (() -> Void)?
+
+    var sourceID: CGWindowID { source.window.id }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func start() async throws -> Bool {
+        let ready = try await output.start(crossing.source)
+        return ready && !ended
+    }
+
+    init(source: LiveWindowSource, crossing: WindowCrossing, host: DesktopWindow, display: CGRect, operation: WindowOperation) {
+        self.source = source
+        self.crossing = crossing
+        self.host = host
+        self.display = display
+        self.operation = operation
+        layout = LiveWindowLayout(source: crossing.source.frame.size, display: display)
+        let rect = CGRect(origin: .zero, size: layout.size)
+        super.init(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        level = .floating
+        hidesOnDeactivate = false
+        // The original app still owns the ongoing title-bar drag. Once a view
+        // is visible, the next press must never go to a window underneath it.
+        ignoresMouseEvents = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
+        animationBehavior = .none
+        title = "Live window over Full Screen"
+        configureContent(CGRect(origin: .zero, size: layout.content))
+        output.stopped = { [weak self] error in
+            guard let self, !self.ended else { return }
+            if let error, self.pairIsVisible {
+                self.operation.log("Live window capture stopped", .warning, cause: error)
+            }
+            self.finish()
+        }
+    }
+
+    private func configureContent(_ bounds: CGRect) {
+        guard let content = contentView else { return }
+        content.wantsLayer = true
+        content.layer?.cornerRadius = 12
+        content.layer?.masksToBounds = true
+        content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        output.video.frame = bounds
+        content.layer?.addSublayer(output.video)
+        let app = NSRunningApplication(processIdentifier: source.window.pid)
+        let name = bounds.width >= 360 ? app?.localizedName : nil
+        var leading: CGFloat = 13
+        if let image = app?.icon, bounds.width >= 240 {
+            let icon = NSImageView(image: image)
+            icon.frame = CGRect(x: 11, y: bounds.height + 7, width: 18, height: 18)
+            content.addSubview(icon)
+            leading = 34
+        }
+        let label = NSTextField(labelWithString: name.map { "\($0) · Live view" } ?? "Live view")
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.frame = CGRect(x: leading, y: bounds.height + 8, width: max(0, bounds.midX - leading - 14), height: 16)
+        content.addSubview(label)
+        let handle = NSImageView(image: NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Drag live view") ?? NSImage())
+        handle.frame = CGRect(x: bounds.midX - 10, y: bounds.height + 6, width: 20, height: 20)
+        handle.contentTintColor = .secondaryLabelColor
+        content.addSubview(handle)
+        let button = NSButton(title: "Return", target: self, action: #selector(returnWindow))
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.toolTip = "Show the original window on its desktop and close the live view"
+        button.frame = CGRect(x: bounds.width - 84, y: bounds.height + 4, width: 76, height: 24)
+        content.addSubview(button)
+    }
+
+    func follow(_ rect: CGRect) {
+        guard !ended else { return }
+        let screen = WindowScreens.current()
+        setFrameOrigin(screen.flip(layout.frame(at: rect.origin)).origin)
+        if !isVisible {
+            orderFrontRegardless()
+            operation.log("Showing live window over Full Screen")
+        }
+    }
+
+    func released() {
+        if !ended { landing = .released }
+    }
+
+    func land() {
+        // Window Server may still report the previous drag position at mouse-up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in self?.acceptDrop() }
+    }
+
+    private func acceptDrop() {
+        guard !ended, pairIsVisible, source.focused, let dropped = source.window.currentFrame() else { finish(); return }
+        var landed = dropped
+        // A short drag can leave a strip on the first display. Finish crossing
+        // the boundary so there is only one visible window after mouse-up.
+        if let goal = crossing.clearBoundary(dropped, on: display) {
+            operation.log("Completing short drop after release")
+            do {
+                try source.move(to: goal.origin)
+                // Window Server can still report the last drag frame until the next
+                // display refresh. The AX write has already verified the new position.
+                landed = goal
+            } catch {
+                operation.log("Could not move the window clear of the first display", .warning, cause: error)
+                finish()
+                return
+            }
+        }
+        guard landed.intersects(display), !landed.intersects(crossing.origin) else { finish(); return }
+        landing = .kept(landed)
+        for event in settlingClicks.reversed() { NSApp.postEvent(event, atStart: true) }
+        settlingClicks.removeAll()
+        operation.log("Kept live window over Full Screen")
+    }
+
+    func check(_ visible: [DesktopWindow]) {
+        guard case .kept = landing, !ended else { return }
+        if !present(in: visible) { finish() }
+    }
+
+    private var pairIsVisible: Bool { present(in: DesktopWindow.visible()) }
+
+    private func present(in visible: [DesktopWindow]) -> Bool {
+        guard visible.contains(where: { $0.id == host.id && $0.pid == host.pid && $0.covers(display) }) else { return false }
+        let original = visible.first { $0.id == source.window.id && $0.pid == source.window.pid }
+        guard let current = original?.frame ?? source.window.currentFrame(),
+              current.size == source.window.frame.size, landing.matches(current) else { return false }
+        return original != nil || !source.unavailable
+    }
+
+    private func finish() {
+        let returned = onReturn
+        stop()
+        returned?()
+    }
+
+    func stop() {
+        guard !ended else { return }
+        ended = true
+        onReturn = nil
+        activating?.cancel()
+        activating = nil
+        settlingClicks.removeAll()
+        cancelPress()
+        releasedClick = nil
+        output.stop()
+        orderOut(nil)
+        source.restore(landing, from: display, operation: operation)
+        operation.log("Closed full-screen live view")
+    }
+
+    @objc private func returnWindow() {
+        let shouldFocus = pairIsVisible
+        finish()
+        if shouldFocus { source.focus() }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        guard !ended else { return }
+        guard case .kept = landing else {
+            if case .released = landing, [.leftMouseDown, .leftMouseUp].contains(event.type) { settlingClicks.append(event) }
+            return
+        }
+        let point = event.locationInWindow
+        let contentHeight = layout.content.height
+        if event.type == .scrollWheel, point.y < contentHeight {
+            if event.timestamp - lastScroll > 0.2 || event.phase == .began {
+                guard pairIsVisible else { finish(); return }
+            }
+            lastScroll = event.timestamp
+            _ = send(event)
+            return
+        }
+        if event.type == .leftMouseDown {
+            // The nonactivating panels share a level. Raise just the clicked one
+            // before forwarding the same click to its source.
+            orderFrontRegardless()
+            activating?.cancel()
+            activating = nil
+            releasedClick = nil
+            cancelPress()
+            if point.y >= contentHeight && point.x >= frame.width - 90 { super.sendEvent(event); return }
+            if point.y >= contentHeight - 28 {
+                if !source.focused && pairIsVisible { source.focus() }
+                anchor = point
+                return
+            }
+            guard pairIsVisible else { finish(); return }
+            if source.focused { beginPress(event) } else { activateAndClick(event) }
+            return
+        }
+        if let anchor, event.type == .leftMouseDragged || event.type == .leftMouseUp {
+            let cursor = NSEvent.mouseLocation
+            setFrameOrigin(CGPoint(x: cursor.x - anchor.x, y: cursor.y - anchor.y))
+            if event.type == .leftMouseUp { endMove(at: cursor) }
+            return
+        }
+        if activating != nil && event.type == .leftMouseUp {
+            releasedClick = event
+            return
+        }
+        if press != nil && [.leftMouseUp, .leftMouseDragged].contains(event.type) {
+            _ = send(event)
+            if event.type == .leftMouseUp { press = nil }
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    private func send(_ event: NSEvent) -> Bool {
+        source.send(event, at: layout.sourcePoint(event.locationInWindow))
+    }
+
+    private func beginPress(_ down: NSEvent) {
+        if send(down) { press = down }
+    }
+
+    private func cancelPress() {
+        guard let down = press else { return }
+        press = nil
+        // Balance a down even if the panel disappears mid-click. Release outside
+        // the control so a button waiting for mouse-up does not trigger.
+        _ = source.send(down, at: CGPoint(x: -1, y: -1), release: true)
+    }
+
+    // Activation can finish after mouse-up. Only send a complete click to the original
+    // window, never an orphaned release to whichever document now has focus.
+    private func activateAndClick(_ down: NSEvent) {
+        source.focus()
+        activating = Task { [weak self] in
+            for _ in 0..<10 {
+                guard let self, !Task.isCancelled, !self.ended else { return }
+                if self.source.focused && self.pairIsVisible {
+                    self.activating = nil
+                    self.beginPress(down)
+                    if let up = self.releasedClick, self.press != nil {
+                        _ = self.send(up)
+                        self.press = nil
+                    }
+                    self.releasedClick = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard !Task.isCancelled else { return }
+            self?.activating = nil
+            self?.releasedClick = nil
+        }
+    }
+
+    private func endMove(at cursor: CGPoint) {
+        anchor = nil
+        let screens = WindowScreens.current()
+        let point = CGPoint(x: cursor.x, y: screens.primaryHeight - cursor.y)
+        if crossing.origin.contains(point), pairIsVisible, let bounds = screens.usable(for: crossing.origin) {
+            var goal = screens.flip(frame)
+            goal.origin.y += LiveWindowLayout.header
+            goal.size = crossing.source.frame.size
+            do {
+                try source.move(to: WindowScreens.fit(goal, in: bounds).origin)
+                landing = .dragging
+                source.focus()
+            } catch {
+                operation.log("Could not move the window back from Full Screen", .warning, cause: error)
+            }
+            finish()
+        } else {
+            setFrameOrigin(screens.flip(WindowScreens.fit(screens.flip(frame), in: display)).origin)
+        }
+    }
+}

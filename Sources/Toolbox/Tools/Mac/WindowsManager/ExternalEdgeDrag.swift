@@ -1,6 +1,6 @@
 import AppKit
 
-// Observe mouse events only while the user has enabled edge snapping. A click or
+// Observe mouse events only while the user has enabled a drag option. A click or
 // selection drag inside an app does not count unless the window itself moves.
 @MainActor final class ExternalEdgeDrag {
     private let start: DesktopWindow
@@ -10,18 +10,23 @@ import AppKit
     private var drag = WindowEdge(displays: WindowEdgeDrag.screens())
     private var timer: Timer?
     private var cancelled = false
+    private let snapping: Bool
+    private var crossing: FullScreenDrag?
 
-    init?(panels: WindowPreviews) {
+    init?(panels: WindowPreviews, down: CGPoint?, snapping: Bool, liveViews: FullScreenViews?) {
         let point = NSEvent.mouseLocation
-        let location = CGPoint(x: point.x, y: screens.primaryHeight - point.y)
-        guard let window = DesktopWindow.visible().first(where: { $0.frame.contains(location) }),
+        let location = down ?? CGPoint(x: point.x, y: screens.primaryHeight - point.y)
+        let visible = DesktopWindow.visible()
+        guard let window = visible.first(where: { $0.frame.contains(location) }),
               window.pid != ProcessInfo.processInfo.processIdentifier,
               location.y - window.frame.minY < 90,
               let app = NSRunningApplication(processIdentifier: window.pid),
               let owner = WindowOwner(running: app), AccessibilityAccess.canControl(owner.bundle) else { return nil }
-        wasPinned = WindowPinMonitor.shared.current().contains { $0.window.id == window.id }
+        wasPinned = snapping && WindowPinMonitor.shared.current(visible).contains { $0.window.id == window.id }
         start = window
         self.panels = panels
+        self.snapping = snapping
+        crossing = liveViews?.begin(window, at: location)
     }
 
     func begin() {
@@ -40,6 +45,8 @@ import AppKit
 
     func cancel() {
         cancelled = true
+        crossing?.cancel()
+        crossing = nil
         timer?.invalidate()
         timer = nil
         panels.hideDestination()
@@ -54,6 +61,13 @@ import AppKit
             return
         }
         guard !NSEvent.modifierFlags.contains(.option), screens == .current() else { cancel(); return }
+        let point = NSEvent.mouseLocation
+        if crossing?.update(at: CGPoint(x: point.x, y: screens.primaryHeight - point.y)) == true {
+            if shown != nil { panels.hideDestination(); shown = nil }
+            drag.leaveChooser()
+            return
+        }
+        guard snapping else { return }
         if shown != nil, panels.trackChooser(at: NSEvent.mouseLocation, drag: &drag) { return }
         shown = nil
         let previous = drag.preview
@@ -75,10 +89,17 @@ import AppKit
     }
 
     private var shown: WindowPair?
-    func finish(model: WindowsManagerModel) {
+    func finish(model: WindowsManagerModel, release: CGPoint?) {
         timer?.invalidate()
         timer = nil
         let point = NSEvent.mouseLocation
+        let location = release ?? CGPoint(x: point.x, y: screens.primaryHeight - point.y)
+        if !cancelled, !NSEvent.modifierFlags.contains(.option), screens == .current(),
+           crossing?.finish(at: location, hasSnap: shown != nil) == true {
+            crossing = nil
+            panels.hideDestination()
+            return
+        }
         guard !cancelled, !NSEvent.modifierFlags.contains(.option), let shown,
               screens == .current(),
               start.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else { cancel(); return }

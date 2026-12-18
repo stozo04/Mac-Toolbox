@@ -8,6 +8,20 @@ struct DesktopWindow {
 
     static func visible() -> [Self] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        return windows(in: list)
+    }
+
+    // The dragged window can belong to a desktop behind a full-screen Space.
+    func currentFrame() -> CGRect? {
+        let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id)
+        if let match = Self.windows(in: list).first(where: { $0.id == id && $0.pid == pid }) { return match.frame }
+        // A direct lookup can omit a hidden or minimized window. Only use that
+        // window's exact ID and owner, even when several windows have the same size.
+        let all = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID)
+        return Self.windows(in: all).first { $0.id == id && $0.pid == pid }?.frame
+    }
+
+    private static func windows(in list: CFArray?) -> [Self] {
         return (list as? [[String: Any]] ?? []).compactMap { row in
             guard row[kCGWindowLayer as String] as? Int == 0,
                   let id = row[kCGWindowNumber as String] as? CGWindowID,

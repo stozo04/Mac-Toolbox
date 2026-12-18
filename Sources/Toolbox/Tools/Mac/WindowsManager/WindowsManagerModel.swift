@@ -8,7 +8,7 @@ extension NSWindow {
 }
 
 enum WindowArea: String {
-    case app, menu, minimize, access, fill, layout, restore, undo, preview, settings
+    case app, menu, minimize, overlap, access, fill, layout, restore, undo, preview, settings
 }
 
 struct WindowOperation {
@@ -35,7 +35,18 @@ struct WindowOperation {
     private let panels = WindowPreviews()
     private let service = WindowService()
     private let minimizer = FullScreenMinimize()
+    private let liveViews = FullScreenViews()
+    @Published private(set) var dragOverFullScreen = false
     @Published private(set) var minimizeFullScreen = false
+
+    func setDragOverFullScreen(_ enabled: Bool) {
+        dragOverFullScreen = enabled
+        defaults.set(enabled, forKey: "windowsManager.dragOverFullScreen")
+        stopSnapping()
+        if !enabled { liveViews.stop() }
+        updateMonitor()
+        WindowOperation(.settings).log(enabled ? "Drag over Full Screen enabled" : "Drag over Full Screen disabled")
+    }
 
     func setMinimizeFullScreen(_ enabled: Bool) {
         minimizeFullScreen = enabled
@@ -45,6 +56,7 @@ struct WindowOperation {
     }
 
     private var monitor: Any?
+    private var localPress: Any?
     private var external: ExternalEdgeDrag?
     private var picker: WindowPairPicker?
     private var offerID = UUID()
@@ -79,17 +91,34 @@ struct WindowOperation {
     @Published private var snappingActive = false {
         didSet {
             stopSnapping()
-            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
-            if edgeSnapping {
-                monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
-                    self?.observe(event)
+            updateMonitor()
+            WindowOperation(.settings).log(edgeSnapping ? "Edge snapping enabled" : "Edge snapping disabled")
+        }
+    }
+
+    private func updateMonitor() {
+        if dragOverFullScreen && !quitting && !paused {
+            if localPress == nil {
+                localPress = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                    self?.liveViews.cancelPending()
+                    return event
                 }
             }
-            WindowOperation(.settings).log(edgeSnapping ? "Edge snapping enabled" : "Edge snapping disabled")
-            if edgeSnapping && monitor == nil {
-                guide = "Couldn’t monitor window drags. Turn snapping off and back on."
-                WindowOperation(.settings).log("Mouse monitor unavailable", .warning, cause: WindowActionFailure.unavailable)
-            }
+        } else if let localPress {
+            NSEvent.removeMonitor(localPress)
+            self.localPress = nil
+        }
+        guard (edgeSnapping || dragOverFullScreen) && !quitting && !paused else {
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            return
+        }
+        guard monitor == nil else { return }
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            self?.observe(event)
+        }
+        if monitor == nil {
+            guide = "Couldn’t monitor window drags. Turn the option off and back on."
+            WindowOperation(.settings).log("Mouse monitor unavailable", .warning, cause: WindowActionFailure.unavailable)
         }
     }
     @Published var selectedApp: WindowOwner?
@@ -116,6 +145,7 @@ struct WindowOperation {
         QuitPreparation.shared.addCleanup(patience: .seconds(8)) { [weak self] in
             guard let self else { return nil }
             self.quitting = true
+            self.updateMonitor()
             self.minimizer.stop()
             self.cancelMenu()
             guard self.working else { return nil }
@@ -123,7 +153,9 @@ struct WindowOperation {
                 if self.working { await withCheckedContinuation { self.finished = $0 } }
             }
         }
+        dragOverFullScreen = defaults.bool(forKey: "windowsManager.dragOverFullScreen")
         if defaults.bool(forKey: "windowsManager.edgeSnapping") { snappingActive = true }
+        else if dragOverFullScreen { updateMonitor() }
         minimizeFullScreen = defaults.bool(forKey: "windowsManager.minimizeFullScreen")
         if minimizeFullScreen { minimizer.start() }
         if defaults.bool(forKey: "windowsManager.menu") { setMenuBar(true) }
@@ -160,14 +192,19 @@ struct WindowOperation {
     }
 
     private func observe(_ event: NSEvent) {
-        guard edgeSnapping, !paused, !quitting, !working else { return }
+        guard edgeSnapping || dragOverFullScreen, !paused, !quitting, !working,
+              event.cgEvent?.getIntegerValueField(.eventSourceUserData) != LiveWindowSource.marker else { return }
         switch event.type {
         case .leftMouseDown:
+            liveViews.cancelPending()
             stopSnapping()
-            if !event.modifierFlags.contains(.option) { external = ExternalEdgeDrag(panels: panels) }
+            if !event.modifierFlags.contains(.option) {
+                external = ExternalEdgeDrag(panels: panels, down: event.cgEvent?.location, snapping: edgeSnapping,
+                                            liveViews: dragOverFullScreen ? liveViews : nil)
+            }
         case .leftMouseDragged: external?.begin()
         case .leftMouseUp:
-            external?.finish(model: self)
+            external?.finish(model: self, release: event.cgEvent?.location)
         default: break
         }
     }
@@ -199,12 +236,12 @@ struct WindowOperation {
     }
 
     @objc func windowWillMove(_ notification: Notification) {
-        stopSnapping()
-        guard edgeSnapping, !paused, !working, !quitting,
+        guard edgeSnapping || dragOverFullScreen, !paused, !working, !quitting,
               NSEvent.pressedMouseButtons & 1 != 0,
               let window = notification.object as? NSWindow,
               window.isToolboxWorkspace, window.styleMask.contains(.resizable), !window.styleMask.contains(.fullScreen) else { return }
-        edgeDrag = WindowEdgeDrag(window: window, model: self, panels: panels)
+        stopSnapping()
+        edgeDrag = WindowEdgeDrag(window: window, model: self, panels: panels, liveViews: dragOverFullScreen ? liveViews : nil)
     }
 
     @objc private func appClosed(_ event: Notification) {
@@ -220,6 +257,7 @@ struct WindowOperation {
     }
 
     @objc private func cancelMenu() {
+        liveViews.stop()
         stopSnapping()
         panels.hideDestination()
         pending = nil
@@ -255,7 +293,8 @@ struct WindowOperation {
         if minimizeFullScreen {
             if paused { minimizer.stop() } else { minimizer.start() }
         }
-        if paused { stopSnapping(); panels.hideDestination() }
+        updateMonitor()
+        if paused { liveViews.stop(); stopSnapping(); panels.hideDestination() }
         status?.button?.appearsDisabled = paused
         WindowOperation(.app).log(paused ? "Paused" : "Resumed")
     }

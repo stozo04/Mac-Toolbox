@@ -1,0 +1,159 @@
+import XCTest
+@testable import Toolbox
+
+final class FullScreenDragTests: XCTestCase {
+    private let source = DesktopWindow(id: 12, pid: 31, frame: CGRect(x: 200, y: 190, width: 656, height: 422))
+    private let left = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    private let right = CGRect(x: 1920, y: -47, width: 1920, height: 1080)
+    private let pointer = CGPoint(x: 2540, y: 190)
+    private let moving = DesktopWindow(id: 12, pid: 31, frame: CGRect(x: 2200, y: 178, width: 656, height: 422))
+
+    func testCrossingOntoFullScreenChromeWithASeparateToolbar() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, right]))
+        let toolbar = DesktopWindow(id: 2, pid: 8, frame: CGRect(x: 1920, y: -47, width: 1920, height: 158))
+        let chrome = DesktopWindow(id: 3, pid: 8, frame: CGRect(x: 1920, y: 75, width: 1920, height: 958))
+        let candidate = try XCTUnwrap(drag.candidate(at: pointer, windows: [moving, toolbar, chrome]))
+        XCTAssertEqual(candidate.host.id, chrome.id)
+        XCTAssertEqual(candidate.display, right)
+        XCTAssertEqual(drag.frame(at: pointer), moving.frame)
+        XCTAssertEqual(drag.frame(at: CGPoint(x: 2580, y: 195)), moving.frame.offsetBy(dx: 40, dy: 5))
+    }
+
+    func testOnlyTheMovingWindowCanStartAView() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, right]))
+        let host = DesktopWindow(id: 9, pid: 8, frame: right)
+        let other = DesktopWindow(id: 99, pid: source.pid, frame: moving.frame)
+        let reused = DesktopWindow(id: source.id, pid: 88, frame: moving.frame)
+        let resized = DesktopWindow(id: source.id, pid: source.pid, frame: moving.frame.insetBy(dx: 0, dy: 18))
+        for wrong in [source, other, reused, resized] {
+            XCTAssertNil(drag.candidate(at: pointer, windows: [wrong, host]))
+        }
+        XCTAssertNil(drag.candidate(at: pointer, windows: [moving]))
+        XCTAssertNil(drag.candidate(at: CGPoint(x: 445, y: 215), windows: [moving, host]))
+        XCTAssertNil(WindowCrossing(source: source, down: CGPoint(x: 399, y: 333), displays: [left, right]))
+        XCTAssertNil(WindowCrossing(source: source, down: CGPoint(x: 399, y: 205), displays: [left]))
+    }
+
+    func testDragBackAndNegativeDisplayCoordinates() throws {
+        let upper = CGRect(x: -120, y: -900, width: 1600, height: 900)
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 358, y: 205), displays: [left, upper]))
+        let point = CGPoint(x: 500, y: -700)
+        let above = DesktopWindow(id: source.id, pid: source.pid, frame: drag.frame(at: point))
+        let host = DesktopWindow(id: 9, pid: 8, frame: upper)
+        XCTAssertEqual(drag.candidate(at: point, windows: [above, host])?.display, upper)
+        XCTAssertNil(drag.destination(at: CGPoint(x: 500, y: 0)))
+        XCTAssertNil(drag.destination(at: CGPoint(x: 1490, y: -700)))
+    }
+
+    func testNoOverlayOverAnUnrelatedFrontWindowOrAHiddenHost() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, right]))
+        let host = DesktopWindow(id: 9, pid: 8, frame: right)
+        let other = DesktopWindow(id: 7, pid: 8, frame: right.insetBy(dx: 420, dy: 150))
+        XCTAssertNil(drag.candidate(at: pointer, windows: [moving, other, host]))
+        XCTAssertNil(drag.candidate(at: pointer, windows: [moving, other]))
+    }
+
+    func testTwoExistingViewsDoNotBlockTheThirdDropOrHideARealObstruction() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, right]))
+        let host = DesktopWindow(id: 9, pid: 8, frame: right)
+        let first = DesktopWindow(id: 7, pid: 8, frame: right.insetBy(dx: 420, dy: 150))
+        let second = DesktopWindow(id: 8, pid: 31, frame: right.insetBy(dx: 580, dy: 230))
+        let windows = [moving, second, first, host]
+        XCTAssertNil(drag.candidate(at: pointer, windows: windows, presented: [first.id]))
+        let candidate = try XCTUnwrap(drag.candidate(at: pointer, windows: windows, presented: [first.id, second.id]))
+        XCTAssertEqual(candidate.host.id, host.id)
+        XCTAssertNil(drag.candidate(at: pointer, windows: [moving, first, second], presented: [first.id, second.id]))
+    }
+
+    func testOnlyPartialDropsNeedAnExtraDragAndItPreservesTheGrabPoint() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, right]))
+        let small = CGPoint(x: 1975, y: 325)
+        let corrected = try XCTUnwrap(drag.lastDrag(at: small, on: right))
+        XCTAssertEqual(corrected, CGPoint(x: 2260, y: 325))
+        XCTAssertEqual(drag.frame(at: corrected), CGRect(x: 1920, y: 313, width: 656, height: 422))
+        XCTAssertNil(drag.lastDrag(at: corrected, on: right))
+        XCTAssertNil(drag.lastDrag(at: CGPoint(x: 1919, y: 325), on: right))
+        XCTAssertNil(drag.lastDrag(at: pointer, on: right))
+        XCTAssertNil(drag.clearBoundary(source.frame, on: right))
+    }
+
+    func testReverseDropKeepsTheEntireWindowOnTheLeft() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: moving, down: pointer, displays: [left, right]))
+        let corrected = try XCTUnwrap(drag.lastDrag(at: CGPoint(x: 1800, y: 325), on: left))
+        XCTAssertEqual(corrected, CGPoint(x: 1604, y: 325))
+        XCTAssertEqual(drag.frame(at: corrected).maxX, right.minX)
+        XCTAssertFalse(drag.frame(at: corrected).intersects(right))
+    }
+
+    func testLeadingEdgeCanPrepareAViewButCannotCommitBeforeThePointerCrosses() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, right]))
+        let approaching = CGPoint(x: 1780, y: 220)
+        let overlap = DesktopWindow(id: source.id, pid: source.pid, frame: drag.frame(at: approaching))
+        let host = DesktopWindow(id: 9, pid: 8, frame: right)
+        XCTAssertEqual(drag.candidate(at: approaching, windows: [overlap, host])?.display, right)
+        XCTAssertNil(drag.candidate(at: approaching, windows: [source, host]))
+        XCTAssertNil(drag.destination(at: approaching))
+        XCTAssertNil(drag.lastDrag(at: approaching, on: right))
+        XCTAssertNil(drag.approaching(at: CGPoint(x: 1200, y: 220)))
+    }
+
+    func testShortVerticalDropsAndThirdScreen() throws {
+        let above = CGRect(x: 0, y: -800, width: 1200, height: 800)
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, above]))
+        let point = CGPoint(x: 420, y: -100)
+        let corrected = try XCTUnwrap(drag.lastDrag(at: point, on: above))
+        XCTAssertEqual(drag.frame(at: corrected).maxY, 0)
+        let small = CGRect(x: 1920, y: 0, width: 540, height: 750)
+        let third = CGRect(x: 2460, y: 0, width: 700, height: 850)
+        let across = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, small, third]))
+        XCTAssertNil(across.lastDrag(at: CGPoint(x: 1990, y: 300), on: small))
+    }
+
+    func testScaledLiveViewHasRoomForReturnAndMapsClicksToSource() {
+        let screen = CGRect(x: -900, y: -400, width: 900, height: 632)
+        let layout = LiveWindowLayout(source: CGSize(width: 2000, height: 1500), display: screen)
+        XCTAssertEqual(layout.content, CGSize(width: 800, height: 600))
+        XCTAssertEqual(layout.size.height, 632)
+        XCTAssertEqual(layout.frame(at: CGPoint(x: -200, y: -100)), CGRect(x: -800, y: -400, width: 800, height: 632))
+        XCTAssertEqual(layout.sourcePoint(CGPoint(x: 120, y: 580)), CGPoint(x: 300, y: 50))
+        XCTAssertEqual(layout.sourcePoint(CGPoint(x: 400, y: 300)), CGPoint(x: 1000, y: 750))
+    }
+
+    func testNormalSizeIsNotUpscaledAndTitleBarStaysInReach() {
+        let layout = LiveWindowLayout(source: source.frame.size, display: right)
+        XCTAssertEqual(layout.content, source.frame.size)
+        let frame = layout.frame(at: CGPoint(x: right.minX - 212, y: right.minY))
+        XCTAssertEqual(frame.origin, right.origin)
+        XCTAssertEqual(layout.sourcePoint(CGPoint(x: 110, y: 384)), CGPoint(x: 110, y: 38))
+    }
+
+    func testReturnDuringStartupAfterReleaseAndAfterAnotherMove() {
+        let frame = moving.frame
+        XCTAssertFalse(WindowLanding.dragging.shouldReturn(frame, on: right))
+        XCTAssertTrue(WindowLanding.released.shouldReturn(frame, on: right))
+        XCTAssertFalse(WindowLanding.released.shouldReturn(source.frame, on: right))
+        let kept = WindowLanding.kept(frame)
+        XCTAssertTrue(kept.shouldReturn(frame, on: right))
+        XCTAssertTrue(kept.shouldReturn(frame.offsetBy(dx: 1, dy: -1), on: right))
+        let resized = CGRect(origin: frame.origin, size: CGSize(width: 750, height: 500))
+        XCTAssertFalse(kept.matches(resized))
+        XCTAssertTrue(kept.shouldReturn(resized, on: right))
+        XCTAssertFalse(kept.shouldReturn(frame.offsetBy(dx: 42, dy: -12), on: right))
+        XCTAssertFalse(kept.shouldReturn(source.frame, on: right))
+    }
+
+    @MainActor func testIndependentOptionStartsOffAndRemembersChoice() throws {
+        let defaults = try makeScratchDefaults()
+        let model = WindowsManagerModel(defaults: defaults)
+        XCTAssertFalse(model.dragOverFullScreen)
+        model.setDragOverFullScreen(true)
+        XCTAssertTrue(model.dragOverFullScreen)
+        XCTAssertTrue(defaults.bool(forKey: "windowsManager.dragOverFullScreen"))
+        XCTAssertFalse(model.edgeSnapping)
+        XCTAssertFalse(model.minimizeFullScreen)
+        model.togglePause()
+        XCTAssertTrue(model.dragOverFullScreen)
+        model.setDragOverFullScreen(false)
+        XCTAssertFalse(defaults.bool(forKey: "windowsManager.dragOverFullScreen"))
+    }
+}
