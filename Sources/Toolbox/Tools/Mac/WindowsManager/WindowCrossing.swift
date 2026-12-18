@@ -3,7 +3,14 @@ import AppKit
 /// Own the return trip from release, including the short interval when capture or
 /// Window Server is still settling. Never undo a later move made outside the panel.
 enum WindowLanding {
-    case dragging, released(CGRect), kept(CGRect, desktop: CGRect? = nil)
+    case dragging, released(CGRect, previous: CGRect? = nil), kept(CGRect, desktop: CGRect? = nil)
+
+    // A native drag can land anywhere inside the destination. For a correction
+    // wait for Window Server to show the specific move before retiring the old frame.
+    func confirms(_ frame: CGRect) -> Bool {
+        guard case .released(let goal, .some) = self else { return true }
+        return WindowScreens.same(goal, frame)
+    }
 
     func matches(_ frame: CGRect, visible: Bool = true) -> Bool {
         guard case .kept(let expected, let desktop) = self else { return true }
@@ -18,10 +25,13 @@ enum WindowLanding {
     // actually bring the original back into view there. Only handle a size
     // adjustment at the recorded origin, never a subsequent window move.
     func roundedDrop(for frame: CGRect, appFrame: CGRect?) -> CGRect? {
-        guard case .kept(let dropped, let desktop?) = self,
-              frame == appFrame, frame.origin == desktop.origin, frame.size != desktop.size,
-              WindowScreens.same(frame, desktop), !WindowScreens.same(frame, dropped) else { return nil }
-        return CGRect(origin: dropped.origin, size: frame.size)
+        // Compare two consecutive app readings for a real move. Across APIs,
+        // allow the same one-point disagreement as on the original drop.
+        guard case .kept(let dropped, let desktop?) = self, let appFrame,
+              appFrame.origin == desktop.origin, appFrame.size != desktop.size || frame.size != desktop.size,
+              WindowScreens.same(appFrame, desktop), WindowScreens.same(frame, appFrame),
+              !WindowScreens.same(frame, dropped) else { return nil }
+        return CGRect(origin: dropped.origin, size: appFrame.size)
     }
 
     // A brief on-screen snapshot after an Accessibility move must never
@@ -30,13 +40,15 @@ enum WindowLanding {
         movedUnderView || (!visible && !matches(frame))
     }
 
-    func shouldReturn(_ frame: CGRect, on display: CGRect, visible: Bool = true, mouseDown: Bool = false) -> Bool {
+    func shouldReturn(_ frame: CGRect, on display: CGRect, visible: Bool = true) -> Bool {
         func sameOrigin(_ expected: CGRect) -> Bool {
             abs(expected.minX - frame.minX) <= 1 && abs(expected.minY - frame.minY) <= 1
         }
         switch self {
         case .dragging: return false
-        case .released(let expected): return !mouseDown && frame.intersects(display) && sameOrigin(expected)
+        case .released(let expected, let previous):
+            if let previous, WindowScreens.same(frame, previous) { return true }
+            return frame.intersects(display) && sameOrigin(expected)
         case .kept(let expected, let desktop):
             if !visible, let desktop, sameOrigin(desktop) { return true }
             return frame.intersects(display) && sameOrigin(expected)
@@ -124,7 +136,7 @@ struct WindowCrossing {
     /// records a fully corrected release when it fires, so a stale frame
     /// after a native correction can never trigger a second move here.
     func lateDrop(_ landing: WindowLanding, current: CGRect, on display: CGRect) -> CGRect? {
-        guard case .released(let expected) = landing, !landed(expected, on: display),
+        guard case .released(let expected, nil) = landing, !landed(expected, on: display),
               WindowScreens.same(current, expected), source.matchesSize(current.size) else { return nil }
         return clearBoundary(current, on: display)
     }

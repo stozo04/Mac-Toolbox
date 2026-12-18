@@ -114,9 +114,9 @@ import AppKit
         }
     }
 
-    func released(at expected: CGRect) {
+    func released(at expected: CGRect, previous: CGRect? = nil) {
         // The mouse-up tap may already have supplied the corrected frame.
-        if !ended, case .dragging = landing { landing = .released(expected) }
+        if !ended, case .dragging = landing { landing = .released(expected, previous: previous) }
     }
 
     func land() {
@@ -125,11 +125,11 @@ import AppKit
     }
 
     private func acceptDrop(retries: Int = 8) {
-        guard !ended, source.focused else { finish(); return }
+        guard !ended, !source.heldByUser, movedUnderView || source.focused else { finish(); return }
         let current = source.window.currentFrame()
-        guard let dropped = current, crossing.landed(dropped, on: display), pairIsVisible else {
+        guard let dropped = current, landing.confirms(dropped), crossing.landed(dropped, on: display), pairIsVisible else {
             if retries == 0 {
-                if let current, completeLateDrop(current) { land() } else { finish() }
+                guard let current, completeLateDrop(current) else { finish(); return }
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
@@ -137,7 +137,7 @@ import AppKit
             }
             return
         }
-        landing = .kept(dropped, desktop: source.desktopFrame)
+        landing = .kept(dropped, desktop: movedUnderView ? nil : source.desktopFrame)
         for event in settlingClicks.reversed() { NSApp.postEvent(event, atStart: true) }
         settlingClicks.removeAll()
         operation.log("Kept live window over Full Screen")
@@ -145,12 +145,8 @@ import AppKit
 
     private func completeLateDrop(_ current: CGRect) -> Bool {
         guard let goal = crossing.lateDrop(landing, current: current, on: display),
-              NSEvent.pressedMouseButtons == 0, pairIsVisible, source.window.currentFrame() == current,
-              moveUnderView(to: goal) else { return false }
-        // Wait for Window Server to confirm this move before accepting clicks.
-        landing = .released(goal)
-        setBackgroundOnly(true)
-        return true
+              NSEvent.pressedMouseButtons == 0, pairIsVisible, source.window.currentFrame() == current else { return false }
+        return moveUnderView(from: current, to: goal)
     }
 
     func check(_ visible: [DesktopWindow]) {
@@ -167,11 +163,9 @@ import AppKit
         if original == nil {
             guard landing.matches(current, visible: false), !source.unavailable else { return false }
         } else if !landing.matches(current) {
-            // The original can reappear across the seam on a one-point
-            // adjustment. Discard its old desktop frame after correcting it.
+            // The original can reappear across the seam on a one-point adjustment.
             guard let goal = source.roundedDrop(landing, current: current),
-                  crossing.landed(goal, on: display), moveUnderView(to: goal) else { return false }
-            landing = .kept(goal)
+                  crossing.landed(goal, on: display), moveUnderView(from: current, to: goal) else { return false }
         }
         setBackgroundOnly(landing.needsBackgroundClicks(at: current, visible: original != nil, movedUnderView: movedUnderView))
         return true
@@ -187,10 +181,15 @@ import AppKit
         }
     }
 
-    private func moveUnderView(to goal: CGRect) -> Bool {
+    private func moveUnderView(from current: CGRect, to goal: CGRect) -> Bool {
         do {
             try source.move(to: goal.origin)
             movedUnderView = true
+            // AX can confirm before Window Server. Keep both verified frames
+            // available for Return while the move settles and queue clicks.
+            landing = .released(goal, previous: current)
+            setBackgroundOnly(true)
+            land()
             return true
         } catch {
             operation.log("Could not keep the adjusted window over Full Screen", .warning, cause: error)
@@ -258,6 +257,7 @@ import AppKit
             cancelPress()
             if point.y >= contentHeight && point.x >= frame.width - 90 { super.sendEvent(event); return }
             guard pairIsVisible else { finish(); return }
+            if case .released = landing { settlingClicks.append(event); return }
             if point.y >= contentHeight - 28 {
                 if !backgroundOnly && !source.focused { source.focus() }
                 anchor = point

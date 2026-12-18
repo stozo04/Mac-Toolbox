@@ -63,11 +63,18 @@ struct LiveWindowSource {
         return (try? WindowTarget.read(target.element, kAXMinimizedAttribute)) as? Bool != false
     }
 
+    // A new press on the original gives control back to the user. Holding
+    // the mouse down in a different app must not block a return on quit.
+    @MainActor var heldByUser: Bool {
+        NSEvent.pressedMouseButtons & 1 != 0 &&
+            NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == Int(window.id)
+    }
+
     // The app can already know about a newer move when Window Server still
     // reports the old desktop frame. Check both again on every return attempt.
     @MainActor func roundedDrop(_ landing: WindowLanding, current: CGRect) -> CGRect? {
-        guard let goal = landing.roundedDrop(for: current, appFrame: desktopFrame),
-              window.currentFrame() == current else { return nil }
+        guard !heldByUser, let goal = landing.roundedDrop(for: current, appFrame: desktopFrame),
+              let latest = window.currentFrame(), WindowScreens.same(current, latest) else { return nil }
         return goal
     }
 
@@ -77,9 +84,10 @@ struct LiveWindowSource {
         retries.perform(window.id) { attempt in
             // Recheck the same identity and expected drop on every retry. The
             // first frame can be missing and the app can still be busy later.
+            if heldByUser { return .finished }
             let visible = DesktopWindow.visible().first { $0.id == window.id && $0.pid == window.pid }
             guard let current = visible?.frame ?? window.currentFrame() else { return .retry }
-            guard landing.shouldReturn(current, on: display, visible: visible != nil, mouseDown: NSEvent.pressedMouseButtons & 1 != 0) ||
+            guard landing.shouldReturn(current, on: display, visible: visible != nil) ||
                     (visible != nil && roundedDrop(landing, current: current) != nil) else { return .retry }
             do {
                 try move(to: window.frame.origin, returning: true)

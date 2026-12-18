@@ -45,7 +45,7 @@ import AppKit
         drag.type = .leftMouseDragged
         drag.location = point
         drag.setIntegerValueField(.eventSourceUserData, value: LiveWindowSource.marker)
-        preview.released(at: crossing.frame(at: point))
+        preview.released(at: crossing.frame(at: point), previous: crossing.frame(at: release))
         drag.tapPostEvent(proxy)
         // Window Server updates the pointer after this callback. Don't warp it
         // back if the user has already moved on or started a new gesture.

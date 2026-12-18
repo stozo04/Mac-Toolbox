@@ -142,7 +142,11 @@ final class FullScreenDragTests: XCTestCase {
         XCTAssertNil(drag.lateDrop(.released(goal), current: goal, on: left))
         let regrabbed = short.offsetBy(dx: 15, dy: 1)
         XCTAssertNil(drag.lateDrop(.released(short), current: regrabbed, on: left))
-        XCTAssertFalse(WindowLanding.released(short).shouldReturn(short, on: left, mouseDown: true))
+        let correcting = WindowLanding.released(goal, previous: short)
+        XCTAssertTrue(correcting.shouldReturn(short, on: left))
+        XCTAssertTrue(correcting.shouldReturn(goal, on: left))
+        XCTAssertFalse(correcting.shouldReturn(regrabbed, on: left))
+        XCTAssertNil(drag.lateDrop(correcting, current: short, on: left))
         XCTAssertFalse(WindowLanding.released(short).shouldReturn(regrabbed, on: left))
         XCTAssertFalse(WindowLanding.released(goal).shouldReturn(short, on: left))
         XCTAssertNil(drag.lateDrop(.dragging, current: short, on: left))
@@ -202,6 +206,26 @@ final class FullScreenDragTests: XCTestCase {
         rounded.size.width += 1
         XCTAssertNil(kept.roundedDrop(for: rounded, appFrame: rounded))
         XCTAssertFalse(kept.shouldReturn(rounded, on: left))
+    }
+
+    func testRoundedCorrectionWaitsForTheServerAndRetainsBothReturnFrames() throws {
+        let dropped = CGRect(x: 1259, y: 352, width: 660, height: 473)
+        let desktop = CGRect(x: 1771, y: 331, width: 660, height: 473)
+        let app = CGRect(x: 1771, y: 331, width: 661, height: 473)
+        let server = app.offsetBy(dx: -1, dy: 1)
+        let kept = WindowLanding.kept(dropped, desktop: desktop)
+        let goal = try XCTUnwrap(kept.roundedDrop(for: server, appFrame: app))
+        XCTAssertEqual(goal.size, app.size)
+        XCTAssertEqual(kept.roundedDrop(for: app.offsetBy(dx: 1, dy: -1), appFrame: app), goal)
+        XCTAssertEqual(kept.roundedDrop(for: app, appFrame: desktop), dropped)
+        XCTAssertNil(kept.roundedDrop(for: server.offsetBy(dx: -2, dy: 0), appFrame: app))
+        let moving = WindowLanding.released(goal, previous: server)
+        XCTAssertFalse(moving.confirms(server))
+        XCTAssertTrue(moving.shouldReturn(server, on: left))
+        XCTAssertFalse(moving.shouldReturn(server.offsetBy(dx: 40, dy: 0), on: left))
+        XCTAssertTrue(moving.confirms(goal))
+        XCTAssertTrue(moving.shouldReturn(goal, on: left))
+        XCTAssertFalse(WindowLanding.kept(goal).shouldReturn(server, on: left))
     }
 
     @MainActor func testQuitWaitsForEachOutstandingReturnAndIgnoresSupersededAttempts() async throws {
