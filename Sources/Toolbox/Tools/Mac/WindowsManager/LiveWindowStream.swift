@@ -3,11 +3,11 @@ import ScreenCaptureKit
 
 /// One desktop-independent window only. Frames go straight to a display layer.
 final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
-    let video = AVSampleBufferDisplayLayer()
+    private(set) var video: AVSampleBufferDisplayLayer?
     private var capture: SCStream?
     private var started = false
     private var stopRequested = false
-    private(set) var ready = false
+    var ready: Bool { video != nil }
     var stopped: ((Error?) -> Void)?
 
     @MainActor func start(_ source: DesktopWindow) async throws -> Bool {
@@ -46,7 +46,8 @@ final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
     @MainActor func stop() {
         stopRequested = true
         stopped = nil
-        video.sampleBufferRenderer.flush()
+        video?.sampleBufferRenderer.flush()
+        video = nil
         guard started, let stream = capture else { return }
         capture = nil
         #if compiler(>=6.4)
@@ -70,12 +71,15 @@ final class LiveWindowStream: NSObject, SCStreamOutput, SCStreamDelegate {
         @unknown default: stopped?(nil); return
         }
         guard !stopRequested, CMSampleBufferGetImageBuffer(buffer) != nil else { return }
-        let renderer = video.sampleBufferRenderer
+        // A gesture can end before capture produces anything. Tearing down
+        // an unused display layer makes CoreMedia invalidate an empty queue.
+        let layer = video ?? AVSampleBufferDisplayLayer()
+        let renderer = layer.sampleBufferRenderer
         if renderer.status == .failed { stopped?(renderer.error); return }
         if renderer.requiresFlushToResumeDecoding { renderer.flush() }
         guard renderer.isReadyForMoreMediaData else { return }
         renderer.enqueue(buffer)
-        ready = true
+        if video == nil { video = layer }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {

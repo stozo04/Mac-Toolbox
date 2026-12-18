@@ -22,6 +22,7 @@ import AppKit
     private let label = NSTextField(labelWithString: "")
     private var liveTitle = ""
     private var backgroundOnly = false
+    private var movedUnderView = false
     var onReturn: (() -> Void)?
 
     var sourceID: CGWindowID { source.window.id }
@@ -30,8 +31,11 @@ import AppKit
     override var canBecomeMain: Bool { false }
 
     func start() async throws -> Bool {
-        let ready = try await output.start(crossing.source)
-        return ready && !ended
+        guard try await output.start(crossing.source), !ended,
+              let video = output.video, let content = contentView?.layer else { return false }
+        video.frame = CGRect(origin: .zero, size: layout.content)
+        content.addSublayer(video)
+        return true
     }
 
     init(source: LiveWindowSource, crossing: WindowCrossing, host: DesktopWindow, display: CGRect, operation: WindowOperation,
@@ -72,8 +76,6 @@ import AppKit
         content.layer?.cornerRadius = 12
         content.layer?.masksToBounds = true
         content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        output.video.frame = bounds
-        content.layer?.addSublayer(output.video)
         let app = NSRunningApplication(processIdentifier: source.window.pid)
         let name = bounds.width >= 360 ? app?.localizedName : nil
         var leading: CGFloat = 13
@@ -124,10 +126,12 @@ import AppKit
 
     private func acceptDrop(retries: Int = 8) {
         guard !ended, source.focused else { finish(); return }
-        // Never complete a crossing by moving into a full-screen Space with
-        // Accessibility. Wait for the final native drag frame or return safely.
-        guard let dropped = source.window.currentFrame(), crossing.landed(dropped, on: display), pairIsVisible else {
-            guard retries > 0 else { finish(); return }
+        let current = source.window.currentFrame()
+        guard let dropped = current, crossing.landed(dropped, on: display), pairIsVisible else {
+            if retries == 0 {
+                if let current, completeLateDrop(current) { land() } else { finish() }
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
                 self?.acceptDrop(retries: retries - 1)
             }
@@ -137,6 +141,16 @@ import AppKit
         for event in settlingClicks.reversed() { NSApp.postEvent(event, atStart: true) }
         settlingClicks.removeAll()
         operation.log("Kept live window over Full Screen")
+    }
+
+    private func completeLateDrop(_ current: CGRect) -> Bool {
+        guard let goal = crossing.lateDrop(landing, current: current, on: display),
+              NSEvent.pressedMouseButtons == 0, pairIsVisible, source.window.currentFrame() == current,
+              moveUnderView(to: goal) else { return false }
+        // Wait for Window Server to confirm this move before accepting clicks.
+        landing = .released(goal)
+        setBackgroundOnly(true)
+        return true
     }
 
     func check(_ visible: [DesktopWindow]) {
@@ -149,18 +163,39 @@ import AppKit
     private func present(in visible: [DesktopWindow]) -> Bool {
         guard visible.contains(where: { $0.id == host.id && $0.pid == host.pid && $0.covers(display) }) else { return false }
         let original = visible.first { $0.id == source.window.id && $0.pid == source.window.pid }
-        guard let current = original?.frame ?? source.window.currentFrame(),
-              source.window.matchesSize(current.size), landing.matches(current, visible: original != nil) else { return false }
-        guard original != nil || !source.unavailable else { return false }
-        // Raising a window on an inactive desktop switches Spaces. Mouse events
-        // can still reach that exact window without activating the app.
-        let inactive = original == nil && !landing.matches(current)
+        guard let current = original?.frame ?? source.window.currentFrame(), source.window.matchesSize(current.size) else { return false }
+        if original == nil {
+            guard landing.matches(current, visible: false), !source.unavailable else { return false }
+        } else if !landing.matches(current) {
+            // The original can reappear across the seam on a one-point
+            // adjustment. Discard its old desktop frame after correcting it.
+            guard let goal = source.roundedDrop(landing, current: current),
+                  crossing.landed(goal, on: display), moveUnderView(to: goal) else { return false }
+            landing = .kept(goal)
+        }
+        setBackgroundOnly(landing.needsBackgroundClicks(at: current, visible: original != nil, movedUnderView: movedUnderView))
+        return true
+    }
+
+    // Raising a window on an inactive desktop switches Spaces. Mouse events
+    // can still reach that exact window without activating the app.
+    private func setBackgroundOnly(_ inactive: Bool) {
         if inactive != backgroundOnly {
             backgroundOnly = inactive
             label.stringValue = inactive ? "Return to type" : liveTitle
             if !inactive && isKeyWindow { resignKey() }
         }
-        return true
+    }
+
+    private func moveUnderView(to goal: CGRect) -> Bool {
+        do {
+            try source.move(to: goal.origin)
+            movedUnderView = true
+            return true
+        } catch {
+            operation.log("Could not keep the adjusted window over Full Screen", .warning, cause: error)
+            return false
+        }
     }
 
     private func finish() {

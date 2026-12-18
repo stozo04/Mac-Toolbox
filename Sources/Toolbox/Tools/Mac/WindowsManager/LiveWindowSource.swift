@@ -63,35 +63,33 @@ struct LiveWindowSource {
         return (try? WindowTarget.read(target.element, kAXMinimizedAttribute)) as? Bool != false
     }
 
+    // The app can already know about a newer move when Window Server still
+    // reports the old desktop frame. Check both again on every return attempt.
+    @MainActor func roundedDrop(_ landing: WindowLanding, current: CGRect) -> CGRect? {
+        guard let goal = landing.roundedDrop(for: current, appFrame: desktopFrame),
+              window.currentFrame() == current else { return nil }
+        return goal
+    }
+
     @MainActor func restore(_ landing: WindowLanding, from display: CGRect, operation: WindowOperation,
-                            retries: LiveWindowReturns?, returned: @escaping @MainActor () -> Void = {}) {
+                            retries: LiveWindowReturns, returned: @escaping @MainActor () -> Void = {}) {
         if case .dragging = landing { return }
-        let visible = DesktopWindow.visible().first { $0.id == window.id && $0.pid == window.pid }
-        guard let current = visible?.frame ?? window.currentFrame() else {
-            if let expected = landing.delayedReturn {
-                retries?.schedule(window.id, after: .milliseconds(180)) {
-                    self.restore(expected, from: display, operation: operation, retries: nil, returned: returned)
-                }
-            }
-            return
-        }
-        if landing.shouldReturn(current, on: display, visible: visible != nil) {
+        retries.perform(window.id) { attempt in
+            // Recheck the same identity and expected drop on every retry. The
+            // first frame can be missing and the app can still be busy later.
+            let visible = DesktopWindow.visible().first { $0.id == window.id && $0.pid == window.pid }
+            guard let current = visible?.frame ?? window.currentFrame() else { return .retry }
+            guard landing.shouldReturn(current, on: display, visible: visible != nil, mouseDown: NSEvent.pressedMouseButtons & 1 != 0) ||
+                    (visible != nil && roundedDrop(landing, current: current) != nil) else { return .retry }
             do {
                 try move(to: window.frame.origin, returning: true)
                 returned()
-                return
-            } catch WindowActionFailure.busy where retries != nil {
-                // Minimize can keep the app busy until the Dock animation ends.
+            } catch WindowActionFailure.busy where attempt != .final {
+                return .retry
             } catch {
                 operation.log("Could not return the window to its desktop", .warning, cause: error)
-                return
             }
-        }
-        // Check the same window and drop frame again. Never move a window that
-        // has since been placed elsewhere or replaced by another document.
-        let next = landing.delayedReturn ?? landing
-        retries?.schedule(window.id) {
-            self.restore(next, from: display, operation: operation, retries: nil, returned: returned)
+            return .finished
         }
     }
 
@@ -174,18 +172,26 @@ struct LiveWindowSource {
 
 /// A return can outlive its panel, including one closed just before quit.
 @MainActor final class LiveWindowReturns {
+    enum Attempt { case initial, settled, final }
+    enum Outcome { case finished, retry }
     private var pending: [CGWindowID: Task<Void, Never>] = [:]
     func cancel(_ id: CGWindowID) {
         pending.removeValue(forKey: id)?.cancel()
     }
 
-    func schedule(_ id: CGWindowID, after delay: Duration = .milliseconds(650), retry: @escaping @MainActor () -> Void) {
+    // Keep both waits inside the task quit already owns. The first allows a
+    // pending drag to settle, the second covers a busy app or Dock animation.
+    func perform(_ id: CGWindowID, settle: Duration = .milliseconds(180), retry: Duration = .milliseconds(650),
+                 action: @escaping @MainActor (Attempt) -> Outcome) {
         cancel(id)
+        guard action(.initial) == .retry else { return }
         pending[id] = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            guard let self, !Task.isCancelled else { return }
-            self.pending[id] = nil
-            retry()
+            for (attempt, delay) in [(Attempt.settled, settle), (.final, retry)] {
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard self != nil, !Task.isCancelled else { return }
+                if action(attempt) == .finished { break }
+            }
+            if !Task.isCancelled { self?.pending[id] = nil }
         }
     }
 

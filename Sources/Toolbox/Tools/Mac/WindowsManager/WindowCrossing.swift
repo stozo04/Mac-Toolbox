@@ -5,13 +5,6 @@ import AppKit
 enum WindowLanding {
     case dragging, released(CGRect), kept(CGRect, desktop: CGRect? = nil)
 
-    /// If the last native movement is still queued when the panel goes away,
-    /// only the expected landing frame can be returned by a later retry.
-    var delayedReturn: WindowLanding? {
-        if case .released(let expected) = self { return .kept(expected) }
-        return nil
-    }
-
     func matches(_ frame: CGRect, visible: Bool = true) -> Bool {
         guard case .kept(let expected, let desktop) = self else { return true }
         if WindowScreens.same(expected, frame) { return true }
@@ -21,13 +14,29 @@ enum WindowLanding {
         return WindowScreens.same(desktop, frame)
     }
 
-    func shouldReturn(_ frame: CGRect, on display: CGRect, visible: Bool = true) -> Bool {
+    // When most of that desktop frame is on the first display, rounding can
+    // actually bring the original back into view there. Only handle a size
+    // adjustment at the recorded origin, never a subsequent window move.
+    func roundedDrop(for frame: CGRect, appFrame: CGRect?) -> CGRect? {
+        guard case .kept(let dropped, let desktop?) = self,
+              frame == appFrame, frame.origin == desktop.origin, frame.size != desktop.size,
+              WindowScreens.same(frame, desktop), !WindowScreens.same(frame, dropped) else { return nil }
+        return CGRect(origin: dropped.origin, size: frame.size)
+    }
+
+    // A brief on-screen snapshot after an Accessibility move must never
+    // cause the next click to activate a window on a different Space.
+    func needsBackgroundClicks(at frame: CGRect, visible: Bool, movedUnderView: Bool) -> Bool {
+        movedUnderView || (!visible && !matches(frame))
+    }
+
+    func shouldReturn(_ frame: CGRect, on display: CGRect, visible: Bool = true, mouseDown: Bool = false) -> Bool {
         func sameOrigin(_ expected: CGRect) -> Bool {
             abs(expected.minX - frame.minX) <= 1 && abs(expected.minY - frame.minY) <= 1
         }
         switch self {
         case .dragging: return false
-        case .released: return frame.intersects(display)
+        case .released(let expected): return !mouseDown && frame.intersects(display) && sameOrigin(expected)
         case .kept(let expected, let desktop):
             if !visible, let desktop, sameOrigin(desktop) { return true }
             return frame.intersects(display) && sameOrigin(expected)
@@ -109,6 +118,15 @@ struct WindowCrossing {
         guard display.contains(cursor), let goal = clearBoundary(dropped, on: display) else { return nil }
         let adjusted = CGPoint(x: cursor.x + goal.minX - dropped.minX, y: cursor.y + goal.minY - dropped.minY)
         return display.contains(adjusted) ? adjusted : nil
+    }
+
+    /// The mouse can be up before the host confirms Full Screen. The tap
+    /// records a fully corrected release when it fires, so a stale frame
+    /// after a native correction can never trigger a second move here.
+    func lateDrop(_ landing: WindowLanding, current: CGRect, on display: CGRect) -> CGRect? {
+        guard case .released(let expected) = landing, !landed(expected, on: display),
+              WindowScreens.same(current, expected), source.matchesSize(current.size) else { return nil }
+        return clearBoundary(current, on: display)
     }
 
     func candidate(at point: CGPoint, windows: [DesktopWindow], presented: Set<CGWindowID> = []) -> Candidate? {
