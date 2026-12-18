@@ -32,7 +32,12 @@ import AppKit
     func begin() {
         guard !cancelled else { return }
         if timer != nil {
-            if shown != nil { update() }
+            if shown != nil {
+                update()
+            } else if let crossing, !NSEvent.modifierFlags.contains(.option) {
+                let point = NSEvent.mouseLocation
+                crossing.prepareIfNeeded(at: CGPoint(x: point.x, y: screens.primaryHeight - point.y))
+            }
             return
         }
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in

@@ -80,8 +80,11 @@ final class FullScreenDragTests: XCTestCase {
     func testReverseDropKeepsTheEntireWindowOnTheLeft() throws {
         let drag = try XCTUnwrap(WindowCrossing(source: moving, down: pointer, displays: [left, right]))
         let corrected = try XCTUnwrap(drag.lastDrag(at: CGPoint(x: 1800, y: 325), on: left))
-        XCTAssertEqual(corrected, CGPoint(x: 1604, y: 325))
-        XCTAssertEqual(drag.frame(at: corrected).maxX, right.minX)
+        XCTAssertEqual(corrected, CGPoint(x: 1603, y: 325))
+        var rounded = drag.frame(at: corrected)
+        rounded.size.width += 1
+        XCTAssertEqual(rounded.maxX, right.minX)
+        XCTAssertTrue(drag.landed(rounded, on: left))
         XCTAssertFalse(drag.frame(at: corrected).intersects(right))
     }
 
@@ -102,11 +105,81 @@ final class FullScreenDragTests: XCTestCase {
         let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, above]))
         let point = CGPoint(x: 420, y: -100)
         let corrected = try XCTUnwrap(drag.lastDrag(at: point, on: above))
-        XCTAssertEqual(drag.frame(at: corrected).maxY, 0)
+        var rounded = drag.frame(at: corrected)
+        rounded.size.height += 1
+        XCTAssertEqual(rounded.maxY, 0)
+        XCTAssertTrue(drag.landed(rounded, on: above))
         let small = CGRect(x: 1920, y: 0, width: 540, height: 750)
         let third = CGRect(x: 2460, y: 0, width: 700, height: 850)
         let across = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, small, third]))
         XCTAssertNil(across.lastDrag(at: CGPoint(x: 1990, y: 300), on: small))
+    }
+
+    func testPrepareBeforeLastMovementWithoutCapturingOnFirstDisplay() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 775, y: 202), displays: [left, right]))
+        let before = CGPoint(x: 1773, y: 290)
+        let moving = DesktopWindow(id: source.id, pid: source.pid, frame: drag.frame(at: before))
+        let host = DesktopWindow(id: 9, pid: 8, frame: right)
+        XCTAssertFalse(moving.frame.intersects(right))
+        XCTAssertNil(drag.approaching(at: before))
+        XCTAssertNil(drag.destination(at: before))
+        XCTAssertNil(drag.candidate(at: before, windows: [source, host]))
+        XCTAssertEqual(drag.candidate(at: before, windows: [moving, host])?.host.id, host.id)
+        let release = CGPoint(x: 1940, y: 305)
+        let corrected = try XCTUnwrap(drag.lastDrag(at: release, on: right))
+        XCTAssertFalse(drag.landed(drag.frame(at: release), on: right))
+        XCTAssertTrue(drag.landed(drag.frame(at: corrected), on: right))
+        XCTAssertFalse(drag.landed(source.frame, on: right))
+    }
+
+    func testOnePointRoundingKeepsTheSameWindowWithoutAcceptingAResize() throws {
+        let drag = try XCTUnwrap(WindowCrossing(source: source, down: CGPoint(x: 540, y: 202), displays: [left, right]))
+        let host = DesktopWindow(id: 9, pid: 8, frame: right)
+        for extra in [-1.0, 1.0, 2.0] {
+            var frame = moving.frame
+            frame.size.width += extra
+            frame.size.height -= extra
+            let rounded = DesktopWindow(id: source.id, pid: source.pid, frame: frame)
+            let accepted = abs(extra) <= 1
+            XCTAssertEqual(source.matchesSize(frame.size), accepted)
+            XCTAssertEqual(WindowLanding.kept(moving.frame).matches(frame), accepted)
+            XCTAssertEqual(drag.candidate(at: pointer, windows: [rounded, host]) != nil, accepted)
+        }
+    }
+
+    func testRoundingCanRevealTheOriginalAppsDesktopFrameOnlyWhileOffScreen() {
+        let desktop = CGRect(x: 1754, y: 321, width: 660, height: 473)
+        let dropped = CGRect(x: 2520, y: 352, width: 660, height: 473)
+        let kept = WindowLanding.kept(dropped, desktop: desktop)
+        var rounded = desktop
+        rounded.size.width += 1
+        XCTAssertTrue(kept.matches(rounded, visible: false))
+        XCTAssertTrue(kept.shouldReturn(rounded, on: right, visible: false))
+        XCTAssertFalse(kept.matches(rounded, visible: true))
+        XCTAssertFalse(kept.shouldReturn(rounded, on: right, visible: true))
+        XCTAssertFalse(kept.shouldReturn(rounded.offsetBy(dx: 30, dy: 0), on: right, visible: false))
+        rounded.size.width += 20
+        XCTAssertFalse(kept.matches(rounded, visible: false))
+        XCTAssertTrue(kept.shouldReturn(rounded, on: right, visible: false))
+    }
+
+    @MainActor func testQuitWaitsForEachOutstandingReturnAndIgnoresSupersededAttempts() async throws {
+        let returns = LiveWindowReturns()
+        let preparation = QuitPreparation()
+        preparation.addCleanup(patience: .seconds(2)) { returns.finishForQuit() }
+        var completed = Set<Int>()
+        var atQuit: Set<Int>?
+        returns.schedule(12, after: .zero) { completed.insert(0) }
+        returns.schedule(12, after: .milliseconds(20)) { completed.insert(12) }
+        returns.schedule(15, after: .milliseconds(10)) { completed.insert(15) }
+        returns.schedule(17, after: .zero) { completed.insert(17) }
+        returns.cancel(17)
+        let reply = preparation.terminateReply { if $0 { atQuit = completed } }
+        XCTAssertEqual(reply, .terminateLater)
+        XCTAssertNil(atQuit)
+        try await waitUntil("waiting for pending window returns before quit") { atQuit != nil }
+        XCTAssertEqual(atQuit, [12, 15])
+        XCTAssertNil(returns.finishForQuit())
     }
 
     func testScaledLiveViewHasRoomForReturnAndMapsClicksToSource() {
@@ -127,11 +200,16 @@ final class FullScreenDragTests: XCTestCase {
         XCTAssertEqual(layout.sourcePoint(CGPoint(x: 110, y: 384)), CGPoint(x: 110, y: 38))
     }
 
-    func testReturnDuringStartupAfterReleaseAndAfterAnotherMove() {
+    func testReturnDuringStartupAfterReleaseAndAfterAnotherMove() throws {
         let frame = moving.frame
         XCTAssertFalse(WindowLanding.dragging.shouldReturn(frame, on: right))
-        XCTAssertTrue(WindowLanding.released.shouldReturn(frame, on: right))
-        XCTAssertFalse(WindowLanding.released.shouldReturn(source.frame, on: right))
+        let released = WindowLanding.released(frame)
+        XCTAssertTrue(released.shouldReturn(frame, on: right))
+        XCTAssertFalse(released.shouldReturn(source.frame, on: right))
+        let delayed = try XCTUnwrap(released.delayedReturn)
+        XCTAssertTrue(delayed.shouldReturn(frame, on: right))
+        XCTAssertFalse(delayed.shouldReturn(frame.offsetBy(dx: 64, dy: 0), on: right))
+        XCTAssertNil(delayed.delayedReturn)
         let kept = WindowLanding.kept(frame)
         XCTAssertTrue(kept.shouldReturn(frame, on: right))
         XCTAssertTrue(kept.shouldReturn(frame.offsetBy(dx: 1, dy: -1), on: right))

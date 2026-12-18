@@ -3,6 +3,7 @@ import AppKit
 /// A view can outlive the mouse gesture. A pending capture belongs to just one gesture
 /// and must never finish on another display after a cancellation or a second drag.
 @MainActor final class FullScreenViews {
+    let returns = LiveWindowReturns()
     private var windows: [CGWindowID: LiveWindow] = [:]
     private var pending: FullScreenDrag?
     private var timer: Timer?
@@ -18,6 +19,7 @@ import AppKit
         let displays = NSScreen.screens.map { screens.flip($0.frame) }
         guard windows[source.id] == nil,
               let crossing = WindowCrossing(source: source, down: down, displays: displays) else { return nil }
+        returns.cancel(source.id)
         let drag = FullScreenDrag(crossing: crossing, down: down, views: self)
         pending = drag
         return drag
@@ -87,11 +89,17 @@ import AppKit
         source = Task { await LiveWindowSource.resolve(crossing.source, down: down) }
     }
 
+    /// An actual drag event can start the checks between timer ticks.
+    func prepareIfNeeded(at point: CGPoint) {
+        guard preview == nil, loading == nil, destination != crossing.preparing(at: point) else { return }
+        _ = update(at: point)
+    }
+
     /// Only suppress the edge chooser while crossing onto a full-screen destination.
     func update(at point: CGPoint) -> Bool {
         guard !cancelled, !released else { return false }
         pointer = point
-        let display = crossing.approaching(at: point)
+        let display = crossing.preparing(at: point)
         if destination != display {
             reset()
             destination = display
@@ -99,6 +107,10 @@ import AppKit
         guard let display, display != ignored else { return false }
         if loading != nil { return false }
         if let preview {
+            guard preview.hasFrame else {
+                startIfCrossing(preview, on: display)
+                return false
+            }
             guard display.contains(point) else {
                 if preview.isVisible { preview.orderOut(nil) }
                 return false
@@ -130,16 +142,27 @@ import AppKit
             operation.log("Live view needs Screen Recording access")
             return
         }
-        let window = LiveWindow(source: resolved, crossing: crossing, host: candidate.host, display: display, operation: operation)
+        guard let returns = views?.returns else { return }
+        let window = LiveWindow(source: resolved, crossing: crossing, host: candidate.host, display: display, operation: operation, returns: returns)
         preview = window
         window.onReturn = { [weak self, weak window] in
             guard let self, self.preview === window else { return }
             self.ignore(display)
         }
-        if released { window.released() }
+        if released { window.released(at: crossing.frame(at: pointer)) }
         else if NSEvent.pressedMouseButtons == 1 {
             boundary = WindowDropBoundary(crossing: crossing, display: display, preview: window)
         }
+        loading = nil
+        startIfCrossing(window, on: display)
+    }
+
+    private func startIfCrossing(_ window: LiveWindow, on display: CGRect) {
+        guard crossing.approaching(at: pointer) == display else { return }
+        loading = Task { [weak self] in await self?.show(window, on: display) }
+    }
+
+    private func show(_ window: LiveWindow, on display: CGRect) async {
         do {
             let ready = try await window.start()
             guard !Task.isCancelled, !cancelled else { window.stop(); return }
@@ -159,7 +182,7 @@ import AppKit
         guard crossing.destination(at: point) != nil,
               update(at: point) || (!hasSnap && loading != nil) else { cancel(); return false }
         released = true
-        preview?.released()
+        preview?.released(at: crossing.frame(at: point))
         if loading == nil, let preview { commit(preview) }
         return true
     }

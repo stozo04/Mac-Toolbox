@@ -148,9 +148,11 @@ struct WindowOperation {
             self.updateMonitor()
             self.minimizer.stop()
             self.cancelMenu()
-            guard self.working else { return nil }
+            let returns = self.liveViews.returns.finishForQuit()
+            guard self.working else { return returns }
             return Task { @MainActor in
                 if self.working { await withCheckedContinuation { self.finished = $0 } }
+                await returns?.value
             }
         }
         dragOverFullScreen = defaults.bool(forKey: "windowsManager.dragOverFullScreen")

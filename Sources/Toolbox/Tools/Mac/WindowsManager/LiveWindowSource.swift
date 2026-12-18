@@ -52,32 +52,46 @@ struct LiveWindowSource {
         AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 
+    @MainActor var desktopFrame: CGRect? {
+        if let local = window.localWindow { return WindowScreens.current().flip(local.frame) }
+        return try? target?.frame()
+    }
+
     @MainActor var unavailable: Bool {
         if let local = window.localWindow { return local.isMiniaturized || NSApp.isHidden }
         guard let target, let app = NSRunningApplication(processIdentifier: window.pid), !app.isHidden else { return true }
         return (try? WindowTarget.read(target.element, kAXMinimizedAttribute)) as? Bool != false
     }
 
-    @MainActor func restore(_ landing: WindowLanding, from display: CGRect, operation: WindowOperation, retry: Bool = true) {
+    @MainActor func restore(_ landing: WindowLanding, from display: CGRect, operation: WindowOperation,
+                            retries: LiveWindowReturns?, returned: @escaping @MainActor () -> Void = {}) {
         if case .dragging = landing { return }
-        guard let current = window.currentFrame() else { return }
-        if landing.shouldReturn(current, on: display) {
+        let visible = DesktopWindow.visible().first { $0.id == window.id && $0.pid == window.pid }
+        guard let current = visible?.frame ?? window.currentFrame() else {
+            if let expected = landing.delayedReturn {
+                retries?.schedule(window.id, after: .milliseconds(180)) {
+                    self.restore(expected, from: display, operation: operation, retries: nil, returned: returned)
+                }
+            }
+            return
+        }
+        if landing.shouldReturn(current, on: display, visible: visible != nil) {
             do {
                 try move(to: window.frame.origin, returning: true)
+                returned()
                 return
-            } catch WindowActionFailure.busy where retry {
+            } catch WindowActionFailure.busy where retries != nil {
                 // Minimize can keep the app busy until the Dock animation ends.
             } catch {
                 operation.log("Could not return the window to its desktop", .warning, cause: error)
                 return
             }
-        } else if !retry || !current.intersects(display) {
-            return
         }
         // Check the same window and drop frame again. Never move a window that
         // has since been placed elsewhere or replaced by another document.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-            self.restore(landing, from: display, operation: operation, retry: false)
+        let next = landing.delayedReturn ?? landing
+        retries?.schedule(window.id) {
+            self.restore(next, from: display, operation: operation, retries: nil, returned: returned)
         }
     }
 
@@ -94,14 +108,16 @@ struct LiveWindowSource {
             // hidden or minimized window can be moved back without making it visible.
             // Looking up the frontmost app at quit can fail during AppKit shutdown.
             var pid: pid_t = 0
-            guard AXUIElementGetPid(target.element, &pid) == .success, pid == window.pid,
-                  window.currentFrame() != nil, AccessibilityAccess.canControl(target.owner.bundle),
-                  try WindowTarget.read(target.element, "AXFullScreen") as? Bool == false else { return }
+            try WindowTarget.check(AXUIElementGetPid(target.element, &pid))
+            guard pid == window.pid, window.currentFrame() != nil else { throw WindowActionFailure.changed }
+            guard AccessibilityAccess.canControl(target.owner.bundle) else { throw WindowActionFailure.permission }
+            guard let full = try WindowTarget.read(target.element, "AXFullScreen") as? Bool else { throw WindowActionFailure.unsupported }
+            if full { throw WindowActionFailure.fullScreen }
         } else {
             try target.validate(selection: nil, resizing: false)
         }
         let size = try target.frame().size
-        guard returning || size == window.frame.size else { throw WindowActionFailure.changed }
+        guard returning || window.matchesSize(size) else { throw WindowActionFailure.changed }
         try target.write(.position(point))
         guard WindowScreens.same(try target.frame(), CGRect(origin: point, size: size)) else {
             throw WindowActionFailure.refused
@@ -111,12 +127,15 @@ struct LiveWindowSource {
     /// NSEvent resolves an owned window's point from its lower left. For an external
     /// window the event is created in screen coordinates, then delivered in the recipient's
     /// window coordinates. Keep the mouse over the live view and address only that window.
-    @MainActor func send(_ event: NSEvent, at point: CGPoint, release: Bool = false) -> Bool {
+    @MainActor func send(_ event: NSEvent, at point: CGPoint, release: Bool = false, background: Bool = false) -> Bool {
         let type: NSEvent.EventType = release ? .leftMouseUp : event.type
         let scroll = type == .scrollWheel
         guard let primary = NSScreen.screens.first,
-              scroll || type == .leftMouseUp || NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid else { return false }
-        if type == .leftMouseUp && window.currentFrame() == nil { return false }
+              scroll || background || type == .leftMouseUp || NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid else { return false }
+        if (background || type == .leftMouseUp) && window.currentFrame() == nil { return false }
+        // For another process, postToPid interprets the Quartz point relative to
+        // the addressed window's top left. Adding its desktop origin offsets the
+        // click twice. NSEvent converts from AppKit using the primary height.
         let height = target == nil ? window.frame.height : primary.frame.height
         let position = CGPoint(x: point.x, y: height - point.y)
         guard let mouse = NSEvent.mouseEvent(with: scroll ? .mouseMoved : type, location: position, modifierFlags: event.modifierFlags,
@@ -151,4 +170,30 @@ struct LiveWindowSource {
     }
 
     static let marker: Int64 = 0x54424C56 // TBLV
+}
+
+/// A return can outlive its panel, including one closed just before quit.
+@MainActor final class LiveWindowReturns {
+    private var pending: [CGWindowID: Task<Void, Never>] = [:]
+    func cancel(_ id: CGWindowID) {
+        pending.removeValue(forKey: id)?.cancel()
+    }
+
+    func schedule(_ id: CGWindowID, after delay: Duration = .milliseconds(650), retry: @escaping @MainActor () -> Void) {
+        cancel(id)
+        pending[id] = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.pending[id] = nil
+            retry()
+        }
+    }
+
+    func finishForQuit() -> Task<Void, Never>? {
+        guard !pending.isEmpty else { return nil }
+        let work = pending.values
+        return Task {
+            for task in work { await task.value }
+        }
+    }
 }

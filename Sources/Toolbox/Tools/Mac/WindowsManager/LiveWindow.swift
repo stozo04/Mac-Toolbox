@@ -8,6 +8,7 @@ import AppKit
     private let crossing: WindowCrossing
     private let display: CGRect
     private let operation: WindowOperation
+    private let returns: LiveWindowReturns
     private let output = LiveWindowStream()
     private var anchor: CGPoint?
     private var landing = WindowLanding.dragging
@@ -18,10 +19,14 @@ import AppKit
     private var activating: Task<Void, Never>?
     private var releasedClick: NSEvent?
     private let layout: LiveWindowLayout
+    private let label = NSTextField(labelWithString: "")
+    private var liveTitle = ""
+    private var backgroundOnly = false
     var onReturn: (() -> Void)?
 
     var sourceID: CGWindowID { source.window.id }
-    override var canBecomeKey: Bool { false }
+    var hasFrame: Bool { output.ready }
+    override var canBecomeKey: Bool { backgroundOnly }
     override var canBecomeMain: Bool { false }
 
     func start() async throws -> Bool {
@@ -29,12 +34,14 @@ import AppKit
         return ready && !ended
     }
 
-    init(source: LiveWindowSource, crossing: WindowCrossing, host: DesktopWindow, display: CGRect, operation: WindowOperation) {
+    init(source: LiveWindowSource, crossing: WindowCrossing, host: DesktopWindow, display: CGRect, operation: WindowOperation,
+         returns: LiveWindowReturns) {
         self.source = source
         self.crossing = crossing
         self.host = host
         self.display = display
         self.operation = operation
+        self.returns = returns
         layout = LiveWindowLayout(source: crossing.source.frame.size, display: display)
         let rect = CGRect(origin: .zero, size: layout.size)
         super.init(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -76,7 +83,8 @@ import AppKit
             content.addSubview(icon)
             leading = 34
         }
-        let label = NSTextField(labelWithString: name.map { "\($0) · Live view" } ?? "Live view")
+        liveTitle = name.map { "\($0) · Live view" } ?? "Live view"
+        label.stringValue = liveTitle
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.textColor = .labelColor
         label.lineBreakMode = .byTruncatingTail
@@ -104,8 +112,9 @@ import AppKit
         }
     }
 
-    func released() {
-        if !ended { landing = .released }
+    func released(at expected: CGRect) {
+        // The mouse-up tap may already have supplied the corrected frame.
+        if !ended, case .dragging = landing { landing = .released(expected) }
     }
 
     func land() {
@@ -113,26 +122,18 @@ import AppKit
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in self?.acceptDrop() }
     }
 
-    private func acceptDrop() {
-        guard !ended, pairIsVisible, source.focused, let dropped = source.window.currentFrame() else { finish(); return }
-        var landed = dropped
-        // A short drag can leave a strip on the first display. Finish crossing
-        // the boundary so there is only one visible window after mouse-up.
-        if let goal = crossing.clearBoundary(dropped, on: display) {
-            operation.log("Completing short drop after release")
-            do {
-                try source.move(to: goal.origin)
-                // Window Server can still report the last drag frame until the next
-                // display refresh. The AX write has already verified the new position.
-                landed = goal
-            } catch {
-                operation.log("Could not move the window clear of the first display", .warning, cause: error)
-                finish()
-                return
+    private func acceptDrop(retries: Int = 8) {
+        guard !ended, source.focused else { finish(); return }
+        // Never complete a crossing by moving into a full-screen Space with
+        // Accessibility. Wait for the final native drag frame or return safely.
+        guard let dropped = source.window.currentFrame(), crossing.landed(dropped, on: display), pairIsVisible else {
+            guard retries > 0 else { finish(); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                self?.acceptDrop(retries: retries - 1)
             }
+            return
         }
-        guard landed.intersects(display), !landed.intersects(crossing.origin) else { finish(); return }
-        landing = .kept(landed)
+        landing = .kept(dropped, desktop: source.desktopFrame)
         for event in settlingClicks.reversed() { NSApp.postEvent(event, atStart: true) }
         settlingClicks.removeAll()
         operation.log("Kept live window over Full Screen")
@@ -149,8 +150,17 @@ import AppKit
         guard visible.contains(where: { $0.id == host.id && $0.pid == host.pid && $0.covers(display) }) else { return false }
         let original = visible.first { $0.id == source.window.id && $0.pid == source.window.pid }
         guard let current = original?.frame ?? source.window.currentFrame(),
-              current.size == source.window.frame.size, landing.matches(current) else { return false }
-        return original != nil || !source.unavailable
+              source.window.matchesSize(current.size), landing.matches(current, visible: original != nil) else { return false }
+        guard original != nil || !source.unavailable else { return false }
+        // Raising a window on an inactive desktop switches Spaces. Mouse events
+        // can still reach that exact window without activating the app.
+        let inactive = original == nil && !landing.matches(current)
+        if inactive != backgroundOnly {
+            backgroundOnly = inactive
+            label.stringValue = inactive ? "Return to type" : liveTitle
+            if !inactive && isKeyWindow { resignKey() }
+        }
+        return true
     }
 
     private func finish() {
@@ -170,14 +180,21 @@ import AppKit
         releasedClick = nil
         output.stop()
         orderOut(nil)
-        source.restore(landing, from: display, operation: operation)
+        returns.cancel(sourceID)
+        source.restore(landing, from: display, operation: operation, retries: returns)
         operation.log("Closed full-screen live view")
     }
 
     @objc private func returnWindow() {
-        let shouldFocus = pairIsVisible
-        finish()
-        if shouldFocus { source.focus() }
+        guard pairIsVisible else { finish(); return }
+        // Keep Return available if the app is busy or macOS refuses the move.
+        returns.cancel(sourceID)
+        source.restore(landing, from: display, operation: operation, retries: returns) { [weak self] in
+            guard let self, !self.ended else { return }
+            self.landing = .dragging
+            self.finish()
+            self.source.focus()
+        }
     }
 
     override func sendEvent(_ event: NSEvent) {
@@ -205,13 +222,17 @@ import AppKit
             releasedClick = nil
             cancelPress()
             if point.y >= contentHeight && point.x >= frame.width - 90 { super.sendEvent(event); return }
+            guard pairIsVisible else { finish(); return }
             if point.y >= contentHeight - 28 {
-                if !source.focused && pairIsVisible { source.focus() }
+                if !backgroundOnly && !source.focused { source.focus() }
                 anchor = point
                 return
             }
-            guard pairIsVisible else { finish(); return }
-            if source.focused { beginPress(event) } else { activateAndClick(event) }
+            if backgroundOnly {
+                // Keep typed characters out of the full-screen app underneath.
+                makeKey()
+                beginPress(event)
+            } else if source.focused { beginPress(event) } else { activateAndClick(event) }
             return
         }
         if let anchor, event.type == .leftMouseDragged || event.type == .leftMouseUp {
@@ -233,7 +254,7 @@ import AppKit
     }
 
     private func send(_ event: NSEvent) -> Bool {
-        source.send(event, at: layout.sourcePoint(event.locationInWindow))
+        source.send(event, at: layout.sourcePoint(event.locationInWindow), background: backgroundOnly)
     }
 
     private func beginPress(_ down: NSEvent) {

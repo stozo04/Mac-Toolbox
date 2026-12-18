@@ -3,20 +3,34 @@ import AppKit
 /// Own the return trip from release, including the short interval when capture or
 /// Window Server is still settling. Never undo a later move made outside the panel.
 enum WindowLanding {
-    case dragging, released, kept(CGRect)
+    case dragging, released(CGRect), kept(CGRect, desktop: CGRect? = nil)
 
-    func matches(_ frame: CGRect) -> Bool {
-        if case .kept(let expected) = self { return WindowScreens.same(expected, frame) }
-        return true
+    /// If the last native movement is still queued when the panel goes away,
+    /// only the expected landing frame can be returned by a later retry.
+    var delayedReturn: WindowLanding? {
+        if case .released(let expected) = self { return .kept(expected) }
+        return nil
     }
 
-    func shouldReturn(_ frame: CGRect, on display: CGRect) -> Bool {
-        guard frame.intersects(display) else { return false }
+    func matches(_ frame: CGRect, visible: Bool = true) -> Bool {
+        guard case .kept(let expected, let desktop) = self else { return true }
+        if WindowScreens.same(expected, frame) { return true }
+        // A one-point adjustment can make Window Server switch to the app's
+        // own desktop frame. Never accept that alternate for a visible window.
+        guard !visible, let desktop else { return false }
+        return WindowScreens.same(desktop, frame)
+    }
+
+    func shouldReturn(_ frame: CGRect, on display: CGRect, visible: Bool = true) -> Bool {
+        func sameOrigin(_ expected: CGRect) -> Bool {
+            abs(expected.minX - frame.minX) <= 1 && abs(expected.minY - frame.minY) <= 1
+        }
         switch self {
         case .dragging: return false
-        case .released: return true
-        case .kept(let expected):
-            return abs(expected.minX - frame.minX) <= 1 && abs(expected.minY - frame.minY) <= 1
+        case .released: return frame.intersects(display)
+        case .kept(let expected, let desktop):
+            if !visible, let desktop, sameOrigin(desktop) { return true }
+            return frame.intersects(display) && sameOrigin(expected)
         }
     }
 }
@@ -56,6 +70,21 @@ struct WindowCrossing {
         return displays.first { $0 != origin && $0.intersects(projected) }
     }
 
+    /// Check the next display in the direction of travel before the last drag
+    /// event. Capture still waits for the actual leading edge to cross.
+    func preparing(at point: CGPoint) -> CGRect? {
+        if let display = approaching(at: point) { return display }
+        guard origin.contains(point) else { return nil }
+        let ahead = frame(at: point).offsetBy(
+            dx: min(origin.width / 3, max(-origin.width / 3, point.x - down.x)),
+            dy: min(origin.height / 3, max(-origin.height / 3, point.y - down.y)))
+        return displays.first { $0 != origin && $0.intersects(ahead) }
+    }
+
+    func landed(_ frame: CGRect, on display: CGRect) -> Bool {
+        frame.intersects(display) && !displays.contains { $0 != display && $0.intersects(frame) }
+    }
+
     func frame(at point: CGPoint) -> CGRect {
         source.frame.offsetBy(dx: point.x - down.x, dy: point.y - down.y)
     }
@@ -65,10 +94,12 @@ struct WindowCrossing {
     func clearBoundary(_ frame: CGRect, on display: CGRect) -> CGRect? {
         guard display != origin, frame.intersects(origin), frame.intersects(display) else { return nil }
         var goal = frame
+        // A window can grow by a point while rounding on the new display.
+        // Leave that clearance on a trailing edge when there is room.
         if display.minX >= origin.maxX { goal.origin.x = display.minX }
-        else if display.maxX <= origin.minX { goal.origin.x = display.maxX - goal.width }
+        else if display.maxX <= origin.minX { goal.origin.x = display.maxX - goal.width - (display.width > goal.width ? 1 : 0) }
         else if display.minY >= origin.maxY { goal.origin.y = display.minY }
-        else if display.maxY <= origin.minY { goal.origin.y = display.maxY - goal.height }
+        else if display.maxY <= origin.minY { goal.origin.y = display.maxY - goal.height - (display.height > goal.height ? 1 : 0) }
         guard !displays.contains(where: { $0 != display && goal.intersects($0) }) else { return nil }
         return goal
     }
@@ -83,10 +114,10 @@ struct WindowCrossing {
     func candidate(at point: CGPoint, windows: [DesktopWindow], presented: Set<CGWindowID> = []) -> Candidate? {
         // A tab, file, resize grip or text selection can cross the same boundary.
         // Require the exact window to move with the pointer before looking at the destination.
-        guard let display = approaching(at: point),
+        guard let display = preparing(at: point),
               let moved = windows.first(where: { $0.id == source.id }), moved.pid == source.pid,
-              moved.frame.size == source.frame.size, WindowEdge.moved(from: source.frame, to: moved.frame),
-              moved.frame.intersects(display), moved.frame.insetBy(dx: -8, dy: -8).contains(point),
+              source.matchesSize(moved.frame.size), WindowEdge.moved(from: source.frame, to: moved.frame),
+              moved.frame.insetBy(dx: -8, dy: -8).contains(point),
               point.y - moved.frame.minY < 98 else { return nil }
         let center = CGPoint(x: display.midX, y: display.midY)
         // Chrome's full-screen toolbar is a separate window. Check the content window at
@@ -125,6 +156,11 @@ struct LiveWindowLayout {
 }
 
 extension DesktopWindow {
+    // Accessibility and Window Server can round an edge differently by one point.
+    func matchesSize(_ size: CGSize) -> Bool {
+        abs(frame.width - size.width) <= 1 && abs(frame.height - size.height) <= 1
+    }
+
     func covers(_ display: CGRect) -> Bool {
         abs(frame.minX - display.minX) <= 1 && abs(frame.maxX - display.maxX) <= 1 &&
             frame.contains(CGPoint(x: display.midX, y: display.midY))
