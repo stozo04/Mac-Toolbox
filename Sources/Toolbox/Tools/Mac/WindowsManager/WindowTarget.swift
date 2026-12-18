@@ -84,7 +84,7 @@ struct WindowTarget: Equatable {
         return WindowTarget(owner: owner, element: window)
     }
 
-    func validate(selection: WindowSelection?) throws {
+    func validate(selection: WindowSelection?, resizing: Bool = true) throws {
         guard AccessibilityAccess.canControl(owner.bundle) else { throw WindowActionFailure.permission }
         guard let running = NSRunningApplication(processIdentifier: owner.pid),
               !running.isTerminated, !running.isHidden, running.bundleIdentifier == owner.bundle else {
@@ -102,7 +102,7 @@ struct WindowTarget: Equatable {
         for child in children where try Self.read(child, kAXRoleAttribute) as? String == kAXSheetRole {
             throw WindowActionFailure.unsupported
         }
-        for key in [kAXPositionAttribute, kAXSizeAttribute] {
+        for key in resizing ? [kAXPositionAttribute, kAXSizeAttribute] : [kAXPositionAttribute] {
             var allowed = DarwinBoolean(false)
             try Self.check(AXUIElementIsAttributeSettable(element, key as CFString, &allowed))
             guard allowed.boolValue else { throw WindowActionFailure.unsupported }

@@ -30,7 +30,7 @@ struct WindowsManagerView: View {
                         options
                         Divider()
                         Label("Keep Finder in reach", systemImage: "macwindow.on.rectangle").font(.headline)
-                        Text("Fill Desktop keeps the Dock and menu bar available. Click Finder in the Dock to bring files in front. In Full Screen? Exit it first.")
+                        Text("Fill Desktop keeps the Dock and menu bar available. Click Finder in the Dock to bring files in front. To stay in native Full Screen, use Drag over Full Screen.")
                             .font(.callout).foregroundStyle(.secondary)
                     }.padding(3)
                 }
@@ -138,6 +138,16 @@ struct WindowsManagerView: View {
                 }
             }.toggleStyle(.switch).controlSize(.small)
             Text("Click the yellow middle button to minimize to the Dock. Reopen to return to Full Screen. Allow Toolbox in Privacy & Security → Accessibility to use this in other apps.")
+                .font(.caption).foregroundStyle(.secondary)
+            InsetGroup {
+                OptionRow(title: "Drag over Full Screen") {
+                    Toggle("Drag over Full Screen", isOn: Binding(get: { model.dragOverFullScreen }, set: model.setDragOverFullScreen))
+                        .labelsHidden()
+                }
+            }.toggleStyle(.switch).controlSize(.small)
+            Text("Drag a title bar onto a full-screen app on another display. Click any live view to bring it to the front. Drag it back or click Return to put it where it started.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Allow Toolbox in Privacy & Security → Accessibility and Screen Recording. Nothing is saved.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

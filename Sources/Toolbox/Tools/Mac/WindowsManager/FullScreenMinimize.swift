@@ -61,6 +61,7 @@ import ApplicationServices
             light.pointerMoved()
             return
         }
+        guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != LiveWindowSource.marker else { return }
         let down = press
         press = nil
         guard pending == nil, event.clickCount == 1, !event.modifierFlags.contains(.control),

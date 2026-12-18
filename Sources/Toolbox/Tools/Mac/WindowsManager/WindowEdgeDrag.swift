@@ -111,6 +111,7 @@ struct WindowEdge {
     private var timer: Timer?
     private var escape: Any?
     private var moved = false
+    private var crossing: FullScreenDrag?
     private var released: (goal: CGRect, time: TimeInterval, point: CGPoint)?
 
     static func screens() -> [WindowEdge.Display] {
@@ -120,12 +121,18 @@ struct WindowEdge {
         }
     }
 
-    init(window: NSWindow, model: WindowsManagerModel, panels: WindowPreviews) {
+    init(window: NSWindow, model: WindowsManagerModel, panels: WindowPreviews, liveViews: FullScreenViews? = nil) {
         self.window = window
         original = window.frame
         self.model = model
         self.panels = panels
         drag = WindowEdge(displays: Self.screens())
+        if let liveViews {
+            let screens = WindowScreens.current()
+            let start = DesktopWindow(id: CGWindowID(window.windowNumber), pid: ProcessInfo.processInfo.processIdentifier, frame: screens.flip(original))
+            let point = NSEvent.mouseLocation
+            crossing = liveViews.begin(start, at: CGPoint(x: point.x, y: screens.primaryHeight - point.y))
+        }
         event.log("Started Toolbox title bar drag")
         escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] key in
             if key.keyCode == 53 { self?.cancel() }
@@ -141,7 +148,7 @@ struct WindowEdge {
     private func tick() {
         guard let window, window.isVisible, window.isKeyWindow, !window.isMiniaturized,
               !window.styleMask.contains(.fullScreen),
-              model.edgeSnapping, !model.paused, !model.working,
+              model.edgeSnapping || model.dragOverFullScreen, !model.paused, !model.working,
               !NSEvent.modifierFlags.contains(.option) else { cancel(); return }
         let now = ProcessInfo.processInfo.systemUptime
         if let released {
@@ -166,7 +173,14 @@ struct WindowEdge {
             return
         }
         let point = NSEvent.mouseLocation
+        let location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
         if NSEvent.pressedMouseButtons & 1 == 0 {
+            if crossing?.finish(at: location, hasSnap: drag.preview != nil) == true {
+                crossing = nil
+                stop()
+                return
+            }
+            guard model.edgeSnapping else { cancel(); return }
             guard let goal = panels.chooser != nil ? drag.preview : drag.drop(at: point), panels.chooser != nil || fits(goal, window) else { cancel(); return }
             released = (goal, now, point)
             return
@@ -175,6 +189,11 @@ struct WindowEdge {
             guard WindowEdge.moved(from: original, to: window.frame) else { return }
             moved = true
         }
+        if crossing?.update(at: location) == true {
+            if drag.preview != nil { panels.hideDestination(); drag.leaveChooser() }
+            return
+        }
+        guard model.edgeSnapping else { return }
         if panels.trackChooser(at: point, drag: &drag) { return }
         let old = drag.preview
         drag.update(at: point, time: now)
@@ -245,6 +264,8 @@ struct WindowEdge {
     }
 
     private func stop(keepChooser: Bool = false) {
+        crossing?.cancel()
+        crossing = nil
         timer?.invalidate()
         timer = nil
         if let escape { NSEvent.removeMonitor(escape) }
