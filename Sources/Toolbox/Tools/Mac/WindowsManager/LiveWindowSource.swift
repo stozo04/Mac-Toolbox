@@ -101,12 +101,13 @@ struct LiveWindowSource {
         }
     }
 
-    @MainActor func move(to point: CGPoint, returning: Bool = false) throws {
+    @discardableResult
+    @MainActor func move(to point: CGPoint, returning: Bool = false) throws -> CGRect {
         if let local = window.localWindow {
             guard !local.styleMask.contains(.fullScreen), returning || (local.isVisible && local.attachedSheet == nil),
                   let primary = NSScreen.screens.first else { throw WindowActionFailure.changed }
             local.setFrameTopLeftPoint(CGPoint(x: point.x, y: primary.frame.height - point.y))
-            return
+            return WindowScreens.current().flip(local.frame)
         }
         guard let target else { throw WindowActionFailure.changed }
         if returning {
@@ -125,9 +126,11 @@ struct LiveWindowSource {
         let size = try target.frame().size
         guard returning || window.matchesSize(size) else { throw WindowActionFailure.changed }
         try target.write(.position(point))
-        guard WindowScreens.same(try target.frame(), CGRect(origin: point, size: size)) else {
+        let applied = try target.frame()
+        guard WindowScreens.same(applied, CGRect(origin: point, size: size)) else {
             throw WindowActionFailure.refused
         }
+        return applied
     }
 
     /// NSEvent resolves an owned window's point from its lower left. For an external

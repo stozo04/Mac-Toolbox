@@ -228,6 +228,23 @@ final class FullScreenDragTests: XCTestCase {
         XCTAssertFalse(WindowLanding.kept(goal).shouldReturn(server, on: left))
     }
 
+    func testCorrectionUsesTheAppliedPositionWhenTheAppAndServerEachRoundOnePoint() {
+        let previous = CGRect(x: 1785, y: 352, width: 660, height: 473)
+        let requested = CGRect(x: 1259, y: 352, width: 660, height: 473)
+        let applied = requested.offsetBy(dx: -1, dy: 0)
+        let server = applied.offsetBy(dx: -1, dy: 0)
+        XCTAssertTrue(WindowScreens.same(requested, applied))
+        XCTAssertFalse(WindowScreens.same(requested, server))
+        let pending = WindowLanding.released(applied, previous: previous)
+        XCTAssertFalse(pending.confirms(previous))
+        XCTAssertTrue(pending.shouldReturn(previous, on: left))
+        XCTAssertTrue(pending.confirms(server))
+        XCTAssertTrue(pending.shouldReturn(server, on: left))
+        let moved = server.offsetBy(dx: -1, dy: 0)
+        XCTAssertFalse(pending.confirms(moved))
+        XCTAssertFalse(pending.shouldReturn(moved, on: left))
+    }
+
     @MainActor func testQuitWaitsForEachOutstandingReturnAndIgnoresSupersededAttempts() async throws {
         let returns = LiveWindowReturns()
         let preparation = QuitPreparation()

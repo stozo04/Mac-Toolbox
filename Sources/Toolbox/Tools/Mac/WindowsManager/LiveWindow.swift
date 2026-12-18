@@ -183,11 +183,11 @@ import AppKit
 
     private func moveUnderView(from current: CGRect, to goal: CGRect) -> Bool {
         do {
-            try source.move(to: goal.origin)
+            let applied = try source.move(to: goal.origin)
             movedUnderView = true
-            // AX can confirm before Window Server. Keep both verified frames
-            // available for Return while the move settles and queue clicks.
-            landing = .released(goal, previous: current)
+            // The app can round the request and Window Server can round again.
+            // Confirm against the app's reply and keep the old frame for Return.
+            landing = .released(applied, previous: current)
             setBackgroundOnly(true)
             land()
             return true
