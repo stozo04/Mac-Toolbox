@@ -76,6 +76,7 @@ struct WindowPlacement {
     enum Check { case beforeWrite, readback }
     let validate: (Check) throws -> Void
     let write: (WindowAdjustment) throws -> Void
+    var refused: (_ requested: CGRect, _ measured: CGRect) -> Void = { _, _ in }
 
     struct PartialResize: Error {
         let frame: CGRect
@@ -126,7 +127,10 @@ struct WindowPlacement {
                     return
                 }
             }
-            if WindowScreens.same(measured, last) { throw WindowActionFailure.refused }
+            if WindowScreens.same(measured, last) {
+                refused(expected, measured)
+                throw WindowActionFailure.refused
+            }
             guard case .size = adjustment else { throw WindowActionFailure.unsafe }
             try checkResize(measured, from: last, toward: expected)
         }
@@ -140,7 +144,10 @@ struct WindowPlacement {
             // Reading the captured window cannot redirect a write if the controls regained focus.
             try validate(.readback)
             let actual = try read()
-            guard WindowScreens.same(actual, goal) else { throw WindowActionFailure.refused }
+            guard WindowScreens.same(actual, goal) else {
+                refused(goal, actual)
+                throw WindowActionFailure.refused
+            }
             return actual
         }
         do { return try place(end, simulate: simulateFailure) }
