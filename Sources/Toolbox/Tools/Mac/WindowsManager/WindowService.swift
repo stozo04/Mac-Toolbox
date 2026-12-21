@@ -62,6 +62,21 @@ enum WindowFeedback {
     case outline(CGRect), message(String), complete(String)
 }
 
+private func dimensions(_ size: CGSize) -> String {
+    String(format: "%.1f × %.1f points", size.width, size.height)
+}
+
+extension WindowOperation {
+    func logRefusal(requested: CGRect, measured: CGRect) {
+        func placement(_ frame: CGRect) -> String {
+            "\(dimensions(frame.size)) at " + String(format: "%.1f, %.1f", frame.minX, frame.minY)
+        }
+        // The failure trail keeps only 80 characters per event, including the category.
+        log("Requested \(placement(requested))")
+        log("Stayed at \(placement(measured))")
+    }
+}
+
 final class WindowService {
     private var arrangements = WindowArrangements<WindowTarget>()
     func switchedSpace() {
@@ -91,12 +106,6 @@ final class WindowService {
                  snap: WindowSnap? = nil, finish: @escaping (WindowFeedback) -> Void) {
         worker.async {
             let op = WindowOperation(command.area)
-            func dimensions(_ size: CGSize) -> String {
-                String(format: "%.1f × %.1f points", size.width, size.height)
-            }
-            func placement(_ frame: CGRect) -> String {
-                "\(dimensions(frame.size)) at " + String(format: "%.1f, %.1f", frame.minX, frame.minY)
-            }
             op.log("Started \(command.title)")
             let undo = command == .undo
             let saved = self.arrangements.undo
@@ -138,9 +147,7 @@ final class WindowService {
                             op.log("Window write timed out", .error, cause: WindowActionFailure.busy)
                             throw WindowActionFailure.busy
                         }
-                    }, refused: { requested, measured in
-                        op.log("Window stayed at \(placement(measured)) instead of \(placement(requested))")
-                    })
+                    }, refused: op.logRefusal)
                     let actual: CGRect
                     do {
                         if let snap {

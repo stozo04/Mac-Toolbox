@@ -2,6 +2,20 @@ import XCTest
 @testable import Toolbox
 
 final class WindowsManagerTests: XCTestCase {
+    func testRefusalKeepsBothCompleteFramesInFailureTrail() throws {
+        let sink = MemorySink(minimumLevel: .error)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let op = WindowOperation(.layout)
+        op.logRefusal(requested: CGRect(x: -15360.5, y: -4320.5, width: 7680, height: 4320),
+                      measured: CGRect(x: -11240.5, y: -2380.5, width: 1440, height: 1049))
+        op.log("Placement failed, original frame confirmed", .error, cause: WindowActionFailure.refused)
+
+        let recent = try XCTUnwrap(sink.events.last?.metadata["recent"])
+        XCTAssertTrue(recent.contains("Requested 7680.0 × 4320.0 points at -15360.5, -4320.5"))
+        XCTAssertTrue(recent.contains("Stayed at 1440.0 × 1049.0 points at -11240.5, -2380.5"))
+    }
+
     @MainActor func testToolOpensInsideMac() throws {
         let id = "Mac/Windows Manager"
         let tool = try XCTUnwrap(ToolCatalog.tool(id: id))
