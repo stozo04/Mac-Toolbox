@@ -56,11 +56,30 @@ final class WindowArrangementTests: XCTestCase {
     func testUnchangedSizeKeepsTheOriginalFrame() {
         let start = CGRect(x: 0, y: 30, width: 1400, height: 524)
         var writes = 0
-        let action = WindowPlacement(read: { start }, validate: { _ in }, write: { _ in writes += 1 })
-        XCTAssertThrowsError(try action.apply(from: start, to: CGRect(x: 0, y: 30, width: 1920, height: 524))) {
+        var refusals: [[CGRect]] = []
+        let goal = CGRect(x: 0, y: 30, width: 1920, height: 524)
+        let action = WindowPlacement(read: { start }, validate: { _ in }, write: { _ in writes += 1 },
+                                     refused: { refusals.append([$0, $1]) })
+        XCTAssertThrowsError(try action.apply(from: start, to: goal)) {
             XCTAssertEqual($0 as? WindowActionFailure, .refused)
         }
         XCTAssertEqual(writes, 1)
+        XCTAssertEqual(refusals, [[goal, start]])
+    }
+
+    func testFinalMismatchReportsTheRequestedAndMeasuredFrames() {
+        let start = CGRect(x: 0, y: 30, width: 900, height: 524)
+        let goal = CGRect(x: 0, y: 30, width: 960, height: 524)
+        var reads = 0
+        var refusals: [[CGRect]] = []
+        let action = WindowPlacement(read: {
+            reads += 1
+            return reads == 2 || reads == 3 ? goal : start
+        }, validate: { _ in }, write: { _ in }, refused: { refusals.append([$0, $1]) })
+        XCTAssertThrowsError(try action.apply(from: start, to: goal)) {
+            XCTAssertEqual($0 as? WindowActionFailure, .refused)
+        }
+        XCTAssertEqual(refusals.first, [goal, start])
     }
 
     func testUnsettledResizeDoesNotEnableUndo() {

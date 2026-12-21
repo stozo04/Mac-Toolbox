@@ -94,13 +94,18 @@ final class WindowService {
             func dimensions(_ size: CGSize) -> String {
                 String(format: "%.1f × %.1f points", size.width, size.height)
             }
+            func placement(_ frame: CGRect) -> String {
+                "\(dimensions(frame.size)) at " + String(format: "%.1f, %.1f", frame.minX, frame.minY)
+            }
             op.log("Started \(command.title)")
             let undo = command == .undo
             let saved = self.arrangements.undo
             let feedback: WindowFeedback
+            var app: String?
             do {
                 let candidate = try undo ? saved : snap?.choice?.target ?? selection.capture.result?.get()
                 guard let target = candidate else { throw WindowActionFailure.nothing }
+                app = target.owner.bundle
                 let validate = { (check: WindowPlacement.Check) in
                     if snap?.choice != nil, check == .beforeWrite,
                        selection.foregroundPID != NSWorkspace.shared.frontmostApplication?.processIdentifier {
@@ -133,6 +138,8 @@ final class WindowService {
                             op.log("Window write timed out", .error, cause: WindowActionFailure.busy)
                             throw WindowActionFailure.busy
                         }
+                    }, refused: { requested, measured in
+                        op.log("Window stayed at \(placement(measured)) instead of \(placement(requested))")
                     })
                     let actual: CGRect
                     do {
@@ -176,7 +183,7 @@ final class WindowService {
             } catch {
                 let failure = (error as? WindowActionFailure) ?? .unavailable
                 if undo { self.arrangements.failedUndo(failure) }
-                self.log(failure, operation: op, hasOwner: selection.owner != nil)
+                self.log(failure, operation: op, hasOwner: selection.owner != nil, app: app)
                 feedback = .message(failure.userMessage)
             }
             DispatchQueue.main.async { finish(feedback) }
@@ -204,22 +211,27 @@ final class WindowService {
         }
     }
 
-    private func log(_ failure: WindowActionFailure, operation op: WindowOperation, hasOwner: Bool) {
+    private static func failureLog(_ failure: WindowActionFailure, hasOwner: Bool) -> (message: String, level: LogLevel) {
         switch failure {
-        case .unavailable: op.log(!hasOwner ? "No external app in focus" : "No window available", .warning, cause: failure)
-        case .unsupported: op.log("Unsupported window", .warning, cause: failure)
-        case .changed: op.log("Window or display changed", .warning, cause: failure)
-        case .fullScreen: op.log("Full Screen skipped", .warning, cause: failure)
-        case .busy: op.log("Window timed out", .warning, cause: failure)
-        case .occupied: op.log("Skipped a half reserved by a Toolbox snap")
-        case .noRoom: op.log("Minimum widths exceed available space")
-        case .nothing: op.log("No saved arrangement")
-        case .refused: op.log("Placement failed, original frame confirmed", .error, cause: failure)
-        case .partial: op.log("Partial resize confirmed, Undo available", .warning, cause: failure)
-        case .unsafe: op.log("Cannot verify recovery, stopped this window", .critical, cause: failure)
-        case .stopped: op.log("Window still blocked pending restart", .warning, cause: failure)
-        case .permission: op.log("Access unavailable", .warning, cause: failure)
+        case .unavailable: (!hasOwner ? "No external app in focus" : "No window available", .warning)
+        case .unsupported: ("Unsupported window", .warning)
+        case .changed: ("Window or display changed", .warning)
+        case .fullScreen: ("Full Screen skipped", .warning)
+        case .busy: ("Window timed out", .warning)
+        case .occupied: ("Skipped a half reserved by a Toolbox snap", .info)
+        case .noRoom: ("Minimum widths exceed available space", .info)
+        case .nothing: ("No saved arrangement", .info)
+        case .refused: ("Placement failed, original frame confirmed", .error)
+        case .partial: ("Partial resize confirmed, Undo available", .warning)
+        case .unsafe: ("Cannot verify recovery, stopped this window", .critical)
+        case .stopped: ("Window still blocked pending restart", .warning)
+        case .permission: ("Access unavailable", .warning)
         }
+    }
+
+    private func log(_ failure: WindowActionFailure, operation op: WindowOperation, hasOwner: Bool, app: String?) {
+        let (message, level) = Self.failureLog(failure, hasOwner: hasOwner)
+        op.log(message, level, cause: level == .info ? nil : failure, details: app.map { ["app_bundle": $0] } ?? [:])
     }
 
     private func destination(_ target: WindowTarget, command: WindowCommand, frame: CGRect,

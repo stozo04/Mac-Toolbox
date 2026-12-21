@@ -18,9 +18,9 @@ struct WindowOperation {
 
     init(_ area: WindowArea) { self.area = area }
 
-    func log(_ message: String, _ level: LogLevel = .info, cause: Error? = nil) {
-        var context = ["operation": id.uuidString, "area": area.rawValue,
-                       "elapsedMs": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000))]
+    func log(_ message: String, _ level: LogLevel = .info, cause: Error? = nil, details: [String: String] = [:]) {
+        var context = details.merging(["operation": id.uuidString, "area": area.rawValue,
+                                       "elapsedMs": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000))]) { $1 }
         if let cause { context = Log.details(cause, context) }
         Log.write(level, message, "windows-manager", context)
     }

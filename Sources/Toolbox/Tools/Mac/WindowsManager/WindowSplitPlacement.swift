@@ -12,7 +12,7 @@ extension WindowPlacement {
             let resize = WindowPlacement(read: read, validate: validate, write: { adjustment in
                 try write(adjustment)
                 accepted = true
-            })
+            }, refused: refused)
             do {
                 current = try resize.apply(from: start, to: probe)
             } catch let partial as PartialResize {
