@@ -16,6 +16,13 @@ final class WindowsManagerTests: XCTestCase {
         XCTAssertTrue(recent.contains("Stayed at 1440.0 × 1049.0 points at -11240.5, -2380.5"))
     }
 
+    func testSkippingAFullScreenWindowIsNotLoggedAsAProblem() {
+        let entry = WindowService.failureLog(.fullScreen, hasOwner: true)
+        XCTAssertEqual(entry.message, "Full Screen skipped")
+        XCTAssertEqual(entry.level, .info)
+        XCTAssertEqual(WindowService.failureLog(.refused, hasOwner: true).level, .error)
+    }
+
     @MainActor func testToolOpensInsideMac() throws {
         let id = "Mac/Windows Manager"
         let tool = try XCTUnwrap(ToolCatalog.tool(id: id))
