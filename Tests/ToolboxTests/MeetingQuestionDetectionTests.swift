@@ -151,6 +151,38 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         }
     }
 
+    func testInvitationsCanNameTheTurnOrTheContribution() {
+        for turn in ["the floor", "a turn", "the next turn", "the next question", "a chance to speak", "the mic"] {
+            for invitation in ["wants", "would like", "is ready for"] {
+                let prompt = "What do you think? If anyone else \(invitation) \(turn)?"
+                XCTAssertEqual(detect(prompt), .skip, prompt)
+            }
+        }
+        for action in [
+            "take the next one", "field this one", "take that question", "have a turn", "go next",
+            "add to that", "add a comment", "add their perspective", "finish their point", "finish the thought",
+            "finish what they were saying", "share a view", "make a point", "get a word in", "ask a question"
+        ] {
+            let prompt = "Could you let someone else \(action)?"
+            XCTAssertEqual(detect(prompt), .skip, prompt)
+        }
+        for request in ["give someone else the floor", "offer someone else a chance to answer", "pass the mic to someone else"] {
+            let prompt = "Could you \(request)?"
+            XCTAssertEqual(detect(prompt), .skip, prompt)
+        }
+        for prompt in ["Would you ask someone else for feedback?", "Would you ask someone else for their opinion?", "Can you let someone else finish what they started?"] {
+            XCTAssertEqual(detect(prompt), .assistant, prompt)
+        }
+        for task in ["finish their report", "share the slides", "take the next shift", "add to that report", "take over the rollout"] {
+            let prompt = "Would you let someone else \(task)?"
+            XCTAssertEqual(detect(prompt), .assistant, prompt)
+        }
+        for condition in ["wants the next shift", "would like a chance to lead", "wants to take that assignment", "can't finish their point"] {
+            let prompt = "How would you proceed? If someone else \(condition)?"
+            XCTAssertEqual(detect(prompt), .assistant, prompt)
+        }
+    }
+
     func testInvitationToOtherPeopleWinsOverEarlierThanks() {
         XCTAssertEqual(detect("Thanks, Robin. Does anyone else want to explain the rollout?", group: true), .skip)
     }

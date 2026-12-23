@@ -88,41 +88,62 @@ extension MeetingQuestion {
         [" you ", " your ", " tell me ", " tell us ", " describe ", " explain ", " walk me ", " give me "].contains(where: text.contains)
     }
 
-    /// A conditional or a request to delegate work is not enough. Look for a
-    /// speaking action after any invitation, keeping negation (including the
-    /// second token of "can't") between the invitation and the action.
+    /// Require speech or the turn itself. "Wants the floor" and "finish their
+    /// point" yield the floor. "Wants the release" and "finish the report" do not.
     private static func offersTurn(_ after: [Substring]) -> Bool {
+        // Never strip negation, including the second token of "can't".
         let action = after.drop { turnModifiers.contains($0) }
         guard let verb = action.first else { return false }
-        if ["answer", "respond", "reply", "speak", "talk", "explain", "comment", "say", "interject"].contains(verb) { return true }
-        if action.count == 1 { return ["finish", "share", "go", "start", "add"].contains(verb) }
-        let phrase = action.joined(separator: " ")
-        if ["finish", "share", "go", "start", "add", "take over", "take this", "take that"].contains(phrase) { return true }
-        return turnPhrases.contains { action.starts(with: $0) }
-    }
+        if speakingVerbs.contains(verb) || turnPhrases.contains(where: { action.starts(with: $0) }) { return true }
+        if shortTurns.contains(action.joined(separator: " ")) { return true }
 
-    private static let turnPhrases = [
-        "weigh in", "chime in", "jump in", "go ahead", "go first", "go next", "take a turn", "take the floor", "have the floor",
-        "take the question", "take the next question", "take this question", "take that question", "field the question",
-        "finish speaking", "finish their thought", "finish their sentence", "have a say", "has a question", "share their thoughts",
-        "share a thought", "add something", "add anything", "walk us through"
-    ].map { $0.split(separator: " ") }
+        // Match the object of an offer even when the verb is implicit.
+        if verb == "for", !after.starts(with: ["is", "ready"]), !after.starts(with: ["ready"]) { return false }
+        let explicit = objectVerbs.contains(verb)
+        let object = explicit ? action.dropFirst() : action
+        if object.count == 1, ["this", "that", "it"].contains(object.first ?? ""), ["take", "field"].contains(verb) { return true }
+        let subject = object.drop { determiners.contains($0) }
+        guard let noun = subject.first else { return false }
+        if ["chance", "opportunity", "time"].contains(noun) {
+            let purpose = subject.dropFirst().drop { turnModifiers.contains($0) }
+            return purpose.first.map(speakingVerbs.contains) == true
+        }
+        if ["turn", "floor", "mic", "microphone", "question", "questions", "say"].contains(noun) { return true }
+        if ["take", "field"].contains(verb), noun == "one", object.count > 1 { return true }
+        return explicit && contributions.contains(noun)
+    }
 
     private static let turnModifiers: Set<Substring> = [
         "can", "could", "would", "will", "might", "d", "ll", "want", "wants", "like", "to",
         "is", "s", "are", "be", "still", "willing", "able", "ready", "available"
     ]
+    private static let speakingVerbs: Set<Substring> = ["answer", "respond", "reply", "speak", "talk", "explain", "comment", "say", "interject"]
+    private static let objectVerbs: Set<Substring> = ["take", "have", "has", "get", "field", "finish", "share", "add", "make", "ask", "give", "offer"]
+    private static let determiners: Set<Substring> = ["for", "to", "the", "their", "a", "an", "this", "that", "next", "another", "own", "last", "first", "quick"]
+    private static let contributions: Set<Substring> = [
+        "point", "thought", "thoughts", "sentence", "speaking",
+        "view", "views", "perspective", "opinion", "comment", "comments", "answer", "response", "input", "feedback"
+    ]
+    private static let shortTurns: Set<String> = [
+        "finish", "share", "go", "start", "add", "take over", "add to this", "add to that"
+    ]
+    private static let turnPhrases = [
+        "weigh in", "chime in", "jump in", "go ahead", "go first", "go next", "get a word in", "finish what they were saying",
+        "finish what they are saying", "add something", "add anything", "walk us through"
+    ].map { $0.split(separator: " ") }
 
     private static func handsOffFloor(_ before: [Substring], after: [Substring]) -> Bool {
         let words = before.drop { leadIns.contains(String($0)) }
-        guard let verb = words.last, ["let", "ask", "have", "get", "allow", "invite"].contains(verb) else { return false }
-        let request = words.dropLast()
+        let lead = words.prefix(2)
         let modals: Set<Substring> = ["can", "could", "will", "would", "should"]
-        let lead = request.prefix(2)
         let directed = lead.contains("you") && !modals.isDisjoint(with: lead)
-        if !request.isEmpty && !directed { return false }
-        let action = request.dropFirst(2)
-        guard action.isEmpty || action.last == "and" || action.last == "pause" else { return false }
+        let command = directed ? words.dropFirst(2) : words
+        if let verb = command.first, ["pass", "give", "hand", "offer", "yield"].contains(verb), command.last == "to" {
+            return offersTurn(Array(command.dropFirst().dropLast()))
+        }
+        guard let verb = command.last, ["let", "ask", "have", "get", "allow", "invite", "give", "offer", "pass", "hand"].contains(verb) else { return false }
+        let action = command.dropLast()
+        guard action.isEmpty || directed && (action.last == "and" || action.last == "pause") else { return false }
         return offersTurn(after)
     }
 
