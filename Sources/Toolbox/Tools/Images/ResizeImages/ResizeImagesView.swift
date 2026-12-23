@@ -114,10 +114,9 @@ struct ResizeImagesView: View {
             Text("Options").font(.headline)
             Text("Applies to every file in this batch.").font(.caption).foregroundStyle(.secondary)
             VStack(spacing: 0) {
-                Picker("", selection: $model.settings.mode) {
-                    ForEach(ResizeMode.allCases) { Text($0.label).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.segmented).padding(.vertical, 8)
+                ToolboxTabs(title: "Resize mode", selection: $model.settings.mode, choices: ResizeMode.allCases) {
+                    Text($0.label)
+                }.controlSize(.small).padding(.vertical, 8)
                 modeRows
             }
             .padding(.horizontal, 10)

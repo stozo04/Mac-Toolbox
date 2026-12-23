@@ -21,10 +21,9 @@ struct ColorPickerView: View {
 
     private var main: some View {
         VStack(spacing: 14) {
-            Picker("", selection: $model.mode) {
-                ForEach(ColorPickerModel.Mode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            ToolboxTabs(title: "Color picker mode", selection: $model.mode, choices: ColorPickerModel.Mode.allCases) {
+                Text($0.rawValue)
+            }.fixedSize()
             switch model.mode {
             case .pick: PickPane(model: model)
             case .palette: PalettePane(model: model)

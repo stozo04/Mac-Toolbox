@@ -99,6 +99,14 @@ custom_rules:
     excluded_match_kinds: [comment, doccomment, string]
     message: "Run programs with Shell.run, which stops them on cancel, on timeout and when the app quits."
     severity: error
+  unstyled_selection_control:
+    name: "Use the shared selection style"
+    included: "Sources/Toolbox/.*\\.swift"
+    excluded: "Sources/Toolbox/Views/SelectionControls\\.swift"
+    regex: "\\bpickerStyle\\s*\\(\\s*(?:\\.(?:segmented|radioGroup)\\b|(?:SwiftUI\\.)?(?:Segmented|RadioGroup)PickerStyle\\b)"
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Use ToolboxTabs or .toolboxRadioGroup() from Views/SelectionControls.swift to keep the selection visible when the window loses focus."
+    severity: error
   bare_sheet:
     name: ".sheet( outside AppQuit"
     included: "Sources/Toolbox/.*\\.swift"

@@ -1,0 +1,78 @@
+{
+  "provenance": "Fictional example for testing only.",
+  "notes": [
+    {
+      "id": "F1",
+      "fact": "I started a peer-review rotation for our release checklists."
+    },
+    {
+      "id": "F2",
+      "fact": "We cut the reporting job from 40 minutes to 12 minutes by batching database queries."
+    }
+  ],
+  "questions": [
+    {
+      "id": "review",
+      "text": "How did you improve the way your team reviews releases?",
+      "ref": "F1",
+      "need": [
+        [
+          "rotation",
+          "rotating"
+        ],
+        [
+          "release",
+          "checklist"
+        ]
+      ]
+    },
+    {
+      "id": "impact",
+      "text": "How did you speed up reporting?",
+      "ref": "F2",
+      "need": [
+        [
+          "40",
+          "forty"
+        ],
+        [
+          "12",
+          "twelve"
+        ],
+        [
+          "batch"
+        ]
+      ]
+    },
+    {
+      "id": "unknown",
+      "text": "How many reports did you generate each month?",
+      "ref": null,
+      "need": []
+    }
+  ],
+  "technical": [
+    {
+      "id": "webhook",
+      "text": "How would you keep two concurrent deliveries of a webhook from updating a row twice?",
+      "need": [
+        [
+          "unique",
+          "idempot",
+          "deduplic"
+        ],
+        [
+          "transaction",
+          "atomic"
+        ]
+      ]
+    }
+  ],
+  "transcripts": [
+    {
+      "id": "impact",
+      "text": "How did you speed up reporting?",
+      "speechMS": 235
+    }
+  ]
+}

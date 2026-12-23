@@ -6,11 +6,9 @@ struct StorageExplorerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("", selection: $model.tab) {
-                Text("Explore").tag(StorageExplorerModel.Tab.explore)
-                Text("Space Hogs").tag(StorageExplorerModel.Tab.hogs)
-            }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+            ToolboxTabs(title: "Storage view", selection: $model.tab, choices: [.explore, .hogs]) {
+                Text($0 == .explore ? "Explore" : "Space Hogs")
+            }.frame(width: 220)
             HStack(alignment: .top, spacing: 14) {
                 if model.tab == .hogs {
                     if let hog = model.detail { HogDetail(model: model, hog: hog) } else { hogList }

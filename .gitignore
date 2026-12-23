@@ -8,3 +8,12 @@ build/
 dist/
 scripts/icon/AppIcon-preview.png
 Vendor/
+
+# Meeting recordings and evaluation artifacts belong outside the repository.
+/features/Meeting/private/
+/features/Meeting/**/*.sqlite*
+/features/Meeting/**/*.pcm
+/features/Meeting/**/*.wav
+/features/Meeting/**/*.m4a
+/features/Meeting/**/*.aiff
+/features/Meeting/**/*.jsonl

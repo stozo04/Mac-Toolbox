@@ -104,10 +104,10 @@ struct NetworkSpeedTestView: View {
                 InsetGroup {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Mode").font(.caption).foregroundStyle(.secondary)
-                        Picker("", selection: $model.mode) {
+                        Picker("Mode", selection: $model.mode) {
                             ForEach(NetworkQuality.Mode.allCases) { Text($0.rawValue).tag($0) }
                         }
-                        .pickerStyle(.radioGroup).labelsHidden().font(.caption2)
+                        .toolboxRadioGroup().font(.caption2)
                     }
                     .padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
                 }

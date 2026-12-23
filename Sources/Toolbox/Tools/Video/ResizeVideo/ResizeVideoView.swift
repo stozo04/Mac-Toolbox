@@ -106,10 +106,10 @@ struct ResizeVideoView: View {
                 }
                 if model.keepAspect {
                     Text("Fit").font(.caption).foregroundStyle(.secondary)
-                    Picker("", selection: $model.fit) {
+                    Picker("Fit", selection: $model.fit) {
                         ForEach(ResizeFit.allCases) { Text($0.rawValue).tag($0) }
                     }
-                    .pickerStyle(.radioGroup).labelsHidden()
+                    .toolboxRadioGroup()
                 }
             }
             .padding(10)

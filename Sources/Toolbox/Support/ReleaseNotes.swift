@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.24.2"
+    static let current = "0.25.1"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,8 +28,30 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
-        Release(version: "0.24.2", date: "2026-12-22", changes: [
+        Release(version: "0.25.1", date: "2026-12-23", changes: [
             .init(kind: .improved, text: "Windows Manager no longer logs a warning when it leaves a full-screen window alone. It still asks you to exit Full Screen first."),
+        ]),
+        Release(version: "0.25.0", date: "2026-12-23", changes: [
+            .init(kind: .new, text: "Meeting transcribes calls on your Mac, keeps notes and history, and can fill in meeting details from your calendar."),
+            .init(kind: .new, text: "Follow speakers and timestamps, switch between Transcript and Notes, and pause or resume the same meeting."),
+            .init(kind: .new, text: "Start from a calendar event or an empty meeting. Choose local transcription alone or add a connected ChatGPT Assistant."),
+            .init(kind: .improved, text: "Keep an answer pinned while you speak. Dismiss it yourself or let the Assistant wait for the next speaker or question."),
+            .init(kind: .improved, text: "Read live lines in speaking order. Hide brief replies during the call and keep them in the saved transcript."),
+            .init(kind: .improved, text: "NVIDIA keeps punctuation and adapts to steady background noise to help separate questions."),
+            .init(kind: .new, text: "Generate notes with ChatGPT after reviewing and approving the transcript each time. Your own notes stay separate."),
+            .init(kind: .new, text: "Get a live answer or a question to ask, even when you haven’t practiced it. Compare saved and generated replies separately in Settings."),
+            .init(kind: .improved, text: "Spoken terms like “dot net” can match .NET in a practice question without changing the transcript."),
+            .init(kind: .new, text: "Group interview rounds by company or work meetings by project. Review which sources can help with answers before a call."),
+            .init(kind: .new, text: "Create a group before your first call and rename meetings during a call, on the finished transcript or in History."),
+            .init(kind: .improved, text: "Preview or exclude sources, add files just for this call, or link a folder to a work project. ChatGPT prepares the approved text as the meeting starts."),
+            .init(kind: .new, text: "Move a saved meeting and its notes to Trash from the list, the open meeting or the finished transcript."),
+            .init(kind: .fixed, text: "Meeting can capture system audio without screen access on macOS 14.2 or later. Audio errors appear in red with a shortcut to the relevant settings."),
+            .init(kind: .improved, text: "Meeting shows separate audio checks, the last NVIDIA warm-up time and when to warm up again."),
+            .init(kind: .improved, text: "Meeting reconnects to one saved ChatGPT account when you open it. Disconnect that account to use another."),
+            .init(kind: .improved, text: "Selected tabs, segmented controls and radio buttons stay blue throughout Toolbox, even while another window is active."),
+            .init(kind: .improved, text: "Meeting highlights errors in red and confirmations in green. Routine messages clear automatically."),
+            .init(kind: .improved, text: "Meeting shows successful checks and connections in green, Warm Up in orange and Disconnect in red."),
+            .init(kind: .improved, text: "Top-level pages are in alphabetical order with Logs at the end."),
         ]),
         Release(version: "0.24.1", date: "2026-12-21", changes: [
             .init(kind: .improved, text: "When an app keeps a window from moving or resizing, Windows Manager's log now says which app it was and where the window stayed."),

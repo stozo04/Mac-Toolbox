@@ -1,0 +1,10 @@
+node_modules/
+*.jsonl
+*.wav
+*.pcm
+*.aiff
+*.json
+!package.json
+!package-lock.json
+!example.json
+*.log

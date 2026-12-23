@@ -25,6 +25,8 @@ The app itself, its window and the commands below say **Toolbox**.
 - These use the internet: Download Video (the downloads, updating yt-dlp, and Send to Google, which copies finished downloads to your Google Drive folder), Network Speed Test, the Vault's one-time download of its search model, Media Info's Open in Maps, which hands a video's location to Apple Maps when you click it, and the Logs page's Create GitHub Issue, which opens a filled-in issue in your browser for you to check and submit.
 - The app keeps its own log on your Mac (`~/Library/Application Support/Toolbox/logs.sqlite`, 90 days) and shows it on the **Logs** page. Nothing in it is sent anywhere. An entry can include file names, the address of a link without its query string, your macOS version and a random install ID. It never includes file contents, passwords, tokens or your account name, and Vault entries leave out file names too. Runs from the project folder keep a separate log (`logs-dev.sqlite`).
 
+**[Meeting](features/Meeting/README.md)** transcribes calls on your Mac. Start from a calendar event or make an ad hoc meeting. Choose local transcription and notes alone or review what a connected ChatGPT Assistant can use. Select a company for interview rounds, a project for work meetings and a linked folder, or attach files just for this call. The Assistant prepares the approved material when capture starts and uses questions and recent speech for live suggestions. A purple card stays in view while you respond. Turn guidance off without stopping transcription. **Generate Notes** asks you to approve the transcript each time and keeps your typed notes separate. Calendar reads and NVIDIA model downloads are optional. Compare saved, local and ChatGPT replies in **Settings → Practice questions**.
+
 ## Using the app
 
 - **Find a tool:** click a category at the top, or type in **Search tools**. Search matches names and descriptions.
@@ -32,7 +34,7 @@ The app itself, its window and the commands below say **Toolbox**.
 - **Open a tool:** click its card. Most tools ask you to **drop a file** onto the window or click **Choose File...**. Some, like Download Video, take a pasted link. Others, like Keep Awake, are switches you flip.
 - **Favorites:** click the star next to a tool's name. Favorites appear on the home screen.
 - **Recent:** the tools you used last show up as quick buttons on the home and category pages.
-- **AI Models, Vault and Logs:** the pills at the top next to the categories. Logs lists everything the app recorded, filtered by time and severity, with a count of each severity for the chosen time. Archive a log to hide it from the list and the counts; it is kept, and **Show archived** brings it back.
+- **AI Models, Meeting, Vault and Logs:** the pills at the top next to the categories. Logs lists everything the app recorded, filtered by time and severity, with a count of each severity for the chosen time. Archive a log to hide it from the list and the counts; it is kept, and **Show archived** brings it back.
 - **What's new:** click the version number in the bottom-right corner to see the release history.
 - **Light or dark:** click the sun/moon button at the top right. It switches the whole app. (It opens in dark mode each time for now.)
 - **Go back:** use the arrow at the top left of a tool page.
