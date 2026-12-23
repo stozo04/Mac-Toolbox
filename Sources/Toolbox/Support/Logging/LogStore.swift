@@ -149,6 +149,22 @@ final class LogStore: @unchecked Sendable {
         return out
     }
 
+    /// Include archived entries so hiding a log row doesn't erase a successful operation's timestamp.
+    func latestEvent(category: String, message: String, level: LogLevel) throws -> LogEvent? {
+        var event: LogEvent?
+        try db.query("""
+            SELECT id, timestamp, level, category, message, metadata, app_version, os_version, install_id, session_id, signature,
+                   archived_at
+            FROM logs WHERE category = ? AND message = ? AND level = ?
+            ORDER BY timestamp DESC, id DESC LIMIT 1
+            """, bind: { statement in
+            SQLiteDatabase.bind(statement, 1, category)
+            SQLiteDatabase.bind(statement, 2, message)
+            SQLiteDatabase.bind(statement, 3, level.rawValue)
+        }) { event = Self.storedLog($0)?.event }
+        return event
+    }
+
     func counts(since: Date?, includeArchived: Bool = true) throws -> [LogLevel: Int] {
         var out: [LogLevel: Int] = [:]
         try db.query("SELECT level, COUNT(*) FROM logs WHERE timestamp >= ? AND (? OR archived_at IS NULL) GROUP BY level", bind: {

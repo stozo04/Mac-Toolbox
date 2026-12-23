@@ -111,11 +111,9 @@ struct VaultLibraryView: View {
             .labelsHidden()
             .fixedSize()
             .help("Library shows everything; Duplicates finds exact copies and files that look like the same photo or video")
-            Picker("Show", selection: $vault.filter) {
-                ForEach(VaultFilter.allCases) { Text($0.tabTitle(in: vault.items)).monospacedDigit().tag($0) }
+            ToolboxTabs(title: "Show", selection: $vault.filter, choices: VaultFilter.allCases) {
+                Text($0.tabTitle(in: vault.items)).monospacedDigit()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             .fixedSize()
             if vault.mode == .library && vault.filter == .videos && vault.query.isEmpty {
                 Picker("Order", selection: $vault.videoOrder) {

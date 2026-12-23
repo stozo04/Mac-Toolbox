@@ -90,9 +90,9 @@ struct CompressVideoView: View {
             Text("Applies to every file in this batch.").font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 Text("Quality").font(.callout)
-                Picker("", selection: $model.settings.quality) {
-                    ForEach(VideoCompressQuality.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented)
+                ToolboxTabs(title: "Quality", selection: $model.settings.quality, choices: VideoCompressQuality.allCases) {
+                    Text($0.rawValue)
+                }
             }
             .padding(10)
             .background(Theme.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

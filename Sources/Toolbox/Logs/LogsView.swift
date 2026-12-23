@@ -11,10 +11,9 @@ struct LogsView: View {
         VStack(alignment: .leading, spacing: 16) {
             header
             HStack(spacing: 12) {
-                Picker("Range", selection: $model.range) {
-                    ForEach(LogRange.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 620)
+                ToolboxTabs(title: "Range", selection: $model.range, choices: LogRange.allCases) {
+                    Text($0.rawValue)
+                }.frame(maxWidth: 620)
                 Spacer()
                 Picker("Status", selection: $model.status) {
                     Text("Any status").tag(LogStatus?.none)

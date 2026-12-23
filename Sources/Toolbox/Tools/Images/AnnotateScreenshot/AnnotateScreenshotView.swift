@@ -6,6 +6,8 @@ struct AnnotateScreenshotView: View {
     @State private var thumbnail: CGImage?
     @State private var monitor: Any?
     @State private var targeted = false
+    private enum OptionTabs { case effect, format }
+    @FocusState private var focusedTabs: OptionTabs?
 
     var body: some View {
         Group {
@@ -194,9 +196,9 @@ struct AnnotateScreenshotView: View {
                     }
                     if focus == .blur {
                         row("Effect") {
-                            Picker("", selection: styleBinding(\.blurStyle)) {
-                                ForEach(BlurStyle.allCases) { Text($0.rawValue).tag($0) }
-                            }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                            ToolboxTabs(title: "Effect", selection: styleBinding(\.blurStyle), choices: BlurStyle.allCases) {
+                                Text($0.rawValue)
+                            }.focused($focusedTabs, equals: .effect).fixedSize()
                         }
                         sliderRow("Amount", value: styleBinding(\.blurAmount), range: 1...8, label: "\(Int(model.style.blurAmount))")
                     }
@@ -336,9 +338,9 @@ struct AnnotateScreenshotView: View {
             HStack {
                 Text("Format").font(.callout)
                 Spacer()
-                Picker("", selection: $model.format) {
-                    ForEach(AnnotateFormat.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                ToolboxTabs(title: "Format", selection: $model.format, choices: AnnotateFormat.allCases) {
+                    Text($0.rawValue)
+                }.focused($focusedTabs, equals: .format).fixedSize()
             }
             if model.format == .jpeg {
                 HStack(spacing: 6) {
@@ -441,6 +443,8 @@ struct AnnotateScreenshotView: View {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard let window = event.window, !(window is NSPanel), window.attachedSheet == nil else { return event }
+            // Let a focused option group handle arrows before the canvas can nudge the selection.
+            if focusedTabs != nil, (123...126).contains(event.keyCode) { return event }
             if window.firstResponder is NSText {
                 // If the top-bar Search field has focus, ⌘V with an image on the clipboard still pastes into Annotate Screenshot.
                 let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)

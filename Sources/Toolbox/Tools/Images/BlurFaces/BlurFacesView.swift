@@ -173,9 +173,9 @@ struct BlurFacesView: View {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Style").font(.callout)
-                    Picker("", selection: $model.settings.style) {
-                        ForEach(FaceBlurStyle.allCases) { Text($0.label).tag($0) }
-                    }.labelsHidden().pickerStyle(.segmented)
+                    ToolboxTabs(title: "Style", selection: $model.settings.style, choices: FaceBlurStyle.allCases) {
+                        Text($0.label)
+                    }
                 }
                 .padding(.vertical, 8)
                 Divider()

@@ -5,6 +5,7 @@ enum Page: Hashable {
     case home
     case category(ToolCategory)
     case models
+    case meeting
     case vault
     case logs
     case tool(Tool)
@@ -17,6 +18,7 @@ extension Page {
         case .home: "home"
         case .category(let c): c.rawValue
         case .models: "AI Models"
+        case .meeting: "Meeting"
         case .vault: "Vault"
         case .logs: "Logs"
         case .tool(let t): t.id
@@ -45,6 +47,8 @@ final class AppState {
             page = .tool(tool)
         } else if target == "AI Models" {
             page = .models
+        } else if target == "Meeting" {
+            page = .meeting
         } else if target == "Vault" {
             page = .vault
         } else if target == "Logs" {

@@ -140,9 +140,9 @@ struct BurnInSubtitlesView: View {
                 }
                 Divider()
                 row("Position") {
-                    Picker("", selection: $model.style.position) {
-                        ForEach(CaptionStyle.Position.allCases) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    ToolboxTabs(title: "Position", selection: $model.style.position, choices: CaptionStyle.Position.allCases) {
+                        Text($0.rawValue)
+                    }.fixedSize()
                 }
                 Divider()
                 row("Look") {

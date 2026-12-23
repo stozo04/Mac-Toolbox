@@ -5,11 +5,18 @@ struct TopBar: View {
 
     private var selectedCategory: ToolCategory? {
         switch state.page {
-        case .home, .models, .vault, .logs: nil
+        case .home, .models, .meeting, .vault, .logs: nil
         case .category(let c): c
         case .tool(let t): t.category
         }
     }
+
+    static var pages: [Page] {
+        let pages: [Page] = [.models, .home] + ToolCategory.allCases.map(Page.category) + [.meeting, .vault]
+        return pages.sorted { ($0 == .home ? "All" : $0.logName).caseInsensitiveCompare($1 == .home ? "All" : $1.logName) == .orderedAscending } + [.logs]
+    }
+
+    private var selectedPage: Page { selectedCategory.map(Page.category) ?? state.page }
 
     var body: some View {
         @Bindable var state = state
@@ -23,6 +30,7 @@ struct TopBar: View {
             ViewThatFits(in: .horizontal) {
                 pills(padding: 14)
                 pills(padding: 8)
+                pills(padding: 5)
             }
             Spacer()
             HStack(spacing: 6) {
@@ -50,13 +58,9 @@ struct TopBar: View {
     /// Every page's pill; at the narrowest window they sit closer together instead of wrapping their names.
     private func pills(padding: CGFloat) -> some View {
         HStack(spacing: 2) {
-            pill("All", padding: padding, active: state.page == .home) { state.page = .home }
-            ForEach(ToolCategory.allCases) { c in
-                pill(c.rawValue, padding: padding, active: selectedCategory == c) { state.page = .category(c) }
+            ForEach(Self.pages, id: \.logName) { page in
+                pill(page == .home ? "All" : page.logName, padding: padding, active: page == selectedPage) { state.page = page }
             }
-            pill("AI Models", padding: padding, active: state.page == .models) { state.page = .models }
-            pill("Vault", padding: padding, active: state.page == .vault) { state.page = .vault }
-            pill("Logs", padding: padding, active: state.page == .logs) { state.page = .logs }
         }
         .padding(3)
         .background(Capsule().fill(Theme.tint.opacity(0.05)))
@@ -67,9 +71,9 @@ struct TopBar: View {
         Button(action: action) {
             Text(title).font(.callout).lineLimit(1).fixedSize()
                 .padding(.horizontal, padding).padding(.vertical, 5)
-                .background(Capsule().fill(active ? Theme.tint.opacity(0.14) : .clear))
-                .contentShape(Capsule())
+                .tabSelection(active, in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

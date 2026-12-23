@@ -1,0 +1,97 @@
+import Foundation
+
+/// Display-only presentation. Neither the recognition result nor the saved turn is changed.
+extension MeetingTurn {
+    private static let shortReplies: Set<String> = [
+        "mm", "mmm", "mhm", "mhmm", "mmhm", "mmhmm", "mm hm", "mm hmm", "m hm", "m hmm", "hmm", "hm",
+        "uh huh", "uhuh", "uh huh uh huh", "ah", "oh", "ooh", "okay", "ok", "right", "yeah", "yep"
+    ]
+
+    var isShortReply: Bool {
+        guard text.utf8.count <= 32, !text.contains(where: { "?？¿".contains($0) }) else { return false }
+        return Self.shortReplies.contains(MeetingTopic.normalized(text))
+    }
+}
+
+/// The question owns the pin. A late streaming update can change its wording, never its visibility.
+/// Silence, acknowledgments, a draft and overlapping speech are insufficient evidence for a handoff.
+struct MeetingAnswerPin: Equatable {
+    let id: String
+    let question: String
+    let offset: Double
+    private(set) var visible = true
+    private(set) var replyWords = 0
+    private var lastReplyEnd: Double?
+    private var handoff: Double?
+
+    init(_ turn: MeetingTurn) {
+        id = turn.id
+        question = String(turn.text.prefix(512))
+        offset = turn.offset
+    }
+
+    mutating func showAgain() {
+        visible = true
+        replyWords = 0
+        lastReplyEnd = nil
+        handoff = nil
+    }
+
+    mutating func dismiss() { visible = false }
+
+    /// Compare the start of the caller's turn with the end of the reply on the microphone.
+    /// The tracks can finalize in either order. Never depend on the order callbacks arrive in.
+    mutating func observe(_ turn: MeetingTurn, end: Double?, speaking: Bool) -> Bool {
+        guard visible, turn.final, turn.id != id, turn.offset > offset, turn.overlap != true, !turn.isShortReply else { return false }
+        let text = MeetingTopic.normalized(turn.text)
+        guard turn.offset - offset >= 3 || text != MeetingTopic.normalized(question) else { return false }
+        let words = text.split(separator: " ")
+        let fillers: Set<Substring> = ["uh", "um", "hmm", "mhm", "mm", "right", "ok", "okay", "yeah", "yep", "well", "so"]
+        let meaningful = words.filter { !fillers.contains($0) }
+        if turn.track == .microphone {
+            guard !meaningful.isEmpty else { return false }
+            replyWords += meaningful.count
+            lastReplyEnd = max(lastReplyEnd ?? 0, max(turn.offset, end ?? 0))
+        } else if turn.track == .system {
+            let phrase = meaningful.joined(separator: " ")
+            let transition = ["let s move on", "let us move on", "on to the next", "thanks for sharing", "thank you for sharing",
+                              "next question", "the next question", "moving on to"].contains { phrase == $0 || phrase.hasPrefix($0 + " ") }
+            guard transition || meaningful.count >= 6 else { return false }
+            handoff = max(handoff ?? 0, turn.offset)
+        }
+        guard !speaking, replyWords >= 4, let lastReplyEnd, let handoff, handoff >= lastReplyEnd else { return false }
+        visible = false
+        return true
+    }
+}
+
+/// Keep the two audio tracks in speaking order even when the recognizers finalize in reverse.
+/// Store only positions in the source record. References, recovery, exports and notes still see every word.
+struct MeetingLiveTranscript {
+    private var order: [Int] = []
+    private var short: Set<Int> = []
+    private(set) var reordered = 0
+    var showAll = false
+
+    var shortCount: Int { short.count }
+
+    mutating func update(_ turns: [MeetingTurn], at index: Int) {
+        if turns.count < order.count {
+            // Retraction of a provisional line shifts the source indices above it.
+            order = order.compactMap { $0 == index ? nil : ($0 > index ? $0 - 1 : $0) }
+            short = Set(short.compactMap { $0 == index ? nil : ($0 > index ? $0 - 1 : $0) })
+            return
+        }
+        if order.count < turns.count {
+            let position = order.lastIndex { turns[$0].offset <= turns[index].offset }.map { $0 + 1 } ?? 0
+            if position != order.endIndex { reordered += 1 }
+            order.insert(index, at: position)
+        }
+        if turns[index].isShortReply { short.insert(index) } else { short.remove(index) }
+    }
+
+    func visible(_ turns: [MeetingTurn]) -> [MeetingTurn] {
+        guard turns.count == order.count else { return turns }
+        return order.compactMap { showAll || !short.contains($0) ? turns[$0] : nil }
+    }
+}

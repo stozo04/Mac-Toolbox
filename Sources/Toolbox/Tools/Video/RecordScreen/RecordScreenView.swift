@@ -27,10 +27,9 @@ struct RecordScreenView: View {
                 Text("Source").font(.headline)
                 Text(countText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Picker("Source", selection: $model.kind) {
-                    ForEach(RecordingSourceKind.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                ToolboxTabs(title: "Source", selection: $model.kind, choices: RecordingSourceKind.allCases) {
+                    Text($0.rawValue)
+                }.fixedSize()
                 .disabled(model.isBusy)
                 Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).help("Refresh")
