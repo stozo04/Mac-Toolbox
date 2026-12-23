@@ -58,8 +58,8 @@ extension MeetingQuestion {
                 "she told me", "he told me", "just ignore"].contains { padded.contains(" " + $0 + " ") }
     }
 
-    /// "What did you do for someone else?" asks the listener. "This is for someone else"
-    /// hands off the floor. The surrounding request distinguishes the two.
+    /// Dictation can split "Can you describe a disagreement? Where the other person…"
+    /// into two sentences. Check for an invitation before carrying over the listener.
     private static func invitesAnotherSpeaker(_ question: String) -> Bool {
         var priorRequest = false
         for sentence in question.components(separatedBy: CharacterSet(charactersIn: ".?!;")) {
@@ -69,32 +69,48 @@ extension MeetingQuestion {
             guard !clause.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             for mention in thirdParties.flatMap({ clause.ranges(of: $0) }) {
                 let prefix = String(clause[...mention.lowerBound])
-                // Dictation can insert a question mark at a pause before "where the other person…".
-                // Carry the listener across a continuation or past-tense follow-up only.
-                if priorRequest, let link = prefix.split(separator: " ").last,
-                   ["where", "when", "while", "if", "because", "whether", "after", "before", "did", "was", "were", "had"].contains(link) { continue }
-                guard addressesListener(prefix) else { return true }
-                if handsOffFloor(prefix, after: clause[mention.upperBound...]) { return true }
+                let before = prefix.split(separator: " ").filter { !courtesies.contains($0) }
+                let after = clause[mention.upperBound...].split(separator: " ").filter { !courtesies.contains($0) }
+                if handsOffFloor(before, after: after) { return true }
+                if addressesListener(prefix) { continue }
+                guard priorRequest, let link = before.last, continuation.contains(link), !offersTurn(after) else { return true }
             }
             priorRequest = addressesListener(clause) && isRequest(clause, addressedTo: nil) && !socialOnly(clause, me: nil)
         }
         return false
     }
 
+    private static let courtesies: Set<Substring> = ["please", "just", "now", "kindly", "maybe", "perhaps", "actually", "also", "briefly"]
+    private static let continuation: Set<Substring> = ["where", "when", "while", "if", "because", "whether", "after", "before", "did", "was", "were", "had"]
+
     private static func addressesListener(_ text: String) -> Bool {
         [" you ", " your ", " tell me ", " tell us ", " describe ", " explain ", " walk me ", " give me "].contains(where: text.contains)
     }
 
-    private static func handsOffFloor(_ prefix: String, after: Substring) -> Bool {
-        let request = prefix.split(separator: " ").drop { leadIns.contains(String($0)) }
-        // "Would you ask someone else for advice?" is different from asking them to speak.
-        guard let first = request.first, ["can", "could", "will", "would"].contains(first), request.dropFirst().first == "you",
-              let verb = request.last, ["let", "ask", "have", "get"].contains(verb) else { return false }
-        let action = request.dropFirst(2).dropLast().filter { $0 != "please" && $0 != "just" }
+    /// "If someone else owns the release" continues a question. "If anyone else
+    /// wants to answer" invites a new speaker regardless of the preceding sentence.
+    private static func offersTurn(_ after: [Substring]) -> Bool {
+        let words = after.drop { ["is", "are", "would", "d", "might", "still", "be"].contains($0) }
+        guard let verb = words.first else { return false }
+        return ["want", "wants", "like", "willing", "able", "ready", "available", "can", "could"].contains(verb)
+            || words.starts(with: ["has", "a", "question"])
+    }
+
+    /// Detect the instruction to yield the floor. The next speaker can reply in
+    /// many ways, so match the request to let them speak instead of listing verbs.
+    private static func handsOffFloor(_ before: [Substring], after: [Substring]) -> Bool {
+        let words = before.drop { leadIns.contains(String($0)) }
+        guard let verb = words.last, ["let", "ask", "have", "get", "allow", "invite"].contains(verb) else { return false }
+        let request = words.dropLast()
+        let modals: Set<Substring> = ["can", "could", "will", "would", "should"]
+        let lead = request.prefix(2)
+        let directed = lead.contains("you") && !modals.isDisjoint(with: lead)
+        if !request.isEmpty && !directed { return false }
+        let action = request.dropFirst(2)
         guard action.isEmpty || action.last == "and" || action.last == "pause" else { return false }
-        let response = after.split(separator: " ").drop { $0 == "to" }.first
-        guard let response else { return true }
-        return ["answer", "respond", "talk", "speak", "finish", "take", "explain", "go", "weigh", "chime", "share", "address"].contains(response)
+        // Keep questions about asking for advice or having someone in mind.
+        if let next = after.first, ["for", "about", "in", "if", "whether", "what", "how"].contains(next) { return false }
+        return true
     }
 
     private static let leadIns: Set<String> = [

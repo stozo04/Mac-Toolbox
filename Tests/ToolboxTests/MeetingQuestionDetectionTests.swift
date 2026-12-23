@@ -94,6 +94,39 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         }
     }
 
+    func testExplicitTransfersOverrideListenerAndContinuationWords() {
+        for prefix in ["You can let", "Can you now let", "Can you pause and let", "Will you have"] {
+            for ending in ["reply", "please answer", "just respond", "weigh in", "take over"] {
+                let prompt = "\(prefix) someone else \(ending)?"
+                XCTAssertEqual(detect(prompt), .skip, prompt)
+            }
+        }
+        for invitation in [
+            "What do you think? If anyone else wants to answer?",
+            "Can you explain that? If someone else would like to speak?",
+            "What did you find? If anyone else is willing to take this?",
+            "Thank you for your answer. Can anyone else weigh in?",
+            "You can ask someone else to reply.",
+            "Can you now ask someone else to please weigh in?",
+            "Could you please ask the other person to respond?",
+            "Can you let the other person please go ahead?",
+            "Can you please just let someone else respond?",
+            "Could you ask someone else to answer that one?"
+        ] {
+            XCTAssertEqual(detect(invitation), .skip, invitation)
+        }
+        for question in [
+            "How do you decide if someone else wants to answer?",
+            "Why did you let someone else reply?",
+            "Can you explain why you let someone else answer?",
+            "Can you describe a time you asked someone else to speak?",
+            "What would you do? If someone else was responsible?",
+            "How would you ask someone else to respond?"
+        ] {
+            XCTAssertEqual(detect(question), .assistant, question)
+        }
+    }
+
     func testInvitationToOtherPeopleWinsOverEarlierThanks() {
         XCTAssertEqual(detect("Thanks, Robin. Does anyone else want to explain the rollout?", group: true), .skip)
     }

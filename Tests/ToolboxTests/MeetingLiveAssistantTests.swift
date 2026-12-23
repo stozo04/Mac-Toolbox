@@ -347,7 +347,8 @@ final class MeetingLiveAssistantTests: XCTestCase {
         let model = try await model(channel, feed)
         try await start(model, feed)
         say("Would anyone else like to answer?", 4, to: feed)
-        say("Can you let someone else speak?", 8, to: feed)
+        say("Can you now let someone else please reply?", 6, to: feed)
+        say("What do you think? If anyone else wants to answer?", 8, to: feed)
         let prompt = "Did you ever ask someone else for advice?"
         say(prompt, 12, to: feed)
         try await waitUntil("guidance for a question about someone else") { model.coach.online?.pending == false }
@@ -366,7 +367,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         let question = try XCTUnwrap(turn["question"] as? String)
         XCTAssertTrue(question.contains("describe a disagreement? Where the other person turned out to be right?"))
         try await end(model)
-        XCTAssertEqual(model.library.record?.segments.count, 4)
+        XCTAssertEqual(model.library.record?.segments.count, 5)
     }
 
     @MainActor func testSpeechDuringTheQuestionDoesNotReleaseTheAnswer() async throws {
