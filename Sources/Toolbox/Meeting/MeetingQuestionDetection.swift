@@ -90,7 +90,7 @@ extension MeetingQuestion {
 
     /// Require speech or the turn itself. "Wants the floor" and "finish their
     /// point" yield the floor. "Wants the release" and "finish the report" do not.
-    private static func offersTurn(_ after: [Substring]) -> Bool {
+    private static func offersTurn(_ after: [Substring], requiresAction: Bool = false) -> Bool {
         // Never strip negation, including the second token of "can't".
         let modifiers = after.prefix { turnModifiers.contains($0) }
         let action = after.dropFirst(modifiers.count)
@@ -101,6 +101,9 @@ extension MeetingQuestion {
         // Match the object of an offer even when the verb is implicit.
         if verb == "for", !modifiers.contains("ready"), !modifiers.contains("available") { return false }
         let explicit = objectVerbs.contains(verb)
+        // After "ask", a bare question belongs to the listener. A speaking
+        // action belongs to the other person even if dictation omitted "to".
+        guard explicit || !requiresAction else { return false }
         let object = explicit ? action.dropFirst() : action
         if object.count == 1, ["this", "that", "it"].contains(object.first ?? ""), ["take", "field"].contains(verb) { return true }
         let subject = object.drop { determiners.contains($0) }
@@ -144,12 +147,9 @@ extension MeetingQuestion {
             return offersTurn(Array(command.dropFirst().dropLast()))
         }
         guard let verb = command.last, ["let", "ask", "have", "get", "allow", "invite", "give", "offer", "pass", "hand"].contains(verb) else { return false }
-        // In "ask someone else a question" the listener is still speaking.
-        // In "ask someone else to answer" the other person speaks.
-        if verb == "ask", after.first != "to" { return false }
         let action = command.dropLast()
         guard action.isEmpty || directed && (action.last == "and" || action.last == "pause") else { return false }
-        return offersTurn(after)
+        return offersTurn(after, requiresAction: verb == "ask")
     }
 
     private static let leadIns: Set<String> = [

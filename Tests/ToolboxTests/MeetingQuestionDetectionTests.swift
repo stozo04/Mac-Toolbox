@@ -206,6 +206,18 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         }
     }
 
+    func testAskDistinguishesTheListenerAskingFromAnotherPersonSpeaking() {
+        // Speech recognition can drop "to" or insert a modifier before it.
+        for action in ["still to answer", "ready to answer", "weigh in", "please reply", "to take the floor", "take the next question"] {
+            let phrase = "Could you ask someone else \(action)?"
+            XCTAssertEqual(detect(phrase), .skip, phrase)
+        }
+        for object in ["a question", "the next question", "for a question", "a quick follow-up question", "for an answer", "their opinion"] {
+            let phrase = "Would you ask someone else \(object)?"
+            XCTAssertEqual(detect(phrase), .assistant, phrase)
+        }
+    }
+
     func testInvitationToOtherPeopleWinsOverEarlierThanks() {
         XCTAssertEqual(detect("Thanks, Robin. Does anyone else want to explain the rollout?", group: true), .skip)
     }
