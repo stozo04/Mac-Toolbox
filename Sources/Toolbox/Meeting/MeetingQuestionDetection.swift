@@ -92,13 +92,14 @@ extension MeetingQuestion {
     /// point" yield the floor. "Wants the release" and "finish the report" do not.
     private static func offersTurn(_ after: [Substring]) -> Bool {
         // Never strip negation, including the second token of "can't".
-        let action = after.drop { turnModifiers.contains($0) }
+        let modifiers = after.prefix { turnModifiers.contains($0) }
+        let action = after.dropFirst(modifiers.count)
         guard let verb = action.first else { return false }
         if speakingVerbs.contains(verb) || turnPhrases.contains(where: { action.starts(with: $0) }) { return true }
         if shortTurns.contains(action.joined(separator: " ")) { return true }
 
         // Match the object of an offer even when the verb is implicit.
-        if verb == "for", !after.starts(with: ["is", "ready"]), !after.starts(with: ["ready"]) { return false }
+        if verb == "for", !modifiers.contains("ready"), !modifiers.contains("available") { return false }
         let explicit = objectVerbs.contains(verb)
         let object = explicit ? action.dropFirst() : action
         if object.count == 1, ["this", "that", "it"].contains(object.first ?? ""), ["take", "field"].contains(verb) { return true }
@@ -138,10 +139,14 @@ extension MeetingQuestion {
         let modals: Set<Substring> = ["can", "could", "will", "would", "should"]
         let directed = lead.contains("you") && !modals.isDisjoint(with: lead)
         let command = directed ? words.dropFirst(2) : words
+        if command.elementsEqual(["yield", "to"]) || command.elementsEqual(["hand", "over", "to"]) { return true }
         if let verb = command.first, ["pass", "give", "hand", "offer", "yield"].contains(verb), command.last == "to" {
             return offersTurn(Array(command.dropFirst().dropLast()))
         }
         guard let verb = command.last, ["let", "ask", "have", "get", "allow", "invite", "give", "offer", "pass", "hand"].contains(verb) else { return false }
+        // In "ask someone else a question" the listener is still speaking.
+        // In "ask someone else to answer" the other person speaks.
+        if verb == "ask", after.first != "to" { return false }
         let action = command.dropLast()
         guard action.isEmpty || directed && (action.last == "and" || action.last == "pause") else { return false }
         return offersTurn(after)

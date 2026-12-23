@@ -183,6 +183,29 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         }
     }
 
+    func testWhoWouldAskTheQuestionAndWhoWouldReceiveTheFloor() {
+        for prompt in [
+            "Would you ask someone else a question?", "Can you ask the other person the next question?",
+            "Will you ask anyone else for a question?", "Would you ask someone else for feedback?",
+            "Can you ask someone else to check the figures?", "Can you pass the report to someone else?",
+            "Can you give the next shift to someone else?", "What would you do? If anyone else is still ready for the release?",
+            "What would you do? If someone else isn't ready for the floor?"
+        ] {
+            XCTAssertEqual(detect(prompt), .assistant, prompt)
+        }
+        for prompt in [
+            "Could you yield to someone else?", "Can you yield the floor to the other person?",
+            "Can you hand over to someone else?", "Could you pass the floor to someone else?",
+            "Could you ask someone else to ask a question?", "Can you ask someone else to take the next question?"
+        ] {
+            XCTAssertEqual(detect(prompt), .skip, prompt)
+        }
+        for introduction in ["is still ready", "would be ready", "would still be available", "is available", "is ready"] {
+            let prompt = "What do you think? If anyone else \(introduction) for the floor?"
+            XCTAssertEqual(detect(prompt), .skip, prompt)
+        }
+    }
+
     func testInvitationToOtherPeopleWinsOverEarlierThanks() {
         XCTAssertEqual(detect("Thanks, Robin. Does anyone else want to explain the rollout?", group: true), .skip)
     }
