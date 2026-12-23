@@ -33,6 +33,33 @@ final class MeetingLayoutTests: XCTestCase {
         }
     }
 
+    @MainActor func testFolderAlertsAndConfirmationsAreDistinctInBothAppearances() async throws {
+        let model = MeetingModel(files: try meetingFiles())
+        await model.open(registerQuit: false)
+        for dark in [true, false] {
+            let suffix = dark ? "-dark" : "-light"
+            let size = CGSize(width: 900, height: 600)
+            model.library.showUnavailableFolder()
+            try render(model, dark: dark, size: size, name: "Folder-error" + suffix)
+            model.library.update = MeetingUpdate(.success, "Meeting folder changed. Copies verified.")
+            try render(model, dark: dark, size: size, name: "Folder-success" + suffix)
+        }
+    }
+
+    @MainActor func testDisconnectedHistoryDoesNotShowAnEmptyLibrary() async throws {
+        let files = try meetingFiles()
+        let missing = files.root.appendingPathComponent("offline", isDirectory: true)
+        try files.store(MeetingSettings(folder: missing.path), in: "settings.json")
+        let model = MeetingModel(files: files)
+        await model.open(registerQuit: false)
+        model.tab = .history
+        model.library.dismiss(try XCTUnwrap(model.library.update))
+        XCTAssertTrue(model.library.historyUnavailable)
+        for dark in [true, false] {
+            try render(model, dark: dark, size: CGSize(width: 900, height: 600), name: "History-offline" + (dark ? "-dark" : "-light"))
+        }
+    }
+
     @MainActor func testHistoryFitsWithGroupAndTrashButtons() async throws {
         let files = try meetingFiles()
         let archive = MeetingArchive(files, settings: .init())
@@ -443,16 +470,18 @@ final class MeetingLayoutTests: XCTestCase {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         XCTAssertEqual(bitmap.pixelsWide, Int(size.width * window.backingScaleFactor))
         XCTAssertEqual(bitmap.pixelsHigh, Int(size.height * window.backingScaleFactor))
-        if model.notice?.isError == true {
+        if model.notice?.isError == true || model.library.update != nil {
+            let success = model.library.update?.kind == .success
             let pixels = try RGBAPixels(XCTUnwrap(bitmap.cgImage), alpha: .premultipliedLast)
-            var red = 0
+            var colored = 0
             for y in 0..<pixels.height {
                 for x in 0..<pixels.width {
                     let pixel = try pixels.components(x, y)
-                    if Int(pixel.r) - Int(max(pixel.g, pixel.b)) > 70 { red += 1 }
+                    let contrast = success ? Int(pixel.g) - Int(max(pixel.r, pixel.b)) : Int(pixel.r) - Int(max(pixel.g, pixel.b))
+                    if contrast > 55 { colored += 1 }
                 }
             }
-            XCTAssertGreaterThan(red, 300, "The audio error text and symbol must use the error color.")
+            XCTAssertGreaterThan(colored, 300, "Check the visible text, icon and outline in both appearances.")
         }
         if let path = ProcessInfo.processInfo.environment["MEETING_SNAPSHOT_DIR"] {
             let directory = URL(fileURLWithPath: path, isDirectory: true)

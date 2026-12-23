@@ -84,6 +84,13 @@ struct MeetingSettingsView: View {
                                 RevealButton { NSWorkspace.shared.activateFileViewerSelecting([store.files.kept]) }
                             }
                         }
+                        if store.historyUnavailable {
+                            HStack {
+                                Label("Meeting folder unavailable", systemImage: "exclamationmark.circle.fill").foregroundStyle(Theme.error)
+                                Spacer()
+                                Button("Retry") { Task { await store.reload() } }.disabled(store.busy || model.running)
+                            }
+                        }
                         if store.historyUnavailable && store.record != nil {
                             Text("Return to History before choosing a new folder. Your previous meetings will stay in the original folder.").meetingHint(Theme.caution)
                         } else if store.historyUnavailable {

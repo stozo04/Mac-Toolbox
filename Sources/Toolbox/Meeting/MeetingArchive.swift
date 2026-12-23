@@ -166,6 +166,10 @@ actor MeetingArchive {
         folderID = current
     }
 
+    func folderIsBack() -> Bool {
+        (try? checkFolder()) != nil && fm.isReadableFile(atPath: folder.path)
+    }
+
     private func probe(_ directory: URL) throws {
         let file = directory.appendingPathComponent(".toolbox-check-\(UUID().uuidString)")
         try MeetingFiles.write(Data(), to: file, replacing: false)

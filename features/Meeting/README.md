@@ -101,6 +101,8 @@ On macOS 14.2 and later, Meeting captures system audio through a private Core Au
 
 If a selected headset disconnects, **Use Default** switches to the current macOS input. Reconnecting the selected device also clears the warning. While audio startup is waiting, Toolbox reminds you to look for a macOS permission prompt. The five seconds start when the input opens.
 
+Meeting shows a colored banner with an icon for each result. Confirmations clear after four seconds and routine folder errors after ten. The folder's status stays visible in Settings while unavailable. A successful reconnect clears the error immediately. Save failures that need your attention remain visible until recovery.
+
 Startup errors appear in red. A permission error links to the corresponding panel in System Settings. Other input errors link back to **Audio Settings**. A failed startup keeps the inputs selected and does not start Assistant or save an empty meeting. The log records the capture path (`audio_tap`), safe error code, and failed audio step when available.
 
 If Toolbox cannot write to your meeting folder, it stops before opening the inputs. Reconnect the folder or select another in Settings. Logs marks the failure under saving and records the time taken and whether NVIDIA was already prepared.

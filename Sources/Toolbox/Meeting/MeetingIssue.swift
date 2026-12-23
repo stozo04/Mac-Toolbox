@@ -1,7 +1,28 @@
 import AVFoundation
 import ScreenCaptureKit
 
-/// Keep actionable capture errors separate from the library's informational messages.
+/// Every result gets a new identity, including two identical actions in quick succession.
+struct MeetingUpdate: Identifiable, Sendable {
+    enum Kind: Sendable { case success, failure, folderUnavailable, removalFailed, blocked }
+    let id = UUID()
+    let kind: Kind
+    let text: String
+
+    init(_ kind: Kind, _ text: String) {
+        self.kind = kind
+        self.text = text
+    }
+
+    var duration: Duration? {
+        switch kind {
+        case .success: .seconds(4)
+        case .failure, .folderUnavailable, .removalFailed: .seconds(10)
+        case .blocked: nil
+        }
+    }
+}
+
+/// Keep actionable capture errors separate from library updates.
 /// Only text written by Toolbox is safe to display. Framework errors can include paths or device names.
 struct MeetingIssue: Equatable {
     enum Recovery: Equatable { case microphone, systemAudio, inputs }

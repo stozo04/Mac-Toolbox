@@ -46,6 +46,7 @@ enum ReleaseNotes {
             .init(kind: .improved, text: "Meeting shows separate audio checks, the last NVIDIA warm-up time and when to warm up again."),
             .init(kind: .improved, text: "Meeting reconnects to one saved ChatGPT account when you open it. Disconnect that account to use another."),
             .init(kind: .improved, text: "Selected tabs, segmented controls and radio buttons stay blue throughout Toolbox, even while another window is active."),
+            .init(kind: .improved, text: "Meeting highlights errors in red and confirmations in green. Routine messages clear automatically."),
             .init(kind: .improved, text: "Meeting shows successful checks and connections in green, Warm Up in orange and Disconnect in red."),
             .init(kind: .improved, text: "Top-level pages are in alphabetical order with Logs at the end."),
         ]),

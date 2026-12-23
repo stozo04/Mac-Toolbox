@@ -20,9 +20,9 @@ struct MeetingHistoryView: View {
                                 if library.preview != nil { model.sheet = .importHistory }
                             }
                         }
-                    }.disabled(model.running || library.blocked)
+                    }.disabled(model.running || library.blocked || library.historyUnavailable)
                 }
-                TextField("Search meetings, groups and notes", text: $library.query).textFieldStyle(.roundedBorder)
+                TextField("Search meetings, groups and notes", text: $library.query).textFieldStyle(.roundedBorder).disabled(library.historyUnavailable)
                 if library.unreadable > 0 { Text(meetingCount(library.unreadable, "file") + " couldn’t be read. No files were changed.").foregroundStyle(Theme.caution) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 7) {
@@ -48,9 +48,11 @@ struct MeetingHistoryView: View {
                     }
                 }
                 HStack {
-                    Text(meetingCount(list.count, "meeting")).foregroundStyle(.secondary)
+                    if library.historyUnavailable {
+                        Label("Folder unavailable", systemImage: "exclamationmark.circle.fill").foregroundStyle(Theme.error)
+                    } else { Text(meetingCount(list.count, "meeting")).foregroundStyle(.secondary) }
                     Spacer()
-                    RevealButton { NSWorkspace.shared.activateFileViewerSelecting([library.folder]) }
+                    RevealButton { NSWorkspace.shared.activateFileViewerSelecting([library.folder]) }.disabled(library.historyUnavailable)
                 }
             }.frame(minWidth: 280, idealWidth: 325, maxWidth: 370)
             MeetingPanel {
@@ -89,6 +91,15 @@ struct MeetingHistoryView: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.id(item.id)
+                } else if library.historyUnavailable {
+                    VStack(spacing: 12) {
+                        Spacer()
+                        Label("Can’t open saved meetings", systemImage: "folder.badge.questionmark")
+                            .font(.title3.bold()).foregroundStyle(Theme.error)
+                        Text("Reconnect the folder or choose another in Meeting Settings.").meetingHint()
+                        Button("Meeting Settings") { model.tab = .settings }.buttonStyle(.borderedProminent)
+                        Spacer()
+                    }.frame(maxWidth: .infinity)
                 } else {
                     VStack(spacing: 12) {
                         Spacer()

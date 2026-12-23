@@ -182,15 +182,7 @@ struct MeetingNotes: View {
             HStack {
                 MeetingLabel("Notes", "square.and.pencil")
                 Spacer()
-                if library.critical || library.readError {
-                    Label(status, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Theme.error)
-                } else if library.recovering {
-                    Label(status, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.caution)
-                } else if library.saved {
-                    SuccessLabel(status).font(.caption)
-                } else {
-                    Text(status).font(.caption).foregroundStyle(Theme.caution)
-                }
+                MeetingSaveStatus()
             }
             ZStack(alignment: .topLeading) {
                 if library.draft.notes.isEmpty && !model.finished {
@@ -210,6 +202,24 @@ struct MeetingNotes: View {
                         .accessibilityLabel("Meeting notes")
                 }
             }.frame(maxHeight: .infinity)
+        }
+    }
+
+}
+
+struct MeetingSaveStatus: View {
+    @Environment(MeetingModel.self) private var model
+
+    var body: some View {
+        let library = model.library
+        if library.critical || library.readError {
+            Label(status, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Theme.error)
+        } else if library.recovering {
+            Label(status, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.caution)
+        } else if library.saved {
+            SuccessLabel(status).font(.caption)
+        } else {
+            Text(status).font(.caption).foregroundStyle(Theme.caution)
         }
     }
 

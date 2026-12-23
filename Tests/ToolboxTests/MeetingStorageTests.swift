@@ -18,10 +18,10 @@ final class MeetingStorageTests: XCTestCase {
         await model.open(registerQuit: false)
         let store = model.library
         let group = MeetingContext(.interview, "Acorn")
-        store.message = "Earlier import"
+        store.update = MeetingUpdate(.success, "Earlier import")
         store.draft.notes = "A note."
         store.begin(invite: nil, replay: false, context: group)
-        XCTAssertNil(store.message)
+        XCTAssertNil(store.update)
         store.draft.edited = true
         store.draft.title = "Round one"
         let turn = try XCTUnwrap(store.receive(.init(track: .system, text: "Where are we?", final: true, offset: 1, speaker: 1)))
@@ -133,6 +133,43 @@ final class MeetingStorageTests: XCTestCase {
         XCTAssertNil(model.library.snapshot(for: displayed))
     }
 
+    @MainActor func testFolderMessageClearsOnReconnectAndDoesNotReappearOnEveryReload() async throws {
+        let files = try meetingFiles()
+        let missing = files.root.appendingPathComponent("unavailable", isDirectory: true)
+        try files.store(MeetingSettings(folder: missing.path), in: "settings.json")
+        let library = MeetingLibrary(files, performance: MeetingPerformance())
+        await library.open()
+        let first = try XCTUnwrap(library.update)
+        XCTAssertEqual(first.kind, .folderUnavailable)
+        XCTAssertEqual(first.duration, .seconds(10))
+        library.dismiss(first)
+        await library.reload()
+        XCTAssertNil(library.update)
+        XCTAssertTrue(library.historyUnavailable)
+        library.showUnavailableFolder()
+        try MeetingFiles.create(missing)
+        await library.checkForReconnection()
+        XCTAssertNil(library.update)
+        XCTAssertFalse(library.historyUnavailable)
+    }
+
+    @MainActor func testFolderSuccessExpiresAndAnOlderDismissalLeavesTheLatestUpdateAlone() async throws {
+        let files = try meetingFiles()
+        let library = MeetingLibrary(files, performance: MeetingPerformance())
+        await library.open()
+        let next = files.root.appendingPathComponent("next", isDirectory: true)
+        try MeetingFiles.create(next)
+        library.showUnavailableFolder()
+        let previous = try XCTUnwrap(library.update)
+        await library.changeFolder(next)
+        library.dismiss(previous)
+        let confirmed = try XCTUnwrap(library.update)
+        XCTAssertEqual(confirmed.kind, .success)
+        XCTAssertEqual(confirmed.duration, .seconds(4))
+        try await waitUntil("success cleared") { library.update == nil }
+        XCTAssertNil(MeetingUpdate(.blocked, "Recovery required").duration)
+    }
+
     @MainActor func testMissingDestinationStopsBeforeAudioThenRetryUsesTheSameDraft() async throws {
         let files = try meetingFiles()
         let folder = files.root.appendingPathComponent("selected", isDirectory: true)
@@ -149,7 +186,8 @@ final class MeetingStorageTests: XCTestCase {
         model.start()
         try await waitUntil("folder check failed before opening audio") { !model.running }
         XCTAssertNil(model.library.record)
-        XCTAssertTrue(try XCTUnwrap(model.notice).message.contains("meeting folder is unavailable"))
+        XCTAssertEqual(model.library.update?.kind, .folderUnavailable)
+        XCTAssertTrue(try XCTUnwrap(model.library.update).text.contains("meeting folder is unavailable"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         try FileManager.default.moveItem(at: offline, to: folder)
         model.start()

@@ -41,3 +41,61 @@ struct DisconnectButton: View {
             .buttonStyle(StatusButtonStyle(.destructive))
     }
 }
+
+/// Use one visible, labeled treatment for success, attention and failure across the app.
+enum StatusTone {
+    case success, caution, error
+
+    var color: Color {
+        switch self {
+        case .success: Theme.success
+        case .caution: Theme.caution
+        case .error: Theme.error
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .success: "checkmark.circle.fill"
+        case .caution: "exclamationmark.triangle.fill"
+        case .error: "exclamationmark.circle.fill"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .success: "Success"
+        case .caution: "Warning"
+        case .error: "Error"
+        }
+    }
+}
+
+struct StatusBanner<Actions: View>: View {
+    let tone: StatusTone
+    let text: String
+    var dismiss: (() -> Void)?
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(spacing: 10) {
+            Image(systemName: tone.symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(tone.color).accessibilityLabel(tone.label)
+            Text(verbatim: text).font(.body.weight(.semibold)).foregroundStyle(tone.color)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            actions
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark").fontWeight(.semibold).frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(tone.color).accessibilityLabel("Dismiss").help("Dismiss")
+            }
+        }
+        .padding(.vertical, 9).padding(.horizontal, 12)
+        .background(tone.color.opacity(0.10), in: shape)
+        .overlay(shape.strokeBorder(tone.color.opacity(0.60)))
+    }
+}

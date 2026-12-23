@@ -67,7 +67,7 @@ struct MeetingNotebook: View {
             HStack {
                 MeetingLabel("My notes", "square.and.pencil")
                 Spacer()
-                Text(library.saved ? "Saved" : "Saving…").font(.caption).foregroundStyle(.secondary)
+                MeetingSaveStatus()
             }
             if model.finished {
                 ScrollView {

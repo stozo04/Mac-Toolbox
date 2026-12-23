@@ -166,6 +166,7 @@ struct MeetingContextPicker: View {
                 issue = library.groups.error ?? "Couldn’t save the group. Reopen History and try again."
                 return
             }
+            library.update = MeetingUpdate(.success, "Meeting group updated.")
         } else { model.selectContext(group) }
         dismiss()
     }

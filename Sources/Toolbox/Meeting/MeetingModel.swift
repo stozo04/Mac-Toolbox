@@ -527,7 +527,8 @@ extension MeetingModel {
                 if !Task.isCancelled {
                     failed = true
                     let issue = MeetingIssue.failure(error, storage: verifyingFolder, practice: practice)
-                    notice = issue
+                    if verifyingFolder && library.historyUnavailable { library.showUnavailableFolder() }
+                    else { notice = issue }
                     let message: StaticString = verifyingFolder ? "Meeting storage check failed" : "Meeting audio pipeline failed"
                     performance.metrics.event(message, ["started": phase == .starting ? 0 : 1, "resuming": resuming ? 1 : 0,
                         "elapsed_ms": MeetingMetrics.elapsed(partStart), "warmed": warm ? 1 : 0,

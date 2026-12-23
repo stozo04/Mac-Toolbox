@@ -11,7 +11,7 @@ final class MeetingLibrary {
     private(set) var history = [MeetingRecord]()
     private var versions = [String: MeetingVersion]()
     private(set) var editingSaved = false
-    var removalError: String?
+    var removalError: String? { update?.kind == .removalFailed ? update?.text : nil }
     private(set) var prepared = false
     private(set) var busy = false
     private(set) var pending = 0
@@ -51,12 +51,36 @@ final class MeetingLibrary {
             guard !loading, oldValue != settings, !readError else { return }
             do { try files.store(settings, in: "settings.json") }
             catch {
-                message = "Unable to save settings. Check free space."
+                update = MeetingUpdate(.failure, "Unable to save settings. Check free space.")
                 performance.metrics.event("Couldn’t save Meeting settings", stage: .saving, level: .error, error: error)
             }
         }
     }
-    var message: String?
+    @ObservationIgnored private var dismissal: Task<Void, Never>?
+    var update: MeetingUpdate? {
+        didSet {
+            dismissal?.cancel()
+            dismissal = nil
+            guard let update, let duration = update.duration else { return }
+            dismissal = Task { [weak self] in
+                do { try await Task.sleep(for: duration) } catch { return }
+                self?.dismiss(update)
+            }
+        }
+    }
+
+    func dismiss(_ shown: MeetingUpdate) {
+        if update?.id == shown.id { update = nil }
+    }
+
+    func showUnavailableFolder() {
+        update = MeetingUpdate(.folderUnavailable, "The meeting folder is unavailable. Reconnect it or choose another folder.")
+    }
+
+    func checkForReconnection() async {
+        guard historyUnavailable, !blocked, record?.isUnfinished != true, await archive.folderIsBack() else { return }
+        if historyUnavailable { await reload() }
+    }
     var selection: MeetingRecord?
     var query = ""
     var preview: MeetingImport?
@@ -87,7 +111,7 @@ final class MeetingLibrary {
             archive = MeetingArchive(files, settings: settings)
         } catch {
             readError = true
-            message = "Couldn’t open the saved draft or settings. The original files are unchanged."
+            update = MeetingUpdate(.blocked, "Couldn’t open the saved draft or settings. The original files are unchanged.")
             performance.metrics.event("Couldn’t open Meeting data", stage: .saving, level: .error, error: error)
         }
         // Older versions logged warm-ups before they saved the time in settings. Don't rewrite any file just for opening it.
@@ -107,6 +131,7 @@ final class MeetingLibrary {
         do {
             let report = try await archive.history(recover: recover)
             historyUnavailable = false
+            if update?.kind == .folderUnavailable { update = nil }
             let changed = pending != report.pending || unreadable != report.unreadable || conflicts != report.conflicts
             if versions != report.versions { invalidateRounds() }
             for (id, group) in report.recovered {
@@ -128,6 +153,7 @@ final class MeetingLibrary {
             }
             if pending > conflicts { scheduleRetry() }
         } catch {
+            let firstFailure = !historyUnavailable
             historyUnavailable = true
             history = []
             selection = nil
@@ -135,7 +161,8 @@ final class MeetingLibrary {
                 versions.removeAll()
                 invalidateRounds()
             }
-            message = "Couldn’t read the Meetings folder. Reconnect it or choose another folder in Meeting Settings."
+            guard firstFailure else { return }
+            showUnavailableFolder()
             performance.metrics.event("Couldn’t read meeting history", stage: .saving, level: .error, error: error)
         }
     }
@@ -221,7 +248,7 @@ final class MeetingLibrary {
     }
 
     func begin(invite: MeetingInvite?, replay: Bool, context: MeetingContext = .general) {
-        message = nil
+        update = nil
         currentContext = replay ? .general : context
         saveCount = 0
         partStartIndex = 0
@@ -430,10 +457,10 @@ final class MeetingLibrary {
             recovering = false
             pending = 0
             conflicts = 0
-            message = "Recovery files kept separately on this Mac. Review them in Settings under Meeting folder."
+            update = MeetingUpdate(.success, "Recovery files kept separately on this Mac. Review them in Settings under Meeting folder.")
             performance.metrics.event("Kept recovery files separately", ["files": count], stage: .saving)
         } catch {
-            message = "Couldn’t move the remaining recovery files. Check free space and retry."
+            update = MeetingUpdate(.failure, "Couldn’t move the remaining recovery files. Check free space and retry.")
             performance.metrics.event("Couldn’t keep recovery files separately", stage: .saving, level: .error, error: error)
         }
         busy = false
@@ -497,6 +524,7 @@ final class MeetingLibrary {
             }
             let elapsed = MeetingMetrics.elapsed(start)
             performance.record(.saving, elapsed, warnAbove: 500)
+            update = MeetingUpdate(.success, "Meeting title updated.")
             performance.metrics.event("Renamed saved meeting", ["elapsed_ms": elapsed, "group_kept": context(for: updated.meeting) == group ? 1 : 0], stage: .saving)
         } catch {
             performance.metrics.event("Couldn’t rename saved meeting", ["elapsed_ms": MeetingMetrics.elapsed(start)], stage: .saving, level: .error, error: error)
@@ -507,14 +535,14 @@ final class MeetingLibrary {
     func trash(_ target: MeetingSnapshot, move: @escaping MeetingArchive.MoveToTrash) async -> Bool {
         let id = target.meeting.id
         guard canEdit(target) else {
-            removalError = "The meeting or its save status changed. Review it in History and try again."
+            update = MeetingUpdate(.removalFailed, "The meeting or its save status changed. Review it in History and try again.")
             performance.metrics.event("Skipped a stale meeting deletion", stage: .saving, level: .warning)
             return false
         }
         busy = true
         invalidateRounds()
         editingSaved = true
-        removalError = nil
+        if update?.kind == .removalFailed { update = nil }
         defer { busy = false; editingSaved = false }
         let start = MeetingMetrics.now
         do {
@@ -528,10 +556,11 @@ final class MeetingLibrary {
             versions[id] = nil
             let elapsed = MeetingMetrics.elapsed(start)
             performance.record(.saving, elapsed, warnAbove: 500)
+            update = MeetingUpdate(.success, "Meeting moved to Trash.")
             performance.metrics.event("Moved saved meeting to Trash", ["elapsed_ms": elapsed, "remaining": history.count], stage: .saving)
             return true
         } catch {
-            removalError = (error as? MeetingFailure)?.message ?? "Couldn’t move this meeting to Trash. Check that the folder is available and writable."
+            update = MeetingUpdate(.removalFailed, (error as? MeetingFailure)?.message ?? "Couldn’t move this meeting to Trash. Check that the folder is available and writable.")
             performance.metrics.event("Couldn’t move saved meeting to Trash", ["elapsed_ms": MeetingMetrics.elapsed(start)], stage: .saving, level: .error, error: error)
             return false
         }
@@ -548,7 +577,7 @@ final class MeetingLibrary {
             performance.metrics.event("Previewed legacy meetings", ["new": result.records.count, "duplicates": result.duplicates,
                 "conflicts": result.conflicts, "unreadable": result.unreadable], stage: .saving)
         } catch {
-            message = "Couldn’t open this folder. Choose the original Meeting Helper folder or a copy."
+            update = MeetingUpdate(.failure, "Couldn’t open this folder. Choose the original Meeting Helper folder or a copy.")
             performance.metrics.event("Couldn’t preview legacy meetings", stage: .saving, level: .warning, error: error)
         }
     }
@@ -559,9 +588,9 @@ final class MeetingLibrary {
         do {
             try await archive.importRecords(preview.records)
             performance.metrics.event("Imported legacy meetings", ["count": preview.records.count], stage: .saving)
-            message = "Imported \(meetingCount(preview.records.count, "meeting")). No originals were changed."
+            update = MeetingUpdate(.success, "Imported \(meetingCount(preview.records.count, "meeting")). No originals were changed.")
         } catch {
-            message = "Import stopped. Review saved meetings before retrying. Originals are unchanged."
+            update = MeetingUpdate(.failure, "Import stopped. Review saved meetings before retrying. Originals are unchanged.")
             performance.metrics.event("Import stopped before completion", stage: .saving, level: .error, error: error)
         }
         self.preview = nil
@@ -579,10 +608,10 @@ final class MeetingLibrary {
             settings.folder = folder.path
             settings.folderID = identity
             loading = false
-            message = copyExisting ? nil : "Meeting folder changed. Previous meetings are still in the original folder."
+            update = MeetingUpdate(.success, copyExisting ? "Meeting folder changed. Copies verified." : "Meeting folder changed. Previous meetings are still in the original folder.")
             performance.metrics.event("Changed meeting destination", ["copied": copyExisting ? history.count : 0], stage: .saving)
         } catch {
-            message = (error as? MeetingFailure)?.message ?? "Couldn’t copy all meetings. The original folder is still selected."
+            update = MeetingUpdate(.failure, (error as? MeetingFailure)?.message ?? "Couldn’t copy all meetings. The original folder is still selected.")
             performance.metrics.event("Couldn’t change the Meetings folder", stage: .saving, level: .error, error: error)
         }
         busy = false

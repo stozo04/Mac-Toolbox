@@ -33,6 +33,12 @@ struct MeetingView: View {
                 await model.refreshIfNeeded()
             }
         }
+        .task(id: model.library.historyUnavailable && !model.running) {
+            while model.library.historyUnavailable && !model.running {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                await model.library.checkForReconnection()
+            }
+        }
         .onChange(of: scene) { _, phase in
             if phase == .active { Task { await model.refreshIfNeeded() } }
         }
@@ -159,56 +165,48 @@ struct MeetingHeading: View {
 
 struct MeetingNotice: View {
     @Environment(MeetingModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let store = model.library
-        if store.critical || store.recovering || store.pending > 0 {
-            HStack {
-                Label(message(store), systemImage: "exclamationmark.triangle").foregroundStyle(Theme.caution)
-                Spacer()
-                if !store.critical && !model.running && store.pending > 0 {
-                    RevealButton { NSWorkspace.shared.activateFileViewerSelecting([store.files.recovery]) }
-                    Button("Keep separately") { Task { await store.keepLocally() } }
-                        .help("Move all pending copies to a private folder on this Mac and stop retrying them. Existing meetings stay unchanged.")
-                        .disabled(store.busy)
+        Group {
+            if store.critical || store.recovering || store.pending > 0 {
+                StatusBanner(tone: store.critical ? .error : .caution, text: message(store)) {
+                    if !store.critical && !model.running && store.pending > 0 {
+                        RevealButton { NSWorkspace.shared.activateFileViewerSelecting([store.files.recovery]) }
+                        Button("Keep separately") { Task { await store.keepLocally() } }
+                            .help("Move all pending copies to a private folder on this Mac and stop retrying them. Existing meetings stay unchanged.")
+                            .disabled(store.busy)
+                    }
+                    Button("Retry now") { Task { await store.retrySave() } }.disabled(store.busy)
                 }
-                Button("Retry now") { Task { await store.retrySave() } }.disabled(store.busy)
-            }.padding(9).cardBackground(corner: 10)
-        } else if let error = store.groups.error {
-            Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Theme.error)
-        } else if let error = store.removalError {
-            HStack {
-                Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Theme.error)
-                Spacer()
-                Button { store.removalError = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
-            }.padding(9).cardBackground(corner: 10)
-        } else if let issue = model.notice {
-            HStack(spacing: 10) {
-                Label {
-                    Text(verbatim: issue.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: issue.isError ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .accessibilityLabel(issue.isError ? "Error" : "Warning")
-                }.foregroundStyle(issue.isError ? Theme.error : Theme.caution)
-                Spacer(minLength: 0)
-                switch issue.recovery {
-                case .microphone, .systemAudio:
-                    Link("Open System Settings", destination: issue.recovery == .microphone ? RecordScreenModel.microphoneSettingsURL : RecordScreenModel.screenSettingsURL)
-                        .fixedSize()
-                case .inputs where model.tab != .settings && !model.running && !model.finished:
-                    Button("Audio Settings") { model.tab = .settings }.fixedSize()
-                default: EmptyView()
+            } else if let error = store.groups.error {
+                StatusBanner(tone: .error, text: error) {}
+            } else if let issue = model.notice {
+                StatusBanner(tone: issue.isError ? .error : .caution, text: issue.message, dismiss: { model.notice = nil }) {
+                    recovery(for: issue)
                 }
-                Button { model.notice = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
+            } else if let update = store.update {
+                StatusBanner(tone: update.kind == .success ? .success : .error, text: update.text,
+                             dismiss: update.kind == .blocked ? nil : { store.dismiss(update) }) {
+                    if update.kind == .folderUnavailable && model.tab != .settings && !model.running {
+                        Button("Meeting Settings") { model.tab = .settings }.fixedSize()
+                    }
+                }
+                .transition(.opacity)
             }
-            .padding(9).cardBackground(corner: 10)
-        } else if let message = store.message {
-            HStack {
-                Image(systemName: "info.circle").foregroundStyle(Theme.info)
-                Text(message).lineLimit(3).textSelection(.enabled)
-                Spacer()
-                Button { store.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
-            }.padding(9).cardBackground(corner: 10)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: store.update?.id)
+    }
+
+    @ViewBuilder private func recovery(for issue: MeetingIssue) -> some View {
+        switch issue.recovery {
+        case .microphone, .systemAudio:
+            Link("Open System Settings", destination: issue.recovery == .microphone ? RecordScreenModel.microphoneSettingsURL : RecordScreenModel.screenSettingsURL)
+                .fixedSize()
+        case .inputs where model.tab != .settings && !model.running && !model.finished:
+            Button("Audio Settings") { model.tab = .settings }.fixedSize()
+        default: EmptyView()
         }
     }
 
