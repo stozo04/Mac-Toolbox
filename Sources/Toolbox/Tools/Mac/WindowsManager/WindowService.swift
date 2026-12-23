@@ -218,12 +218,12 @@ final class WindowService {
         }
     }
 
-    private static func failureLog(_ failure: WindowActionFailure, hasOwner: Bool) -> (message: String, level: LogLevel) {
+    static func failureLog(_ failure: WindowActionFailure, hasOwner: Bool) -> (message: String, level: LogLevel) {
         switch failure {
         case .unavailable: (!hasOwner ? "No external app in focus" : "No window available", .warning)
         case .unsupported: ("Unsupported window", .warning)
         case .changed: ("Window or display changed", .warning)
-        case .fullScreen: ("Full Screen skipped", .warning)
+        case .fullScreen: ("Full Screen skipped", .info)
         case .busy: ("Window timed out", .warning)
         case .occupied: ("Skipped a half reserved by a Toolbox snap", .info)
         case .noRoom: ("Minimum widths exceed available space", .info)
