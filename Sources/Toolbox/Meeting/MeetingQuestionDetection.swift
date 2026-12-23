@@ -73,7 +73,8 @@ extension MeetingQuestion {
                 let after = clause[mention.upperBound...].split(separator: " ").filter { !courtesies.contains($0) }
                 if handsOffFloor(before, after: after) { return true }
                 if addressesListener(prefix) { continue }
-                guard priorRequest, let link = before.last, continuation.contains(link), !offersTurn(after) else { return true }
+                guard priorRequest, let link = before.last, continuation.contains(link) else { return true }
+                if link == "if", offersTurn(after) { return true }
             }
             priorRequest = addressesListener(clause) && isRequest(clause, addressedTo: nil) && !socialOnly(clause, me: nil)
         }
@@ -87,17 +88,31 @@ extension MeetingQuestion {
         [" you ", " your ", " tell me ", " tell us ", " describe ", " explain ", " walk me ", " give me "].contains(where: text.contains)
     }
 
-    /// "If someone else owns the release" continues a question. "If anyone else
-    /// wants to answer" invites a new speaker regardless of the preceding sentence.
+    /// A conditional or a request to delegate work is not enough. Look for a
+    /// speaking action after any invitation, keeping negation (including the
+    /// second token of "can't") between the invitation and the action.
     private static func offersTurn(_ after: [Substring]) -> Bool {
-        let words = after.drop { ["is", "are", "would", "d", "might", "still", "be"].contains($0) }
-        guard let verb = words.first else { return false }
-        return ["want", "wants", "like", "willing", "able", "ready", "available", "can", "could"].contains(verb)
-            || words.starts(with: ["has", "a", "question"])
+        let action = after.drop { turnModifiers.contains($0) }
+        guard let verb = action.first else { return false }
+        if ["answer", "respond", "reply", "speak", "talk", "explain", "comment", "say", "interject"].contains(verb) { return true }
+        if action.count == 1 { return ["finish", "share", "go", "start", "add"].contains(verb) }
+        let phrase = action.joined(separator: " ")
+        if ["finish", "share", "go", "start", "add", "take over", "take this", "take that"].contains(phrase) { return true }
+        return turnPhrases.contains { action.starts(with: $0) }
     }
 
-    /// Detect the instruction to yield the floor. The next speaker can reply in
-    /// many ways, so match the request to let them speak instead of listing verbs.
+    private static let turnPhrases = [
+        "weigh in", "chime in", "jump in", "go ahead", "go first", "go next", "take a turn", "take the floor", "have the floor",
+        "take the question", "take the next question", "take this question", "take that question", "field the question",
+        "finish speaking", "finish their thought", "finish their sentence", "have a say", "has a question", "share their thoughts",
+        "share a thought", "add something", "add anything", "walk us through"
+    ].map { $0.split(separator: " ") }
+
+    private static let turnModifiers: Set<Substring> = [
+        "can", "could", "would", "will", "might", "d", "ll", "want", "wants", "like", "to",
+        "is", "s", "are", "be", "still", "willing", "able", "ready", "available"
+    ]
+
     private static func handsOffFloor(_ before: [Substring], after: [Substring]) -> Bool {
         let words = before.drop { leadIns.contains(String($0)) }
         guard let verb = words.last, ["let", "ask", "have", "get", "allow", "invite"].contains(verb) else { return false }
@@ -108,9 +123,7 @@ extension MeetingQuestion {
         if !request.isEmpty && !directed { return false }
         let action = request.dropFirst(2)
         guard action.isEmpty || action.last == "and" || action.last == "pause" else { return false }
-        // Keep questions about asking for advice or having someone in mind.
-        if let next = after.first, ["for", "about", "in", "if", "whether", "what", "how"].contains(next) { return false }
-        return true
+        return offersTurn(after)
     }
 
     private static let leadIns: Set<String> = [

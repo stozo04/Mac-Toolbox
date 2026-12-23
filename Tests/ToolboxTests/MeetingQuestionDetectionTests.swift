@@ -127,6 +127,30 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         }
     }
 
+    func testGivingWorkToAnotherPersonIsNotGivingThemTheFloor() {
+        for prompt in [
+            "Would you let someone else lead?", "Can you let someone else know?",
+            "Could you invite someone else to the review?", "Should you have someone else lead the team?",
+            "Can you ask someone else to finish the report?", "Can you let someone else take the project?",
+            "Can you have someone else share their files?", "Can you have someone else take this assignment?",
+            "Would you get someone else to go to the client?",
+            "How would you proceed? If someone else wants the release?",
+            "How would you proceed? If someone else can own the release?",
+            "How would you proceed? If someone else would like to lead?",
+            "What would you do? If someone else can't finish?",
+            "What would you do? If someone else can’t answer?",
+            "What would you do? If someone else couldn’t speak?",
+            "What would you do? If someone else will not speak?",
+            "Can you describe that day? When the other person was able to speak?"
+        ] {
+            XCTAssertEqual(detect(prompt), .assistant, prompt)
+        }
+        for offer in ["would speak", "will speak", "can reply", "would like to answer", "is ready to chime in", "wants to weigh in", "will take this question"] {
+            let prompt = "What do you think? If someone else \(offer)?"
+            XCTAssertEqual(detect(prompt), .skip, prompt)
+        }
+    }
+
     func testInvitationToOtherPeopleWinsOverEarlierThanks() {
         XCTAssertEqual(detect("Thanks, Robin. Does anyone else want to explain the rollout?", group: true), .skip)
     }
