@@ -12,14 +12,6 @@ struct MeetingAccount: Codable, Identifiable, Equatable {
     }
 }
 
-struct MeetingModelChoice: Decodable, Equatable, Identifiable {
-    let slug: String
-    let display_name: String?
-    let visibility: String
-    var id: String { slug }
-    var label: String { display_name ?? slug }
-}
-
 @MainActor @Observable
 final class MeetingOpenAI {
     struct Token: Codable {
@@ -82,6 +74,7 @@ final class MeetingOpenAI {
     private(set) var models: [MeetingModelChoice] = []
     private(set) var busy = false
     var selected = ""
+    var livePreferences = [String: String]()
     var welcome: Bool { session?.pendingReview == true }
     var account: MeetingAccount? { session?.account }
     var ready: Bool { account != nil && models.contains { $0.id == selected } && !busy }
@@ -288,7 +281,7 @@ final class MeetingOpenAI {
         MeetingFailure("Couldn’t verify the saved credential. Revoke this sign-in in ChatGPT, remove “\(key)” from Keychain Access, then click Disconnect again.")
     }
 
-    func disconnect(_ target: MeetingAccount) async throws {
+    func disconnect(_ target: MeetingAccount, locallyRemoved: () -> Void = {}) async throws {
         guard !busy, session?.account.matches(target) != false else { throw MeetingFailure("Check the active ChatGPT account.") }
         try reloadAccounts()
         let remaining = try registrations.removing(target)
@@ -303,6 +296,9 @@ final class MeetingOpenAI {
         generation = UUID()
         session = nil
         models = []
+        livePreferences.removeAll()
+        // Forget model choices even if the subsequent online revocation fails.
+        locallyRemoved()
         selected = ""
         renewing?.cancel()
         do {

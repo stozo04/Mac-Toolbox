@@ -27,6 +27,43 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         XCTAssertEqual(detect("What do you suggest Sam"), .skip)
     }
 
+    func testRequestsCanReferToAnotherPersonWithoutAddressingThem() {
+        for text in [
+            "Can you explain how you persuaded the other person to run the experiment?",
+            "Tell me what happened. Did the other person agree?",
+            "How did you decide what to pass to someone else?",
+            "What would you do to help anyone else on the shift?",
+            "Can you think of someone else who might take over?", "How would you ask someone else for a review?",
+            "Robin, how did you handle the other person's request?"
+        ] {
+            XCTAssertEqual(detect(text), .assistant, text)
+        }
+        for text in [
+            "Can the other person explain the rollout?", "Does anyone else want to explain the rollout?",
+            "Did someone else offer to describe the process?",
+            "Someone else, could you answer?", "Okay, anyone else, can you take this?",
+            "The other person, tell me the plan.", "Anyone else want to explain what you saw?",
+            "Sam, how did you convince the other person?",
+            "Could someone else own the change?", "Would anyone else like to answer?",
+            "This is for the other person. What did you hear?",
+            "Can you pause? Let someone else explain the process."
+        ] {
+            XCTAssertEqual(detect(text), .skip, text)
+        }
+    }
+
+    func testInvitationToOtherPeopleWinsOverEarlierThanks() {
+        XCTAssertEqual(detect("Thanks, Robin. Does anyone else want to explain the rollout?", group: true), .skip)
+    }
+
+    func testGreetingAfterAStatementDoesNotOverrideAnActualRequest() {
+        XCTAssertEqual(detect("I was in the wrong room. How have you been?"), .skip)
+        XCTAssertEqual(detect("Thanks for joining. Can you hear me?"), .skip)
+        XCTAssertEqual(detect("We met yesterday. How are you? What would you do differently today?"), .assistant)
+        XCTAssertEqual(detect("Please walk me through the deployment. Can you hear me?"), .assistant)
+        XCTAssertEqual(detect("How was your weekend? Why did you choose this approach?"), .assistant)
+    }
+
     func testGreetingsAndAmbiguousOrWithdrawnSpeechDoNotStartAnAnswer() {
         for text in [
             "Hey Robin. What's up?", "How are you?", "How are you doing today?", "How's your day?",

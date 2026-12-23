@@ -39,6 +39,17 @@ final class MeetingAnswerPinTests: XCTestCase {
         XCTAssertFalse(pin.observe(turn("Let's move on.", 84), end: nil, speaking: false))
     }
 
+    func testThinkingAloudDoesNotCountAsAnAnswer() {
+        for pause in ["Oh, that’s a good question.", "Well, let me think about that.", "Give me a second.", "Um, that's a really great question."] {
+            var pin = MeetingAnswerPin(turn("When would you choose a queue?", 1))
+            XCTAssertFalse(pin.observe(turn(pause, 5, mic: true), end: 6, speaking: false))
+            XCTAssertFalse(pin.observe(turn("Take as much time as you need.", 7), end: 8, speaking: false))
+            XCTAssertEqual(pin.replyWords, 0, pause)
+            XCTAssertFalse(pin.observe(turn("Good question. I'd use it to absorb bursty traffic.", 9, mic: true), end: 11, speaking: false))
+            XCTAssertTrue(pin.observe(turn("Thank you for sharing.", 12), end: 13, speaking: false))
+        }
+    }
+
     func testLateReplyChecksTheAlreadyFinishedHandoff() {
         let question = turn("How would you merge intervals?", 1)
         let reply = turn("Sort all intervals by start first.", 3, mic: true)

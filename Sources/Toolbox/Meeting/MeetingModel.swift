@@ -48,6 +48,7 @@ final class MeetingModel {
         let mode: MeetingMode
         let account: String?
         let model: String
+        let effort: MeetingEffort?
         let shared: Set<UUID>
         let context: MeetingContext
         let prep: MeetingPrep
@@ -60,7 +61,8 @@ final class MeetingModel {
         // Saving a new turn updates this meeting’s group version. It does not change
         // the older meetings offered for review.
         let online = coach.mode.onlineEnabled
-        return .init(mode: coach.mode, account: online ? plan.account?.id : nil, model: online ? plan.selected : "", shared: coach.shared,
+        return .init(mode: coach.mode, account: online ? plan.account?.id : nil, model: online ? plan.selected : "",
+                     effort: online ? plan.liveEffort : nil, shared: coach.shared,
                      context: coach.context, prep: coach.prep, references: references.revision, facts: sources.revision, groups: library.historyRevision)
     }
     private var startApproval: AssistantApproval?
@@ -335,14 +337,11 @@ final class MeetingModel {
             defer { performance.record(.auth, MeetingMetrics.elapsed(before)) }
             do {
                 if disconnect, let account {
-                    try await plan.disconnect(account)
-                    library.settings.preferredChatModel = nil
+                    try await plan.disconnect(account) { library.settings.forgetChatPreferences() }
                     performance.metrics.event("Disconnected ChatGPT", stage: .auth)
                 } else {
                     try await plan.connect(account, interactive: !automatic)
-                    if let slug = library.settings.preferredChatModel, plan.models.contains(where: { $0.slug == slug }) {
-                        plan.selected = slug
-                    }
+                    plan.restorePreferences(from: library.settings)
                     performance.metrics.event("Connected ChatGPT", ["models": plan.models.count, "automatic": automatic ? 1 : 0,
                                                                      "elapsed_ms": MeetingMetrics.elapsed(before)], stage: .auth)
                     if plan.welcome && !automatic && sheet == nil { sheet = .welcome }
@@ -739,8 +738,10 @@ extension MeetingModel {
         guard !turn.forced, turn.track == (usingCall ? .system : .microphone) else { return }
         guard coach.automatic, !coach.mode.onlineEnabled || coach.live != nil else { assistantOffTurns += 1; return }
         guard !completed.isShortReply else { return }
+        // Apple reports a time on the meeting clock. NVIDIA reports the same instant on the uptime clock.
+        let speechEnd = turn.speechEnd ?? turn.endOffset.map { started + $0 * 1_000 }
         coach.autoSuggest(completed, name: library.settings.name, invite: invite, profile: sources.facts,
-                          speechEnd: turn.speechEnd, started: started, group: requiresName,
+                          speechEnd: speechEnd, started: started, group: requiresName,
                           microphoneOnly: !usingCall, speakerNames: library.record?.speakerNames ?? [:])
     }
 }

@@ -258,6 +258,30 @@ final class MeetingLayoutTests: XCTestCase {
         try render(model, dark: true, size: CGSize(width: 1_200, height: 780), name: "Connected")
     }
 
+    @MainActor func testEvalsAndEffortFitWithoutSendingAPrompt() async throws {
+        let fixture = MeetingPlanFixture()
+        let files = try meetingFiles()
+        let model = MeetingModel(files: files, planServices: fixture.services)
+        await model.open(registerQuit: false)
+        model.tab = .evals
+        try render(model, dark: true, size: CGSize(width: 1_200, height: 780), name: "Evals")
+        try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Evals")
+        XCTAssertTrue(fixture.requests.isEmpty)
+        try files.store([fixture.first], in: "accounts.json")
+        try fixture.save(fixture.first)
+        fixture.testModels = MeetingPlanFixture.effortCatalog
+        let connected = MeetingModel(files: files, planServices: fixture.services)
+        await connected.open(registerQuit: false)
+        try await waitUntil("the test catalog is ready") { connected.login == nil }
+        connected.tab = .settings
+        connected.selectLiveEffort(.medium)
+        try render(connected, dark: true, size: CGSize(width: 1_200, height: 780), name: "Astra")
+        connected.selectChatModel("gpt-6-luna")
+        try render(connected, dark: false, size: CGSize(width: 900, height: 600), name: "Luna")
+        XCTAssertEqual(fixture.requests.count, 1)
+        XCTAssertTrue(fixture.requests.allSatisfy { $0.httpMethod == "GET" })
+    }
+
     @MainActor func testPracticeReviewAndMatchedExcerptFitMinimumWindow() async throws {
         let model = MeetingModel(files: try meetingFiles())
         await model.open(registerQuit: false)

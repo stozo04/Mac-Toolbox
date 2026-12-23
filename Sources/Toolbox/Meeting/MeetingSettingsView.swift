@@ -137,10 +137,9 @@ struct MeetingPlanSettings: View {
                 accountRow(account, connected: true)
                 Picker("Model", selection: Binding(get: { plan.selected }, set: model.selectChatModel)) {
                     ForEach(plan.models) { choice in Text(choice.label).tag(choice.slug) }
-                }.disabled(!model.serviceAvailable)
-                if plan.models.contains(where: { $0.id == "gpt-6-luna" }) {
-                    Text(plan.selected == "gpt-6-luna" ? "Luna prioritizes speed. Check the suggested details before using them." :
-                         "For faster live suggestions, try GPT-6 Luna.").meetingHint(Theme.info)
+                }.disabled(!model.serviceAvailable || model.running)
+                if model.canUsePlan, let choice = plan.selectedModel, let effort = plan.liveEffort {
+                    MeetingEffortPicker(choice: choice, effort: effort)
                 }
                 if plan.welcome { Button("Review usage before asking") { model.sheet = .welcome } }
                 Text("Review sources before each call. Assistant shares questions and recent conversation. Generate Notes requires separate approval.").meetingHint()
@@ -200,6 +199,38 @@ struct MeetingPlanSettings: View {
             } else {
                 if !connected { Button("Reconnect") { model.connect(account) } }
                 DisconnectButton { model.connect(account, disconnect: true) }
+            }
+        }
+    }
+}
+
+private struct MeetingEffortPicker: View {
+    @Environment(MeetingModel.self) private var model
+    let choice: MeetingModelChoice
+    let effort: MeetingEffort
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("Live effort").font(.callout.weight(.semibold))
+                Spacer()
+                Button("Compare in Evals") { model.tab = .evals }
+                    .buttonStyle(.link).font(.callout)
+            }
+            if choice.efforts.count > 1 {
+                ToolboxTabs(title: "Live effort", selection: Binding(get: { effort }, set: model.selectLiveEffort), choices: choice.efforts) { value in
+                    Text(value == .xhigh ? "X-High" : value.title)
+                        .accessibilityLabel(value.title).help(value.hint)
+                }
+                .controlSize(choice.efforts.count > 5 ? .small : .regular)
+                .disabled(!model.serviceAvailable || model.running)
+            } else {
+                Text(effort.title).font(.callout.weight(.medium)).foregroundStyle(Theme.info)
+            }
+            if model.running {
+                Text("End the meeting to change the model or effort.").meetingHint(Theme.caution)
+            } else {
+                Text(effort.hint).meetingHint([.high, .xhigh, .max].contains(effort) ? Theme.caution : Theme.info)
             }
         }
     }

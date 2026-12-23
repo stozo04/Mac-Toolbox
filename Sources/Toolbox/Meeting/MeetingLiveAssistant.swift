@@ -23,6 +23,7 @@ struct MeetingLiveInput: Sendable {
     let prefix: String
     let parent: String?
     let turn: String?
+    let effort: MeetingEffort?
 
     func payload(socket: Bool) throws -> String {
         var input = [[String: String]]()
@@ -33,10 +34,7 @@ struct MeetingLiveInput: Sendable {
             input.append(["role": "user", "content": #"{"task":"prepare"}"#])
         }
         var body: [String: Any] = ["model": model, "store": false, "instructions": Self.directions, "input": input]
-        // Use the lowest documented effort for short live suggestions. Leave
-        // other models and longer tasks such as notes on their own defaults.
-        if model == "gpt-6.3-astra" { body["reasoning"] = ["effort": "low"] }
-        if model == "gpt-6-luna" { body["reasoning"] = ["effort": "none"] }
+        if let effort { body["reasoning"] = ["effort": effort.rawValue] }
         if socket {
             body["type"] = "response.create"
             if let parent { body["previous_response_id"] = parent }
@@ -63,6 +61,7 @@ final class MeetingLiveAssistant {
     private let performance: MeetingPerformance
     private let plan: MeetingOpenAI
     private let model: String
+    private let effort: MeetingEffort?
     private let account: MeetingAccount?
     private var preparation: Task<Void, Never>?
     private var socket: MeetingResponseSocket?
@@ -78,11 +77,12 @@ final class MeetingLiveAssistant {
         self.plan = plan
         self.performance = performance
         model = plan.selected
+        effort = plan.liveEffort
         account = plan.account
     }
 
     var connected: Bool {
-        plan.ready && !plan.welcome && account != nil && plan.account == account && plan.selected == model
+        plan.ready && !plan.welcome && account != nil && plan.account == account && plan.selected == model && plan.liveEffort == effort
     }
 
     func start() {
@@ -120,8 +120,10 @@ final class MeetingLiveAssistant {
             prefix = try brief.prefix()
             let token = try await plan.token()
             try check(id)
-            let warm = MeetingLiveInput(model: model, prefix: prefix, parent: nil, turn: nil)
-            performance.metrics.event("Preparing approved meeting context", ["sources": brief.items.count, "bytes": prefix.utf8.count], stage: .preparation)
+            let warm = MeetingLiveInput(model: model, prefix: prefix, parent: nil, turn: nil, effort: effort)
+            performance.metrics.event("Preparing approved meeting context", [
+                "sources": brief.items.count, "bytes": prefix.utf8.count, "effort_" + (effort?.rawValue ?? "default"): 1
+            ], stage: .preparation)
             if let channel = plan.openSocket(token: token) {
                 socket = channel
                 do {
@@ -199,7 +201,7 @@ final class MeetingLiveAssistant {
         defer { if activeRequest == requestID { activeRequest = nil } }
         let context = conversation.enumerated().map { ["id": "D\(brief.items.count + $0.offset + 1)", "kind": "conversation", "text": $0.element.text] }
         let turn = try MeetingBrief.serialize(["task": clarify ? "clarify" : "answer", "question": question, "recent": context] as [String: Any])
-        let input = MeetingLiveInput(model: model, prefix: prefix, parent: parent, turn: turn)
+        let input = MeetingLiveInput(model: model, prefix: prefix, parent: parent, turn: turn, effort: effort)
         performance.metrics.event("Requested guidance with meeting context", ["wait_ms": MeetingMetrics.elapsed(waiting), "sources": brief.items.count,
             "recent": conversation.count, "clarification": clarify ? 1 : 0, "socket": parent == nil ? 0 : 1], stage: .matching)
         if let channel = socket, parent != nil {

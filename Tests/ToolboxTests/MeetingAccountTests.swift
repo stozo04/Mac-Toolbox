@@ -20,6 +20,7 @@ final class MeetingPlanFixture {
     var shortRefresh = false
     var rejectRefresh = false
     var rejectRemoval = false
+    var rejectRevocation = false
 
     func save(_ account: MeetingAccount, expiresIn: Int = 3_600) throws {
         let token = MeetingOpenAI.Token(access_token: "sample", refresh_token: "sample", token_type: "bearer", id_token: "sample",
@@ -54,6 +55,7 @@ final class MeetingPlanFixture {
         }, post: { url, form in
             if url.hasSuffix("/oauth/revoke") {
                 self.operations.append("revoke")
+                if self.rejectRevocation { throw URLError(.notConnectedToInternet) }
                 return Data()
             }
             XCTAssertTrue(url.hasSuffix("/oauth/token"))
@@ -381,6 +383,36 @@ final class MeetingAccountTests: XCTestCase {
         XCTAssertEqual(fixture.operations, ["refresh", "refresh"])
     }
 
+    @MainActor func testOfflineRevocationClearsChoicesAsSoonAsLocalSignInIsRemoved() async throws {
+        let files = try meetingFiles()
+        let fixture = MeetingPlanFixture()
+        fixture.testModels = MeetingPlanFixture.effortCatalog
+        try files.store([fixture.first], in: "accounts.json")
+        try fixture.save(fixture.first)
+        let model = MeetingModel(files: files, planServices: fixture.services)
+        await model.open(registerQuit: false)
+        try await waitUntil("connected") { model.login == nil }
+        model.selectChatModel("gpt-6-luna")
+        model.selectLiveEffort(.max)
+        fixture.rejectRevocation = true
+        model.connect(fixture.first, disconnect: true)
+        try await waitUntil("local removal") { model.login == nil }
+        XCTAssertEqual(model.plan.registrations, .signedOut)
+        XCTAssertTrue(model.connectionIssue?.contains("Local connection removed") == true)
+        XCTAssertEqual(fixture.operations, ["revoke", "revoke"])
+        XCTAssertNil(model.library.settings.preferredChatModel)
+        XCTAssertNil(model.library.settings.preferredLiveEfforts)
+        try files.store([fixture.second], in: "accounts.json")
+        try fixture.save(fixture.second)
+        let next = MeetingModel(files: files, planServices: fixture.services)
+        await next.open(registerQuit: false)
+        try await waitUntil("another account") { next.login == nil }
+        XCTAssertEqual(next.plan.account, fixture.second)
+        XCTAssertEqual(next.plan.selected, "gpt-6.3-astra")
+        next.selectChatModel("gpt-6-luna")
+        XCTAssertEqual(next.plan.liveEffort, .off)
+    }
+
     @MainActor func testFailedDisconnectCannotUnlockAnotherSignIn() async throws {
         let fixture = MeetingPlanFixture()
         let files = try meetingFiles()
@@ -389,6 +421,8 @@ final class MeetingAccountTests: XCTestCase {
         let model = MeetingModel(files: files, planServices: fixture.services)
         await model.open(registerQuit: false)
         try await waitUntil("connected") { model.login == nil }
+        model.library.settings.preferredChatModel = "demo"
+        model.library.settings.preferredLiveEfforts = ["gpt-6-luna": "high"]
         fixture.rejectRemoval = true
         model.connect(fixture.first, disconnect: true)
         try await waitUntil("disconnect failed") { model.login == nil }
@@ -397,6 +431,8 @@ final class MeetingAccountTests: XCTestCase {
         XCTAssertFalse(model.plan.registrations.permits(nil))
         XCTAssertEqual(try MeetingAccounts.read(files), .saved(fixture.first))
         XCTAssertTrue(fixture.operations.isEmpty && fixture.removed.isEmpty)
+        XCTAssertEqual(model.library.settings.preferredChatModel, "demo")
+        XCTAssertEqual(model.library.settings.preferredLiveEfforts, ["gpt-6-luna": "high"])
     }
 
     @MainActor private func assertBlocked(_ plan: MeetingOpenAI, _ account: MeetingAccount?) async throws {

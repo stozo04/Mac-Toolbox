@@ -49,7 +49,25 @@ extension MeetingQuestion {
 
     private static func isRedirected(_ text: String) -> Bool {
         let padded = " " + text + " "
-        return ["other person", "anyone else", "someone else", "everyone else", "everybody", "the whole team", "never mind",
+        // A third party can be the subject of a question directed at you. Keep
+        // explicit invitations, transfers and questions for the rest of the group out.
+        for person in ["other person", "anyone else", "someone else"] where padded.contains(" " + person + " ") {
+            let subject = padded.replacingOccurrences(of: " the other person ", with: " other person ")
+            let lead = subject.split(separator: " ").drop { leadIns.contains(String($0)) }.joined(separator: " ")
+            if (lead + " ").hasPrefix(person + " ") { return true }
+            if ["can", "could", "would", "will", "is", "should", "let", "have", "for"].contains(where: {
+                subject.contains(" " + $0 + " " + person + " ")
+            }) { return true }
+            if subject.contains(" ask " + person + " "), !subject.contains(" you ask " + person + " ") { return true }
+            // In “Does anyone else want to explain…”, explain belongs to the invitation.
+            // Look for an instruction to the listener before the third party is mentioned.
+            let prefix = subject.components(separatedBy: " " + person + " ").first ?? ""
+            let direct = ["you", "tell me", "describe", "explain", "walk me", "give me"].contains {
+                (prefix + " ").contains(" " + $0 + " ")
+            }
+            if !direct { return true }
+        }
+        return ["everyone else", "everybody", "the whole team", "never mind",
                 "ignore that", "do not need", "you all", "don t ask", "do not ask", "skip the question",
                 "they asked", "she asked", "he asked", "they said", "she said", "he said", "i said", "i asked", "someone said",
                 "she told me", "he told me", "just ignore"].contains { padded.contains(" " + $0 + " ") }
@@ -72,7 +90,14 @@ extension MeetingQuestion {
     static func substantivePart(_ question: String, name: String) -> String {
         let me = MeetingTopic.normalized(name).split(separator: " ").first.map(String.init)
         let pieces = question.components(separatedBy: CharacterSet(charactersIn: "?!")).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let useful = pieces.filter { !socialOnly($0, me: me) }
+        let useful = pieces.filter { piece in
+            guard !socialOnly(piece, me: me) else { return false }
+            // A statement can run straight into a sound check or greeting. Only that
+            // last sentence owns the question mark. Preserve earlier actual requests.
+            let sentences = piece.split(separator: ".").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            guard sentences.count > 1, let last = sentences.last, socialOnly(last, me: me) else { return true }
+            return sentences.dropLast().contains { isRequest(MeetingTopic.normalized($0), addressedTo: me) && !socialOnly($0, me: me) }
+        }
         guard !useful.isEmpty else { return "" }
         if useful.count == pieces.count { return question }
         return useful.joined(separator: "? ").trimmingCharacters(in: .whitespacesAndNewlines) + (question.hasSuffix("?") ? "?" : "")

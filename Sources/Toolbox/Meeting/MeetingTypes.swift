@@ -5,7 +5,7 @@ func meetingCount(_ count: Int, _ noun: String) -> String {
 }
 
 enum MeetingTab: String, CaseIterable, Identifiable {
-    case current = "Current", calendar = "Calendar", history = "History", sources = "Sources", settings = "Settings"
+    case current = "Current", calendar = "Calendar", history = "History", sources = "Sources", evals = "Evals", settings = "Settings"
     var id: Self { self }
     var symbol: String {
         switch self {
@@ -13,6 +13,7 @@ enum MeetingTab: String, CaseIterable, Identifiable {
         case .calendar: "calendar"
         case .history: "clock.arrow.circlepath"
         case .sources: "book.closed"
+        case .evals: "chart.bar.xaxis"
         case .settings: "slider.horizontal.3"
         }
     }
@@ -174,6 +175,7 @@ struct MeetingSettings: Codable, Equatable {
     var requireName: Bool? // Older settings predate this preference.
     var lastWarmup: MeetingWarmupRecord?
     var preferredChatModel: String?
+    var preferredLiveEfforts: [String: String]?
     var engine: String { nvidia ? "NVIDIA Nemotron + Parakeet" : "Apple Speech" }
     var input: String { microphone ? (system ? "Microphone + system audio" : "Microphone") : "System audio" }
 }

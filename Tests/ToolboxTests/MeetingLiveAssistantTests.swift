@@ -36,9 +36,10 @@ final class MeetingLiveAssistantTests: XCTestCase {
         }
     }
 
-    @MainActor private func model(_ channel: Channel, _ feed: Feed, resume: Feed? = nil, stream: MeetingOpenAI.Services.Stream? = nil) async throws -> MeetingModel {
+    @MainActor private func model(_ channel: Channel, _ feed: Feed, resume: Feed? = nil, catalog: Data? = nil, stream: MeetingOpenAI.Services.Stream? = nil) async throws -> MeetingModel {
         let files = try meetingFiles()
         let fixture = MeetingPlanFixture()
+        fixture.testModels = catalog
         try files.store([fixture.first], in: "accounts.json")
         try fixture.save(fixture.first)
         var services = fixture.services
@@ -205,6 +206,42 @@ final class MeetingLiveAssistantTests: XCTestCase {
         XCTAssertEqual(channel.outgoing.value.count, 1)
     }
 
+    @MainActor func testApprovedEffortFollowsWarmupSocketAndHTTPRecoveryAndStaysFixedDuringCapture() async throws {
+        let channel = Channel([ready, expired])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        var bodies = [Data]()
+        let model = try await model(channel, feed, catalog: MeetingPlanFixture.effortCatalog) { request, _, update in
+            bodies.append(try XCTUnwrap(request.httpBody))
+            await update("D1|I listened and made the change.")
+            return 1
+        }
+        model.beginSetup()
+        model.chooseAssistant(true)
+        XCTAssertTrue(model.canConfirmAssistant)
+        model.selectLiveEffort(.xhigh)
+        XCTAssertFalse(model.canConfirmAssistant)
+        model.confirmAssistant()
+        XCTAssertFalse(model.running)
+        XCTAssertTrue(channel.outgoing.value.isEmpty)
+        model.sheet = nil
+        try await start(model, feed)
+        model.selectLiveEffort(.low)
+        model.selectChatModel("gpt-6-luna")
+        XCTAssertEqual(model.plan.liveEffort, .xhigh)
+        XCTAssertEqual(model.plan.selected, "gpt-6.3-astra")
+        say(request, 2, to: feed)
+        try await waitUntil("fallback reply") { model.coach.online?.pending == false }
+        XCTAssertEqual(channel.outgoing.value.count, 2)
+        XCTAssertEqual(bodies.count, 1)
+        for data in channel.outgoing.value.map({ Data($0.utf8) }) + bodies {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(body["model"] as? String, "gpt-6.3-astra")
+            XCTAssertEqual(body["reasoning"] as? [String: String], ["effort": "xhigh"])
+        }
+        try await end(model)
+    }
+
     @MainActor func testExpiredParentFallsBackOnceWithFullApprovedInput() async throws {
         let channel = Channel([ready, expired])
         let feed = MeetingFixture.Feed.makeStream()
@@ -303,6 +340,34 @@ final class MeetingLiveAssistantTests: XCTestCase {
         try await end(model)
     }
 
+    @MainActor func testSpeechDuringTheQuestionDoesNotReleaseTheAnswer() async throws {
+        let channel = Channel([ready, idea, completed])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed)
+        model.beginSetup()
+        model.chooseAssistant(true)
+        model.confirmAssistant()
+        let start = MeetingMetrics.now
+        feed.continuation.yield(.ready(start))
+        try await waitUntil("live test connection") { model.coach.live?.status == .ready }
+        feed.continuation.yield(.text(.init(track: .microphone, text: "I see the screen now.", final: true, offset: 4, speechEnd: start + 6_000)))
+        feed.continuation.yield(.text(.init(track: .system, text: request, final: true, offset: 1, speechEnd: start + 13_000)))
+        try await waitUntil("first answer") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.coach.pin?.replyWords, 0)
+        feed.continuation.yield(.text(.init(track: .microphone, text: "I found my headphones now.", final: true, offset: 7, speechEnd: start + 11_000)))
+        say("Let me give you a moment to think.", 15, to: feed)
+        try await waitUntil("the caller continued") { model.library.record?.segments.count == 4 }
+        XCTAssertEqual(model.coach.pin?.visible, true)
+        XCTAssertEqual(model.coach.pin?.replyWords, 0)
+        say("I added a step to verify the release.", 17, to: feed, microphone: true)
+        say("Thanks for sharing.", 21, to: feed)
+        try await waitUntil("real handoff") { model.library.record?.segments.count == 6 }
+        XCTAssertEqual(model.coach.pin?.visible, false)
+        XCTAssertEqual(channel.outgoing.value.count, 2)
+        try await end(model)
+    }
+
     @MainActor func testPauseClosesTheSessionAndResumeReusesOnlyTheConfirmedText() async throws {
         let channel = Channel([ready, ready, idea, completed])
         let first = MeetingFixture.Feed.makeStream()
@@ -364,9 +429,9 @@ final class MeetingLiveAssistantTests: XCTestCase {
     }
 
     func testLiveEffortIsScopedAndClarificationCannotAssertFacts() throws {
-        let warmup = MeetingLiveInput(model: "gpt-6.3-astra", prefix: "{}", parent: nil, turn: nil)
+        let warmup = MeetingLiveInput(model: "gpt-6.3-astra", prefix: "{}", parent: nil, turn: nil, effort: .low)
         for socket in [false, true] {
-            let quick = MeetingLiveInput(model: "gpt-6-luna", prefix: "{}", parent: "base", turn: "question")
+            let quick = MeetingLiveInput(model: "gpt-6-luna", prefix: "{}", parent: "base", turn: "question", effort: .off)
             XCTAssertTrue(try quick.payload(socket: socket).contains(#""reasoning":{"effort":"none"}"#))
             let payload = try warmup.payload(socket: socket)
             XCTAssertTrue(payload.contains(#""reasoning":{"effort":"low"}"#))

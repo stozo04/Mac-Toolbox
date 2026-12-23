@@ -58,7 +58,21 @@ To remove a saved meeting, click the red trash button in the list, the selected 
 
 Meeting saves one ChatGPT account on this Mac. **Continue with ChatGPT** appears only before you save one. Once you sign in, review usage before enabling online answers. Opening Meeting automatically checks the saved account and available models. This check sends no meeting content and leaves Local selected on a fresh launch.
 
-**Connected** shows which account will handle requests. **Settings → ChatGPT → Model** remembers your choice while the model remains available on that account. GPT-6.3 Astra is preferred when available on a new setup. For faster live drafts try [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna), which uses no extra reasoning effort for this task. This choice changes the model for notes and practice too. The live effort setting leaves their reasoning defaults alone. If you’re offline or the sign-in has expired, the account stays saved. Click **Reconnect** to try again. Only an explicit sign-in or reconnect can open the browser. Choose **Disconnect** before switching accounts. If an older preview saved multiple registrations, Meeting waits for you to disconnect the extras before it can reconnect.
+**Connected** shows which account will handle requests. Opening Meeting validates the saved ChatGPT sign-in and model list. After reviewing plan usage, choose **Settings → ChatGPT → Model**, then **Live effort**. Meeting remembers a separate live choice for each model. The model also applies to notes and practice. Those tasks keep their own reasoning defaults. End a meeting before changing the model or live effort.
+
+On a new setup Meeting prefers [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) at Light when available. For a quick opening, try [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) at None. Light maps to `low` and X-High to `xhigh`. The selector follows the signed-in catalog. Luna also supports turning reasoning off. Higher effort may use more of your plan. The sharing review shows the choice that will be used for preparation and live guidance.
+
+If the sign-in has expired or you’re offline, the saved account remains visible. Choose **Reconnect** to try again. Only an explicit sign-in or reconnect can open the browser. **Disconnect** removes the local account and its model choices. If online revocation fails, check ChatGPT settings. An older preview with multiple accounts requires removing the extras before reconnecting.
+
+## Read and repeat the evaluations
+
+Open **Meeting → Evals** or **Compare in Evals** below the model. The report is a built-in snapshot. Reading it works without a connected account and never runs an online comparison, changes your model, or reads your private meetings.
+
+- **Models** compares 11 model and effort pairs. Expand a row to inspect each of five matched questions. Switch from **From request** to **After speech (est.)** for a projection including the original delay before recognizing that question. **Copy CSV** includes 55 rows in milliseconds, response lengths, citation counts and review flags. The five live measurements repeat for matching. Count each live case once.
+- **Speech** compares seven pause thresholds on synthetic audio. Use **Copy CSV** for the speech results. The recommended 600 ms is the existing on-device setting.
+- **How to test** explains the baseline, the changes tried, and which were kept. **Copy guide** includes fictional source text, five questions and a deliberate unknown. Running your own live comparison requires approval for the selected sources and uses your ChatGPT plan.
+
+See the [evaluation record](../../docs/history/2026-12-23-meeting-evaluation.md) for the measurements, assumptions and controls.
 
 ## Audio and privacy
 
