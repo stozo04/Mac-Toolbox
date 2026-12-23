@@ -7,7 +7,7 @@ extension MeetingQuestion {
         let text = MeetingTopic.normalized(question)
         let words = text.split(separator: " ").map(String.init)
         let short = ["why", "how", "when", "where", "who"].contains(text) && question.contains("?")
-        guard words.count >= 2 || short, !isRedirected(text) else { return .skip }
+        guard words.count >= 2 || short, !isRedirected(question, normalized: text) else { return .skip }
         let me = MeetingTopic.normalized(name).split(separator: " ").first.map(String.init)
         guard recipientAllows(question, name: name, others: others, requireName: group) else { return .skip }
         let spoken = substantivePart(question, name: name)
@@ -47,30 +47,54 @@ extension MeetingQuestion {
         return !requireName || mentions(MeetingTopic.normalized(name).split(separator: " ").map(String.init))
     }
 
-    private static func isRedirected(_ text: String) -> Bool {
-        let padded = " " + text + " "
-        // A third party can be the subject of a question directed at you. Keep
-        // explicit invitations, transfers and questions for the rest of the group out.
-        for person in ["other person", "anyone else", "someone else"] where padded.contains(" " + person + " ") {
-            let subject = padded.replacingOccurrences(of: " the other person ", with: " other person ")
-            let lead = subject.split(separator: " ").drop { leadIns.contains(String($0)) }.joined(separator: " ")
-            if (lead + " ").hasPrefix(person + " ") { return true }
-            if ["can", "could", "would", "will", "is", "should", "let", "have", "for"].contains(where: {
-                subject.contains(" " + $0 + " " + person + " ")
-            }) { return true }
-            if subject.contains(" ask " + person + " "), !subject.contains(" you ask " + person + " ") { return true }
-            // In “Does anyone else want to explain…”, explain belongs to the invitation.
-            // Look for an instruction to the listener before the third party is mentioned.
-            let prefix = subject.components(separatedBy: " " + person + " ").first ?? ""
-            let direct = ["you", "tell me", "describe", "explain", "walk me", "give me"].contains {
-                (prefix + " ").contains(" " + $0 + " ")
-            }
-            if !direct { return true }
-        }
+    private static let thirdParties = [" other person ", " someone else ", " anyone else "]
+
+    private static func isRedirected(_ question: String, normalized: String) -> Bool {
+        let padded = " " + normalized + " "
+        if thirdParties.contains(where: padded.contains), invitesAnotherSpeaker(question) { return true }
         return ["everyone else", "everybody", "the whole team", "never mind",
                 "ignore that", "do not need", "you all", "don t ask", "do not ask", "skip the question",
                 "they asked", "she asked", "he asked", "they said", "she said", "he said", "i said", "i asked", "someone said",
                 "she told me", "he told me", "just ignore"].contains { padded.contains(" " + $0 + " ") }
+    }
+
+    /// "What did you do for someone else?" asks the listener. "This is for someone else"
+    /// hands off the floor. The surrounding request distinguishes the two.
+    private static func invitesAnotherSpeaker(_ question: String) -> Bool {
+        var priorRequest = false
+        for sentence in question.components(separatedBy: CharacterSet(charactersIn: ".?!;")) {
+            let text = " " + MeetingTopic.normalized(sentence) + " "
+            let clause = text.replacingOccurrences(of: " the other person ", with: " other person ")
+                .replacingOccurrences(of: " thank you ", with: " ")
+            guard !clause.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            for mention in thirdParties.flatMap({ clause.ranges(of: $0) }) {
+                let prefix = String(clause[...mention.lowerBound])
+                // Dictation can insert a question mark at a pause before "where the other person…".
+                // Carry the listener across a continuation or past-tense follow-up only.
+                if priorRequest, let link = prefix.split(separator: " ").last,
+                   ["where", "when", "while", "if", "because", "whether", "after", "before", "did", "was", "were", "had"].contains(link) { continue }
+                guard addressesListener(prefix) else { return true }
+                if handsOffFloor(prefix, after: clause[mention.upperBound...]) { return true }
+            }
+            priorRequest = addressesListener(clause) && isRequest(clause, addressedTo: nil) && !socialOnly(clause, me: nil)
+        }
+        return false
+    }
+
+    private static func addressesListener(_ text: String) -> Bool {
+        [" you ", " your ", " tell me ", " tell us ", " describe ", " explain ", " walk me ", " give me "].contains(where: text.contains)
+    }
+
+    private static func handsOffFloor(_ prefix: String, after: Substring) -> Bool {
+        let request = prefix.split(separator: " ").drop { leadIns.contains(String($0)) }
+        // "Would you ask someone else for advice?" is different from asking them to speak.
+        guard let first = request.first, ["can", "could", "will", "would"].contains(first), request.dropFirst().first == "you",
+              let verb = request.last, ["let", "ask", "have", "get"].contains(verb) else { return false }
+        let action = request.dropFirst(2).dropLast().filter { $0 != "please" && $0 != "just" }
+        guard action.isEmpty || action.last == "and" || action.last == "pause" else { return false }
+        let response = after.split(separator: " ").drop { $0 == "to" }.first
+        guard let response else { return true }
+        return ["answer", "respond", "talk", "speak", "finish", "take", "explain", "go", "weigh", "chime", "share", "address"].contains(response)
     }
 
     private static let leadIns: Set<String> = [
@@ -135,8 +159,9 @@ extension MeetingQuestion {
 
     /// Suggest a question sparingly when someone signals a specific unresolved issue.
     static func hasOpenIssue(_ text: String) -> Bool {
-        let words = " " + MeetingTopic.normalized(text) + " "
-        guard !isRedirected(words), !text.contains("?") else { return false }
+        let normalized = MeetingTopic.normalized(text)
+        guard !text.contains("?"), !isRedirected(text, normalized: normalized) else { return false }
+        let words = " " + normalized + " "
         return ["no one owns", "nobody owns", "still need an owner", "haven t decided", "have not decided", "no deadline",
                 "to be determined", "still unclear", "still a blocker", "we re blocked", "we are blocked", "no decision yet",
                 "we don t know who", "we don t know when", "we need to decide"].contains {

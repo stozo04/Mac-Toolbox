@@ -52,6 +52,48 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         }
     }
 
+    func testQuestionsAboutAnotherPersonAreNotInvitationsToSpeak() {
+        for text in [
+            "What did you do for someone else?",
+            "Did you ever ask someone else for advice?",
+            "How would you have the other person verify the change?",
+            "What do you think is the other person’s main concern?",
+            "What would you change if the decision is for someone else?",
+            "How do you know whether this question is for someone else?",
+            "In your view, why should anyone else care?",
+            "Tell me about a time you let someone else lead.",
+            "How did you decide who should ask the other person?",
+            "Robin, what would you do for the other person?",
+            "Would you give the same advice to someone else?",
+            "Would you ask someone else for advice?",
+            "Do you have someone else in mind?",
+            "Tell me about a time you stepped back and let someone else lead.",
+            "Can you describe a disagreement? Where the other person turned out to be right?",
+            "How would you proceed? If someone else owns the release?",
+            "what did you do for someone else on the team"
+        ] {
+            XCTAssertEqual(detect(text), .assistant, text)
+        }
+        for text in [
+            "This one is for someone else. How did the migration go?",
+            "Can you let someone else answer?",
+            "Can you please ask someone else to respond?",
+            "Can you pause and let someone else finish?",
+            "can you pause let someone else answer",
+            "Can you hear me? Could we ask someone else to respond?",
+            "Can you pause? Could we ask someone else to respond?",
+            "What do you think? Does anyone else have a comment?",
+            "Could we ask the other person to respond?",
+            "Let's have someone else walk us through it.",
+            "Thank you. Would anyone else like to answer?",
+            "Thank you does anyone else have a question",
+            "Does anyone else have a question for you?",
+            "Sam, what did you do for someone else?"
+        ] {
+            XCTAssertEqual(detect(text), .skip, text)
+        }
+    }
+
     func testInvitationToOtherPeopleWinsOverEarlierThanks() {
         XCTAssertEqual(detect("Thanks, Robin. Does anyone else want to explain the rollout?", group: true), .skip)
     }

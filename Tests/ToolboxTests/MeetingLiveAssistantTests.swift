@@ -340,6 +340,35 @@ final class MeetingLiveAssistantTests: XCTestCase {
         try await end(model)
     }
 
+    @MainActor func testOnlyTheListenerQuestionTriggersGuidanceAcrossHandoffs() async throws {
+        let channel = Channel([ready, idea, completed, partial, completed])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed)
+        try await start(model, feed)
+        say("Would anyone else like to answer?", 4, to: feed)
+        say("Can you let someone else speak?", 8, to: feed)
+        let prompt = "Did you ever ask someone else for advice?"
+        say(prompt, 12, to: feed)
+        try await waitUntil("guidance for a question about someone else") { model.coach.online?.pending == false }
+        XCTAssertEqual(channel.outgoing.value.count, 2, "One warm-up and one request")
+        XCTAssertEqual(model.coach.pin?.question, prompt)
+        XCTAssertEqual(model.coach.online?.text, "Start with the motivation and explain the outcome.")
+        let continued = "Can you describe a disagreement? Where the other person turned out to be right?"
+        say(continued, 18, to: feed)
+        try await waitUntil("both parts of the next prompt") { model.coach.online?.text == "I listened to users and changed the workflow." }
+        XCTAssertEqual(model.coach.pin?.question, continued)
+        XCTAssertEqual(channel.outgoing.value.count, 3)
+        let frame = try channel.payload(2)
+        let input = try XCTUnwrap(frame["input"] as? [[String: String]])
+        let content = try XCTUnwrap(input.last?["content"])
+        let turn = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
+        let question = try XCTUnwrap(turn["question"] as? String)
+        XCTAssertTrue(question.contains("describe a disagreement? Where the other person turned out to be right?"))
+        try await end(model)
+        XCTAssertEqual(model.library.record?.segments.count, 4)
+    }
+
     @MainActor func testSpeechDuringTheQuestionDoesNotReleaseTheAnswer() async throws {
         let channel = Channel([ready, idea, completed])
         let feed = MeetingFixture.Feed.makeStream()
