@@ -31,6 +31,69 @@ final class MeetingEvaluationTests: XCTestCase {
         XCTAssertEqual(try Study.Question.allCases.map(\.baseline.speechToOpening).sorted().element(at: 2), 2_991)
     }
 
+    func testOnlyTheFourFlaggedRepliesHaveEmployerDetails() throws {
+        let files = try meetingFiles()
+        let samples = Study.series.flatMap(\.samples)
+        let reviews = samples.compactMap { Study.NameCheck(sample: $0, files: files) }
+        XCTAssertEqual(reviews.map(\.id).sorted(), [1, 15, 16, 22])
+        XCTAssertTrue(reviews.allSatisfy { $0.employer == nil })
+        XCTAssertEqual(samples.filter(\.checkName).map(\.id), [.d, .c, .d, .d])
+        XCTAssertTrue(samples.filter(\.checkName).allSatisfy { $0.citations == 1 })
+        XCTAssertTrue(Study.Column.flags.help.contains("one reply"))
+        XCTAssertTrue(Study.Column.flags.help.contains("two employer names"))
+        XCTAssertTrue(Study.NameCheck.reason.contains("source 35"))
+        XCTAssertTrue(Study.NameCheck.reason.contains("13 other approved sources"))
+    }
+
+    #if DEBUG
+    func testPreviewLabelIsLocalToTheProfileAndNeverEntersExports() throws {
+        let files = try meetingFiles()
+        let other = try meetingFiles()
+        let url = files.root.appendingPathComponent(Study.NameCheck.labelFile)
+        let label = "Cedar Rail"
+        let samples = Study.series.flatMap(\.samples)
+        try MeetingFiles.write(Data(label.utf8), to: url)
+        let reviews = samples.compactMap { Study.NameCheck(sample: $0, files: files) }
+        XCTAssertEqual(reviews.compactMap(\.employer), Array(repeating: label, count: 4))
+        XCTAssertTrue(samples.allSatisfy { Study.NameCheck(sample: $0, files: other)?.employer == nil })
+        XCTAssertTrue(MeetingEvalsView.Page.allCases.allSatisfy { !$0.export.contains(label) })
+        XCTAssertFalse(Study.Column.flags.help.contains(label))
+        let flagged = try XCTUnwrap(samples.first(where: \.checkName))
+        for invalid in ["", "Two\nLines", "invalid@label", String(repeating: "A", count: 257)] {
+            try MeetingFiles.write(Data(invalid.utf8), to: url)
+            let detail = try XCTUnwrap(Study.NameCheck(sample: flagged, files: files))
+            XCTAssertNil(detail.employer)
+        }
+    }
+    #endif
+
+    func testEveryTableHasDistinctColumnHelpAndKeepsTheRightClock() {
+        let summary: [Study.Column] = [.model, .median(.request), .slowest(.request), .within(.request), .short, .flags]
+        let tables = [summary, Study.Column.samples, Study.Column.speech, Study.Column.live]
+        XCTAssertEqual(tables.map(\.count), [6, 9, 7, 6])
+        for columns in tables {
+            XCTAssertEqual(Set(columns.map(\.id)).count, columns.count)
+            XCTAssertTrue(columns.allSatisfy { !$0.help.isEmpty && !$0.example.isEmpty })
+        }
+        for clock in Study.Clock.allCases {
+            let timed: [Study.Column] = [.median(clock), .slowest(clock), .within(clock)]
+            XCTAssertTrue(timed.allSatisfy { $0.help.contains(clock.start) })
+        }
+        XCTAssertNotEqual(Study.Clock.request.start, Study.Clock.speech.start)
+    }
+
+    func testShortCountsWholeRepliesBelowSeventyAndTimingCountsExactlyOneSecond() throws {
+        let all = Study.series.flatMap(\.samples)
+        XCTAssertTrue(try XCTUnwrap(all.first(where: { $0.words == 69 })).isShort)
+        XCTAssertFalse(try XCTUnwrap(all.first(where: { $0.words == 70 })).isShort)
+        XCTAssertTrue(Study.Column.short.help.contains("fewer than 70 words"))
+        let sample = Study.Sample(id: .a, run: 0, times: .init(headers: 350, first: 565, opening: 1_000, complete: 2_500),
+                                  words: 10, deltas: 5, citations: 1, usesDigits: false, checkName: false)
+        XCTAssertTrue(sample.withinSecond(Study.Clock.request.timing))
+        XCTAssertFalse(sample.withinSecond(Study.Clock.speech.timing))
+        XCTAssertEqual(all.filter(\.isShort).count, 34)
+    }
+
     func testMediansUsePairedDelaysAndShowTheDifferenceBetweenTiedSettings() throws {
         let fast = try XCTUnwrap(Study.series.first { $0.model == .luna && $0.effort == .off })
         let light = try XCTUnwrap(Study.series.first { $0.model == .luna && $0.effort == .low })

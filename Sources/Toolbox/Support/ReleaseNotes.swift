@@ -29,7 +29,7 @@ enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
         Release(version: "0.26.0", date: "2026-12-23", changes: [
-            .init(kind: .new, text: "Compare response times and answer lengths in Meeting → Evals and learn how to repeat the tests."),
+            .init(kind: .new, text: "Compare speed and answer length in Meeting → Evals. Choose any column heading for help or Check to see why a reply was flagged."),
             .init(kind: .new, text: "Choose how much reasoning each connected model uses for live guidance in Meeting Settings."),
             .init(kind: .fixed, text: "Meeting keeps guidance visible while you think and recognizes more questions about other people.")
         ]),

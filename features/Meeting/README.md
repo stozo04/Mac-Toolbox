@@ -66,9 +66,12 @@ If the sign-in has expired or you’re offline, the saved account remains visibl
 
 ## Read and repeat the evaluations
 
-Open **Meeting → Evals** or **Compare in Evals** below the model. The report is a built-in snapshot. Reading it works without a connected account and never runs an online comparison, changes your model, or reads your private meetings.
+Open **Meeting → Evals** or **Compare in Evals** below the model. The [built-in report](../../images/Meeting/Evals.png) works without a connected account. Reading it never runs an online comparison, changes your model, or reads your private meetings.
 
 - **Models** compares 11 model and effort pairs. Expand a row to inspect each of five matched questions. Switch from **From request** to **After speech (est.)** for a projection including the original delay before recognizing that question. **Copy CSV** includes 55 rows in milliseconds, response lengths, citation counts and review flags. The five live measurements repeat for matching. Count each live case once.
+- Hover over any column heading for its definition or click it for an explanation and an example. This works in the expanded model rows, **Speech** and **How to test** too.
+- Click a blue fraction under **Short** or **Within 1 s** to inspect all five replies. Short counts complete replies under 70 words, excluding source labels. Within 1 s counts replies with six readable words in one second or less using the selected timing mode.
+- **Flags** counts replies that need an employer name checked. Expand a model and choose **Check** to see the flagged phrase and why the citation needs review. The public report uses an alias for the employer. A flag can appear on a correct answer. A zero only means that neither of the two names checked was missing from the cited sources.
 - **Speech** compares seven pause thresholds on synthetic audio. Use **Copy CSV** for the speech results. The recommended 600 ms is the existing on-device setting.
 - **How to test** explains the baseline, the changes tried, and which were kept. **Copy guide** includes fictional source text, five questions and a deliberate unknown. Running your own live comparison requires approval for the selected sources and uses your ChatGPT plan.
 

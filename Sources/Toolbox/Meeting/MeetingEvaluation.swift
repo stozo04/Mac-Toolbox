@@ -50,6 +50,10 @@ enum MeetingEvaluation {
         let usesDigits: Bool
         let checkName: Bool
 
+        static let shortLimit = 70
+        var isShort: Bool { words < Self.shortLimit }
+        func withinSecond(_ key: KeyPath<Sample, Int>) -> Bool { self[keyPath: key] <= 1_000 }
+
         /// Add this question’s own delay before taking the median. Adding medians loses the pairing.
         var projected: Int { id.baseline.recognition + times.opening }
     }
@@ -59,7 +63,7 @@ enum MeetingEvaluation {
         let effort: MeetingEffort
         let samples: [Sample]
         var id: String { model.rawValue + "/" + effort.rawValue }
-        var concise: Int { samples.filter { $0.words < 70 }.count }
+        var concise: Int { samples.filter(\.isShort).count }
         var flags: Int { samples.filter(\.checkName).count }
 
         func median(_ key: KeyPath<Sample, Int>) -> Int {
@@ -68,7 +72,7 @@ enum MeetingEvaluation {
         }
 
         func worst(_ key: KeyPath<Sample, Int>) -> Int { samples.map { $0[keyPath: key] }.max() ?? 0 }
-        func withinSecond(_ key: KeyPath<Sample, Int>) -> Int { samples.filter { $0[keyPath: key] <= 1_000 }.count }
+        func withinSecond(_ key: KeyPath<Sample, Int>) -> Int { samples.filter { $0.withinSecond(key) }.count }
     }
 
     static let series: [Series] = [

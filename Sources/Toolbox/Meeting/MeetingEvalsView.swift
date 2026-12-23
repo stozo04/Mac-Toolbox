@@ -70,14 +70,7 @@ private func seconds(_ milliseconds: Int, digits: Int = 2) -> String {
 }
 
 private struct MeetingModelResults: View {
-    private enum Clock: String, CaseIterable {
-        case request = "From request", speech = "After speech (est.)"
-        var timing: KeyPath<MeetingEvaluation.Sample, Int> {
-            self == .request ? \.times.opening : \.projected
-        }
-    }
-
-    @State private var clock = Clock.request
+    @State private var clock = MeetingEvaluation.Clock.request
     @State private var expanded: String?
 
     private var groups: [MeetingEvaluation.Series] {
@@ -94,7 +87,7 @@ private struct MeetingModelResults: View {
                 HStack {
                     MeetingLabel("Time to six readable words", "timer")
                     Spacer()
-                    ToolboxTabs(title: "Timing starts", selection: $clock, choices: Clock.allCases) { Text($0.rawValue) }
+                    ToolboxTabs(title: "Timing starts", selection: $clock, choices: MeetingEvaluation.Clock.allCases) { Text($0.rawValue) }
                         .frame(width: 292)
                 }
                 Text(clock == .request
@@ -102,7 +95,7 @@ private struct MeetingModelResults: View {
                      : "Estimate only. We added the original delay between speech end and question recognition for each matching question.")
                     .meetingHint(clock == .request ? .secondary : Theme.caution)
                 table
-                Text("Expand a row for all five runs. Short replies have fewer than 70 words. A flag means a name needs a source check.")
+                Text("Choose a heading for help, a fraction for individual results or a model for all five replies.")
                     .meetingHint()
             }
             MeetingPanel {
@@ -121,12 +114,12 @@ private struct MeetingModelResults: View {
         let maximum = ranked.map { $0.median(clock.timing) }.max() ?? 1
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text("Model and effort").frame(width: 207, alignment: .leading)
-                Text("Median wait").frame(maxWidth: .infinity, alignment: .trailing)
-                Text("Slowest").frame(width: 77, alignment: .trailing)
-                Text("Within 1 s").frame(width: 78, alignment: .trailing)
-                Text("Short").frame(width: 53, alignment: .trailing)
-                Text("Flags").frame(width: 44, alignment: .trailing)
+                MeetingEvalHeader(.model).frame(width: 207, alignment: .leading)
+                MeetingEvalHeader(.median(clock)).frame(maxWidth: .infinity, alignment: .trailing)
+                MeetingEvalHeader(.slowest(clock)).frame(width: 77, alignment: .trailing)
+                MeetingEvalHeader(.within(clock)).frame(width: 85, alignment: .trailing)
+                MeetingEvalHeader(.short).frame(width: 58, alignment: .trailing)
+                MeetingEvalHeader(.flags).frame(width: 60, alignment: .trailing)
             }
             .font(.callout.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 7)
             ForEach(ranked) { group in
@@ -143,36 +136,115 @@ private struct MeetingModelResults: View {
         let key = clock.timing
         let open = group.id == expanded
         let color = group.model == .luna ? Theme.info : Theme.assistantText
-        let count = group.samples.count
-        return Button {
-            expanded = open ? nil : group.id
-        } label: {
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption.bold()).frame(width: 11).foregroundStyle(Theme.info)
-                    Text(group.model.rawValue).fontWeight(.medium)
-                    Text(group.effort.title).foregroundStyle(.secondary)
-                }.frame(width: 207, alignment: .leading)
-                GeometryReader { geometry in
-                    Capsule().fill(Theme.inset)
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(color).frame(width: geometry.size.width * CGFloat(group.median(key)) / CGFloat(maximum))
-                        }
-                }.frame(height: 8).accessibilityHidden(true)
-                Text(seconds(group.median(key))).fontWeight(.semibold).frame(width: 66, alignment: .trailing)
-                Text(seconds(group.worst(key))).frame(width: 77, alignment: .trailing)
-                Text("\(group.withinSecond(key))/\(count)").frame(width: 78, alignment: .trailing)
-                Text("\(group.concise)/\(count)").frame(width: 53, alignment: .trailing)
-                Text("\(group.flags)").foregroundStyle(group.flags > 0 ? Theme.caution : .secondary).frame(width: 44, alignment: .trailing)
+        let name = group.model.rawValue + ", " + group.effort.title
+        let toggle = { expanded = open ? nil : group.id }
+        return HStack(spacing: 12) {
+            Button(action: toggle) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 6) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption.bold()).frame(width: 11).foregroundStyle(Theme.info)
+                        Text(group.model.rawValue).fontWeight(.medium)
+                        Text(group.effort.title).foregroundStyle(.secondary)
+                    }.frame(width: 207, alignment: .leading)
+                    GeometryReader { geometry in
+                        Capsule().fill(Theme.inset)
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(color).frame(width: geometry.size.width * CGFloat(group.median(key)) / CGFloat(maximum))
+                            }
+                    }.frame(height: 8).accessibilityHidden(true)
+                    Text(seconds(group.median(key))).fontWeight(.semibold).frame(width: 66, alignment: .trailing)
+                    Text(seconds(group.worst(key))).frame(width: 77, alignment: .trailing)
+                }
+                .frame(height: 32).contentShape(Rectangle())
             }
-            .lineLimit(1).frame(height: 32).padding(.horizontal, 8)
-            .background(Theme.selection.opacity(open ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+            .accessibilityLabel(name)
+            .accessibilityValue("Median \(seconds(group.median(key))), slowest \(seconds(group.worst(key))).")
+            .accessibilityHint(open ? "Collapse samples" : "Show samples")
+            MeetingEvalFraction(group: group, target: .within(clock)).frame(width: 85, alignment: .trailing)
+            MeetingEvalFraction(group: group, target: .short).frame(width: 58, alignment: .trailing)
+            Button(action: toggle) {
+                Text("\(group.flags)").foregroundStyle(group.flags > 0 ? Theme.caution : .secondary)
+                    .frame(width: 60, height: 32, alignment: .trailing).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Flags for \(name)")
+            .accessibilityValue("\(group.flags)")
+            .help(MeetingEvaluation.Column.flags.help)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(group.model.rawValue + ", " + group.effort.title)
-        .accessibilityValue("Median \(seconds(group.median(key))), slowest \(seconds(group.worst(key))), \(group.withinSecond(key)) within one second, \(group.concise) short, \(group.flags) flagged.")
-        .accessibilityHint(open ? "Collapse samples" : "Show samples")
+        .padding(.horizontal, 8)
+        .background(Theme.selection.opacity(open ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+private struct MeetingEvalFraction: View {
+    enum Target {
+        case short, within(MeetingEvaluation.Clock)
+
+        var column: MeetingEvaluation.Column {
+            switch self {
+            case .short: .short
+            case let .within(clock): .within(clock)
+            }
+        }
+
+        func matched(_ sample: MeetingEvaluation.Sample) -> Bool {
+            switch self {
+            case .short: sample.isShort
+            case let .within(clock): sample.withinSecond(clock.timing)
+            }
+        }
+
+        func value(_ sample: MeetingEvaluation.Sample) -> String {
+            switch self {
+            case .short: "\(sample.words) words"
+            case let .within(clock): seconds(sample[keyPath: clock.timing], digits: 3)
+            }
+        }
+
+        var labels: (met: String, other: String) {
+            switch self {
+            case .short: ("Short", "\(MeetingEvaluation.Sample.shortLimit)+ words")
+            case .within: ("In time", "Over 1 s")
+            }
+        }
+    }
+
+    let group: MeetingEvaluation.Series
+    let target: Target
+    @State private var showing = false
+
+    var body: some View {
+        let count = group.samples.filter(target.matched).count
+        let total = group.samples.count
+        let column = target.column
+        let model = "\(group.model.rawValue) · \(group.effort.title)"
+        Button { showing.toggle() } label: {
+            Text("\(count)/\(total)").foregroundStyle(Theme.info).fontWeight(.medium)
+                .frame(minWidth: 40, minHeight: 32, alignment: .trailing).contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(column.title) for \(model)")
+        .accessibilityValue("\(count) of \(total)")
+        .help(column.help)
+        .popover(isPresented: $showing) {
+            MeetingEvalPopover(title: "\(column.title) · \(count) of \(total)") {
+                Text(model).meetingHint()
+                Text(column.help)
+                VStack(spacing: 8) {
+                    ForEach(group.samples) { sample in
+                        HStack {
+                            Text("Case \(sample.id.rawValue)")
+                            Spacer()
+                            Text(target.value(sample)).monospacedDigit()
+                            if target.matched(sample) {
+                                SuccessLabel(target.labels.met).frame(width: 80, alignment: .trailing)
+                            } else {
+                                Text(target.labels.other).foregroundStyle(.secondary).frame(width: 80, alignment: .trailing)
+                            }
+                        }.accessibilityElement(children: .combine)
+                    }
+                }.meetingInset()
+            }
+        }
     }
 }
 
@@ -183,15 +255,7 @@ private struct MeetingModelSamples: View {
         VStack(alignment: .leading, spacing: 9) {
             Grid(horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
-                    Text("Case")
-                    Text("Headers")
-                    Text("First text")
-                    Text("6 words")
-                    Text("Complete")
-                    Text("Words")
-                    Text("Sources")
-                    Text("Name")
-                    Text("After speech (est.)")
+                    ForEach(MeetingEvaluation.Column.samples) { MeetingEvalHeader($0) }
                 }.fontWeight(.semibold).foregroundStyle(.secondary)
                 ForEach(group.samples) { sample in
                     GridRow {
@@ -202,12 +266,16 @@ private struct MeetingModelSamples: View {
                         Text(seconds(sample.times.complete, digits: 3))
                         Text("\(sample.words)")
                         Text("\(sample.citations)")
-                        Text(sample.checkName ? "Check" : "—").foregroundStyle(sample.checkName ? Theme.caution : .secondary)
+                        if sample.checkName {
+                            MeetingFlagButton(group: group, sample: sample)
+                        } else {
+                            Text("—").foregroundStyle(.secondary)
+                        }
                         Text(seconds(sample.projected, digits: 3))
                     }
                 }
             }.font(.callout).monospacedDigit().frame(maxWidth: .infinity)
-            Text("A–E match across settings. Timings start at request. “Sources” counts citations. “Check” flags a name missing from them.").meetingHint()
+            Text("A–E match across settings. Timings start at request. “Sources” counts citations. Choose Check to inspect a flagged name.").meetingHint()
         }
     }
 }
@@ -219,16 +287,10 @@ private struct MeetingSpeechResults: View {
                 MeetingLabel("How long should we wait for a pause?", "waveform")
                 Text("We kept 600 ms. It was the shortest setting that waited for the end of all 12 questions with pauses.")
                 Text("Offline NVIDIA tests  ·  Two voices per replay  ·  59 turns plus 12 questions with deliberate pauses").meetingHint()
-                Grid(horizontalSpacing: 18, verticalSpacing: 11) {
+                Grid(horizontalSpacing: 14, verticalSpacing: 11) {
                     GridRow {
-                        Text("Silence")
-                        Text("Segments")
-                        Text("Split turns")
-                        Text("Word edits")
-                        Text("To request")
-                        Text("Early")
-                        Text("Cut short")
-                    }.fontWeight(.medium).foregroundStyle(.secondary)
+                        ForEach(MeetingEvaluation.Column.speech) { MeetingEvalHeader($0) }
+                }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
                     ForEach(MeetingEvaluation.speech) { row in
                         GridRow {
                             HStack {
@@ -266,12 +328,7 @@ private struct MeetingObservedTimings: View {
         VStack(alignment: .leading, spacing: 8) {
             Grid(horizontalSpacing: 20, verticalSpacing: 7) {
                 GridRow {
-                    Text("Live case")
-                    Text("Recognize")
-                    Text("First text")
-                    Text("6 words")
-                    Text("Complete")
-                    Text("Speech to 6 words")
+                    ForEach(MeetingEvaluation.Column.live) { MeetingEvalHeader($0) }
                 }.font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(MeetingEvaluation.Question.allCases) { item in
                     let timing = item.baseline

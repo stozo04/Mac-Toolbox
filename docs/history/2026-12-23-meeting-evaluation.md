@@ -53,6 +53,10 @@ All 55 replies produced six displayable words and passed final parsing. Only two
 
 Of 55 replies, 34 were short, 54 cited at least one supplied source and one used the general-advice format. All 16 replies with digits contained figures found in the cited text. Four replies mentioned one of two employer names absent from the cited entries. The automated check compared lowercase name tokens and literal numerical strings against the union of cited text. It cannot establish that a claim is true. A name could be supported by another source, and the same number could describe a different result.
 
+The four flags were on runs 1, 15, 16 and 22. In each case the second word named the same employer. The only citation was source 35 in the approved set of 44. It omitted the name even though 13 other sources mentioned it. Count each reply once. Verify the employer against the actual event before treating the attribution as correct.
+
+The public popover uses **Employer A**. In a debug build only, choosing **Check** can resolve that alias from an optional one-line label in the test profile's `evals-2026-12-23-employer-a.txt`. Missing or invalid labels fall back to the alias. Keep this file outside the repository. The label never enters the CSV, guide, logs or model input.
+
 ### Speech and detection
 
 We reconstructed two timed speech tracks from saved text on the Mac. The live audio was unavailable. The comparison used two synthetic voices per replay, separate microphone and call tracks, the pinned NVIDIA speech runtime and the same recognition settings. We varied only the trailing silence in the offline copy of the recognizer. A second set contained 12 invented questions with pauses of 320, 400, 440, 480, 520 or 560 ms before a detail that changed the question. Assistant responses were simulated for the speech tests.
