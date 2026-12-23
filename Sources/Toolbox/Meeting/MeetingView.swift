@@ -19,6 +19,7 @@ struct MeetingView: View {
                 case .calendar: MeetingCalendarView()
                 case .history: MeetingHistoryView()
                 case .sources: MeetingSourcesView()
+                case .evals: MeetingEvalsView()
                 case .settings: MeetingSettingsView()
                 }
                 if model.running && model.tab != .current { MeetingFooter(small: small) }
@@ -127,6 +128,7 @@ struct MeetingHeading: View {
         case .calendar: "Upcoming invitations"
         case .history: "Saved on this Mac"
         case .sources: "Reviewed details"
+        case .evals: "Assistant performance"
         case .settings: "Audio and Storage"
         }
     }

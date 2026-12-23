@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 extension MeetingModel {
     func selectChatModel(_ slug: String) {
-        guard serviceAvailable, plan.selected != slug, plan.models.contains(where: { $0.slug == slug }) else { return }
+        guard serviceAvailable, !running, plan.selected != slug, plan.models.contains(where: { $0.slug == slug }) else { return }
         coach.automatic = false
         coach.clear()
         plan.selected = slug
@@ -123,9 +123,10 @@ struct MeetingSourceSelection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            let modelName = model.plan.models.first { $0.id == model.plan.selected }?.label ?? "ChatGPT"
-            Text((model.sheet == .startAssistant ? "Step 2 of 2 · ChatGPT · " : "Meeting Assistant · ChatGPT · ") + modelName)
-                .font(.callout).foregroundStyle(Theme.info).lineLimit(1)
+            let modelName = model.plan.selectedModel?.label ?? "ChatGPT"
+            let effort = model.plan.liveEffort.map { " · " + $0.title } ?? ""
+            Text((model.sheet == .startAssistant ? "Step 2 of 2 · ChatGPT · " : "Meeting Assistant · ChatGPT · ") + modelName + effort)
+                .font(.callout).foregroundStyle(Theme.info).lineLimit(2)
             Text("Review sources").font(.title2.bold())
             ToolboxTabs(title: "Meeting type", selection: Binding(get: { group.kind }, set: { kind in
                 if group.kind != kind { choose(MeetingContext(kind)) }

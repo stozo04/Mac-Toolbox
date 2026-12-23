@@ -257,9 +257,10 @@ final class MeetingCoach {
         let multi = group || (live == nil && attendees.count > 1)
         let recipient = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? speakerNames["mic"] ?? "" : name
         let route = MeetingQuestion.route(turn.text, name: recipient, others: attendees, group: multi, remote: true, overlap: turn.overlap == true)
+        let questionEnd = speechEnd.map { ($0 - started) / 1_000 }
         if let live {
             let eligible = route != .skip || MeetingQuestion.recipientAllows(turn.text, name: recipient, others: attendees, requireName: group)
-            guide(turn, route: route, session: live, name: recipient, speechEnd: speechEnd, eligible: eligible)
+            guide(turn, route: route, session: live, name: recipient, speechEnd: speechEnd, questionEnd: questionEnd, eligible: eligible)
             return
         }
         // In an offline rehearsal a short “why” prompt is ambiguous without a unique practice card.
@@ -287,11 +288,7 @@ final class MeetingCoach {
                     answer(prompt, profile: profile, speechEnd: speechEnd, turnID: turn.id, match: match, previous: linked?.question)
                 }
                 if anchor == turn.id {
-                    var next = MeetingAnswerPin(turn)
-                    if let reply = latestReply {
-                        _ = next.observe(reply.turn, end: reply.end, speaking: false)
-                    }
-                    pin = next
+                    pinAnswer(for: turn, questionEnd: questionEnd)
                     performance.metrics.event("Pinned an Assistant answer", ["sequence": turn.sequence, "mode": mode.rawValue], stage: .matching)
                 }
                 if linked == nil, !multi, turn.text.count <= 512 {
@@ -310,7 +307,14 @@ final class MeetingCoach {
         }
     }
 
-    private func guide(_ turn: MeetingTurn, route: MeetingQuestion.Route, session: MeetingLiveAssistant, name: String, speechEnd: Double?, eligible: Bool) {
+    private func pinAnswer(for turn: MeetingTurn, questionEnd: Double?) {
+        var next = MeetingAnswerPin(turn, questionEnd: questionEnd)
+        if let reply = latestReply { _ = next.observe(reply.turn, end: reply.end, speaking: false) }
+        pin = next
+    }
+
+    private func guide(_ turn: MeetingTurn, route: MeetingQuestion.Route, session: MeetingLiveAssistant, name: String,
+                       speechEnd: Double?, questionEnd: Double?, eligible: Bool) {
         guard pausedCloud == nil, session.status == .preparing || session.status == .ready else { return }
         guard session.connected else {
             pauseCloud("ChatGPT disconnected. Reconnect in Settings.")
@@ -344,9 +348,7 @@ final class MeetingCoach {
         let question = MeetingQuestion(prompt, prep: .none, profile: [])
         performance.metrics.event("Recognized a live guidance opportunity", ["request": sequence, "sequence": turn.sequence,
             "clarify": clarify ? 1 : 0, "sources": session.brief.items.count], stage: .matching)
-        var next = MeetingAnswerPin(turn)
-        if let reply = latestReply { _ = next.observe(reply.turn, end: reply.end, speaking: false) }
-        pin = next
+        pinAnswer(for: turn, questionEnd: questionEnd)
         online = .init(text: "", origin: "ChatGPT", pending: true)
         onlineTask = Task { await self.generate(question, ticket: ticket, cloud: true) }
     }

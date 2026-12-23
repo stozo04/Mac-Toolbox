@@ -19,15 +19,17 @@ struct MeetingAnswerPin: Equatable {
     let id: String
     let question: String
     let offset: Double
+    private let questionEnd: Double
     private(set) var visible = true
     private(set) var replyWords = 0
     private var lastReplyEnd: Double?
     private var handoff: Double?
 
-    init(_ turn: MeetingTurn) {
+    init(_ turn: MeetingTurn, questionEnd: Double? = nil) {
         id = turn.id
         question = String(turn.text.prefix(512))
         offset = turn.offset
+        self.questionEnd = max(turn.offset, questionEnd ?? turn.offset)
     }
 
     mutating func showAgain() {
@@ -39,6 +41,17 @@ struct MeetingAnswerPin: Equatable {
 
     mutating func dismiss() { visible = false }
 
+    /// Match the whole interjection. Any answer that follows it in the same turn still counts.
+    private static func isThinking(_ words: [Substring]) -> Bool {
+        let phrase = words.filter { !["oh", "really", "very"].contains($0) }.joined(separator: " ")
+        switch phrase {
+        case "good question", "great question", "that s a good question", "that s a great question",
+             "that is a good question", "that is a great question", "let me think", "let me think about that",
+             "give me a second", "give me a moment", "let me think for a second": return true
+        default: return false
+        }
+    }
+
     /// Compare the start of the caller's turn with the end of the reply on the microphone.
     /// The tracks can finalize in either order. Never depend on the order callbacks arrive in.
     mutating func observe(_ turn: MeetingTurn, end: Double?, speaking: Bool) -> Bool {
@@ -49,7 +62,9 @@ struct MeetingAnswerPin: Equatable {
         let fillers: Set<Substring> = ["uh", "um", "hmm", "mhm", "mm", "right", "ok", "okay", "yeah", "yep", "well", "so"]
         let meaningful = words.filter { !fillers.contains($0) }
         if turn.track == .microphone {
-            guard !meaningful.isEmpty else { return false }
+            // The microphone can finalize before a long question, or deliver the same
+            // earlier speech late. Check speech times in both callback orders.
+            guard (end ?? turn.offset) > questionEnd, !meaningful.isEmpty, !Self.isThinking(meaningful) else { return false }
             replyWords += meaningful.count
             lastReplyEnd = max(lastReplyEnd ?? 0, max(turn.offset, end ?? 0))
         } else if turn.track == .system {
