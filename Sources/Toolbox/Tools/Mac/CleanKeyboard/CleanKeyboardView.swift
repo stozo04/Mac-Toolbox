@@ -28,12 +28,12 @@ struct CleanKeyboardView: View {
                 InsetGroup {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Pause for").font(.callout)
-                        Picker("", selection: $model.seconds) {
+                        Picker("Pause for", selection: $model.seconds) {
                             Text("30 seconds").tag(30)
                             Text("1 minute").tag(60)
                             Text("2 minutes").tag(120)
                         }
-                        .pickerStyle(.radioGroup).labelsHidden()
+                        .toolboxRadioGroup()
                     }
                     .padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
                 }

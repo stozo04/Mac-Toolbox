@@ -241,9 +241,9 @@ struct BeautifyScreenshotView: View {
                 .frame(height: 38)
                 Divider()
                 row("Shadow") {
-                    Picker("", selection: $model.settings.shadow) {
-                        ForEach(BeautifyShadow.allCases) { Text($0.label).tag($0) }
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    ToolboxTabs(title: "Shadow", selection: $model.settings.shadow, choices: BeautifyShadow.allCases) {
+                        Text($0.label)
+                    }.controlSize(.small).fixedSize()
                 }
             }
             .padding(.horizontal, 10)

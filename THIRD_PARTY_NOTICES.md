@@ -113,3 +113,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Meeting speech recognition
+
+Toolbox includes the macOS arm64 runtime from [NVIDIA NeMo-Speech.cpp v0.3.1](https://github.com/NVIDIA/NeMo-Speech.cpp/releases/tag/v0.3.1).
+The runtime, its license, notice, third-party notices and component licenses are distributed together under `Contents/Resources/Licenses/nemo-speech` in the application bundle.
+
+Optional speech model files are obtained separately from NVIDIA on Hugging Face.
+[Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) and [Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) use the NVIDIA Open Model License.
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is by NVIDIA, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Toolbox uses the NVIDIA-provided quantized weights without modification.

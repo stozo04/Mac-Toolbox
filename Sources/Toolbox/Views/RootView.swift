@@ -3,11 +3,16 @@ import SwiftUI
 struct RootView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(AppState.self) private var state
+    @Environment(MeetingModel.self) private var meeting
     @Environment(VaultModel.self) private var vault
+
+    private var focusedMeeting: Bool {
+        state.page == .meeting && state.search.isEmpty && meeting.tab == .current && meeting.focused
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar()
+            if !focusedMeeting { TopBar() }
             Group {
                 if !state.search.isEmpty {
                     SearchResultsView()
@@ -16,6 +21,7 @@ struct RootView: View {
                     case .home: HomeView()
                     case .category(let c): CategoryView(category: c)
                     case .models: ModelsView()
+                    case .meeting: MeetingView()
                     case .vault: VaultView()
                     case .logs: LogsView()
                     case .tool(let t): ToolView(tool: t).id(t.id)
@@ -24,12 +30,16 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Own row so it never covers a tool's buttons in the bottom-right corner.
-            HStack {
-                Spacer()
-                VersionBadge()
+            if !focusedMeeting {
+                HStack {
+                    MeetingIndicator()
+                    Spacer()
+                    VersionBadge()
+                }
+                .padding(.horizontal, 12).padding(.bottom, 6)
             }
-            .padding(.horizontal, 12).padding(.bottom, 6)
         }
+        .tint(Theme.selection)
         .background(Theme.background)
         .onAppear {
             WindowsManagerModel.shared.start { [weak state = state, openWindow] in
@@ -43,6 +53,9 @@ struct RootView: View {
                     openWindow(id: MainWindowReopener.windowID)
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if let window = note.object as? NSWindow { meeting.closing(window) }
         }
         .onChange(of: state.page) { old, _ in
             if old == .vault { Task { await vault.lock() } }

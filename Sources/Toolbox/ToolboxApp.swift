@@ -11,16 +11,21 @@ enum ToolboxLauncher {
 struct ToolboxApp: App {
     @NSApplicationDelegateAdaptor(MainWindowReopener.self) private var reopener
     @State private var state = AppState()
+    @State private var meeting: MeetingModel
     @State private var vault = VaultModel(location: .launch())
 
     init() {
         var sinks: [LogSink] = [ConsoleLogSink()]
         var storeProblem: Error?
+        var meetingLogs: LogStore?
         do {
-            sinks.append(LogStoreSink(store: try LogStore(at: LogStoreLocation.launch())))
+            let store = try LogStore(at: LogStoreLocation.launch())
+            sinks.append(LogStoreSink(store: store))
+            meetingLogs = store
         } catch {
             storeProblem = error
         }
+        _meeting = State(initialValue: MeetingModel(logStore: meetingLogs))
         Log.configure(sinks: sinks)
         Log.info("App launched", category: "app")
         if let storeProblem { Log.error("The log store could not be opened", category: "app", Log.details(storeProblem)) }
@@ -31,6 +36,7 @@ struct ToolboxApp: App {
             RootView()
                 .environment(state)
                 .environment(vault)
+                .environment(meeting)
                 .frame(minWidth: 900, minHeight: 600)
                 .preferredColorScheme(state.isDark ? .dark : .light)
                 .registersMainWindowOpener(reopener)

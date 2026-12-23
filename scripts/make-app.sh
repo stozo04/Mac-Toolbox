@@ -39,6 +39,17 @@ if [ -n "${ARCHS:-}" ]; then
   for a in $ARCHS; do ARCH_FLAGS+=(--arch "$a"); done
 fi
 APP="$ROOT/dist/Toolbox.app"
+configuration=release
+bundle_id=com.toolbox.app
+display_name=Toolbox
+# A separately registered, locally signed bundle for interactive checks with debug flags.
+# Never sign the mac-check app for reuse or write a test DMG over the release.
+if [[ "${1:-}" == --debug ]]; then
+  configuration=debug
+  APP="$ROOT/.build/interactive/Toolbox.app"
+  bundle_id=com.toolbox.app.interactive
+  display_name="Toolbox Preview"
+fi
 
 for t in yt-dlp ffmpeg ffprobe; do
   [ -x "$TOOLS/$t" ] || { echo "Missing $TOOLS/$t. Run scripts/fetch-tools.sh first."; exit 1; }
@@ -48,9 +59,9 @@ cd "$ROOT"
 echo "==> llama.cpp (Vault search)"
 scripts/build-llama.sh
 
-echo "==> swift build (release)"
-swift build -c release "${ARCH_FLAGS[@]}"
-BIN="$(swift build -c release "${ARCH_FLAGS[@]}" --show-bin-path)/Toolbox"
+echo "==> swift build ($configuration)"
+swift build -c "$configuration" "${ARCH_FLAGS[@]}"
+BIN="$(swift build -c "$configuration" "${ARCH_FLAGS[@]}" --show-bin-path)/Toolbox"
 
 echo "==> assembling $APP"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licenses"
@@ -59,14 +70,16 @@ for t in yt-dlp ffmpeg ffprobe; do cp "$TOOLS/$t" "$APP/Contents/Resources/$t"; 
 cp "$ROOT/scripts/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/Licenses/"
 
+scripts/build-meeting-speech.sh "$APP/Contents"
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>Toolbox</string>
-  <key>CFBundleDisplayName</key><string>Toolbox</string>
-  <key>CFBundleIdentifier</key><string>com.toolbox.app</string>
+  <key>CFBundleDisplayName</key><string>$display_name</string>
+  <key>CFBundleIdentifier</key><string>$bundle_id</string>
   <key>CFBundleExecutable</key><string>Toolbox</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -75,8 +88,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Toolbox records your voice with a screen recording when you turn on Microphone.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>Toolbox turns the speech in your videos into captions on this Mac. Nothing is uploaded.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Toolbox uses your microphone when you start a meeting, check your mic or record a screen with sound.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Toolbox transcribes meetings and video captions on this Mac. Audio stays on your Mac.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>$display_name listens to other apps when you check system audio or include it in a meeting. Audio stays on this Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Toolbox reads upcoming meetings from the calendar you select to suggest titles and invitees. It never changes events.</string>
 </dict>
 </plist>
 PLIST
@@ -87,8 +102,14 @@ sign() { codesign --force --sign "$IDENTITY" --options runtime ${TIMESTAMP:+--ti
 sign --entitlements "$ROOT/scripts/helpers.entitlements" "$APP/Contents/Resources/yt-dlp"
 sign "$APP/Contents/Resources/ffmpeg"
 sign "$APP/Contents/Resources/ffprobe"
+for lib in "$APP"/Contents/Frameworks/*.dylib; do sign "$lib"; done
 sign --entitlements "$ROOT/scripts/app.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"
+
+if [[ "$configuration" == debug ]]; then
+  echo "Signed development app: $APP"
+  exit 0
+fi
 
 DMG="$ROOT/dist/Toolbox.dmg"
 DMG_CREATE_ATTEMPTS=3

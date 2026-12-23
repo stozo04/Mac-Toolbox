@@ -105,9 +105,9 @@ struct CompressImagesView: View {
             Text("Applies to every file in this batch.").font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 Text("Quality").font(.callout)
-                Picker("", selection: $model.settings.level) {
-                    ForEach(CompressLevel.allCases) { Text($0.label).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented)
+                ToolboxTabs(title: "Quality", selection: $model.settings.level, choices: CompressLevel.allCases) {
+                    Text($0.label)
+                }
             }
             .padding(10)
             .background(Theme.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

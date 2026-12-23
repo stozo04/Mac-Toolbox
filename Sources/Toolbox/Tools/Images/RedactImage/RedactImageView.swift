@@ -212,9 +212,9 @@ struct RedactImageView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Cover with").font(.callout)
-                Picker("", selection: Binding(get: { model.settings.style }, set: { model.chooseStyle($0) })) {
-                    ForEach(RedactStyle.allCases) { Text($0.label).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented)
+                ToolboxTabs(title: "Cover with", selection: Binding(get: { model.settings.style }, set: { model.chooseStyle($0) }), choices: RedactStyle.allCases) {
+                    Text($0.label)
+                }
                 if model.needsRecoverableTextCaution {
                     Label("Blurred or pixelated text can sometimes be recovered. Black Box cannot.", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.yellow).fixedSize(horizontal: false, vertical: true)
@@ -252,9 +252,9 @@ struct RedactImageView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Find & Cover").font(.callout)
             if model.items.count > 1 {
-                Picker("", selection: $model.scope) {
-                    ForEach(RedactImageModel.Scope.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented)
+                ToolboxTabs(title: "Find and cover scope", selection: $model.scope, choices: RedactImageModel.Scope.allCases) {
+                    Text($0.rawValue)
+                }
             }
             ForEach(RedactFind.allCases) { kind in
                 Button { model.find(kind) } label: {

@@ -1,0 +1,159 @@
+# Meeting
+
+Open **Meeting** from the top bar or launch a debug build with `--page Meeting --meeting-root /tmp/meeting-demo --log-store /tmp/meeting-demo.sqlite`. Use a fresh directory with private permissions for a test. The design follows the rounded panels, adaptive theme and compact navigation in [All](../../images/All.png). **Current** shows the full-width calendar card above one centered **Start Meeting** button. The top bar, Meeting views, speech engine and practice controls show the current selection in blue.
+
+## Start a meeting
+
+1. Pick an event or leave the calendar empty for an ad hoc call. **Start Meeting** opens setup. No audio or meeting text leaves this step.
+2. **Use Meeting Assistant?** Choose **No** and then **Start Meeting** for transcription and notes on this Mac. This skips source selection. **Yes** is the highlighted choice when ChatGPT is connected and the usage notice has been reviewed. Otherwise the option explains what’s missing and remains disabled.
+3. With **Yes**, review the proposed meeting type and group. Expand **Sources** to read or exclude items, or use **Add Files…** for just this meeting. **Share & Start Meeting** starts local capture and, once input is ready, sends the selected text to ChatGPT. **Back** or Escape returns from step 2 to the Assistant choice without sharing. **Cancel** is available on the first step and when enabling Assistant in an ongoing meeting. A linked project folder remains a local preference.
+
+## In a meeting
+
+The meeting opens on its own page. The blue tab shows whether you’re looking at **Transcript** or **Notes**. Transcription continues in both views. The transcript shows times and speakers. Click a name to correct it. The Assistant switch controls purple suggestions. Turning it off leaves transcription running. Suggestions are separate from the transcript and never appear in History.
+
+The Assistant displays **Preparing…** until ChatGPT acknowledges the approved material, then **ChatGPT ready**. A question can arrive during preparation. The request waits for the approved context. A substantive question needs no practice match. The Assistant can also suggest a question to ask when someone invites questions or raises a specific unresolved issue. Greetings and brief acknowledgments normally stay in the transcript. Detection uses the words in the final speech turn and can miss indirect questions.
+
+One purple suggestion streams above the scrolling transcript. The source label identifies the material ChatGPT selected. Drafts can be wrong, so verify them before relying on them. A long answer scrolls independently. Click **Dismiss answer** or **Show answer** without sending another request. Earlier answers can be expanded under their questions during the session.
+
+Turning Assistant off closes the connection and discards its live context. Turning it back on requires a fresh review. The transcript continues through a connection or usage failure. Use **Review** to retry after checking the problem. **Pause** closes the connection. **Resume** can prepare the same approved selection again. The choice of group for guidance during an ungrouped meeting leaves the History assignment unchanged.
+
+With microphone and system audio on, the card stays up through silence and short replies. After a substantive microphone answer, a later statement or clear transition from the other side puts it away. This estimate uses speech times and words, so it can miss quick handoffs or very short answers. With only one audio source there is no reliable way to detect a handoff. In either case a new recognized question replaces the card. No timer closes it while you think.
+
+**Show all** restores short stand-alone replies like “mm-hmm” or “okay” to the live view. Longer phrases and question forms stay visible. Both tracks are shown in speaking order even when one finishes later. The saved transcript and the text reviewed for notes still include the short replies.
+
+Use the blue pencil beside the title to edit it before, during or after a call. Live and paused meetings save the title as you type. After a meeting, click the pencil on the finished transcript or the right side of **History**, then choose **Save**. The new title stays with its group, speakers, transcript and notes. Renaming does not change the calendar invite or the file name.
+
+**Pause** releases the audio inputs and stops the elapsed timer. **Resume** continues the same meeting. Speaker numbering starts a new group after a pause because the speaker model restarts. You can assign the same name again. Practice audio continues from the last position in the original file. **End Meeting** saves the text and leaves it open for review. Use the back arrow to open History. The options menu opens Compact, Metrics or Meeting Settings.
+
+**Generate Notes** opens a review of the finalized transcript so far, including elapsed times and speaker labels. **Share & Generate Notes** sends exactly that snapshot to the selected ChatGPT account once. Review it again for every new request, including retries. Obtain everyone’s permission first. Generated notes save separately from typed notes. If speech or names change, Toolbox marks the earlier summary. Canceling or losing the connection preserves the last completed version.
+
+## Before a meeting
+
+NVIDIA keeps its own capitalization, punctuation and word boundaries. It includes 260 ms of audio at the start, waits for 600 ms of quiet before finalizing a phrase and limits each recognition pass to 24 seconds. Interim text still streams during speech. Each input learns steady background sound from its quietest recent frames, even if the meeting starts in a noisy room. A drop in background sound lowers that threshold immediately. The longer pause preserves more context and may delay the first confirmed suggestion. Forced cuts never trigger automatic questions. Use the local Logs view to compare phrase lengths, timing, missed frames, short replies and handoffs without logging what was said.
+
+**Settings** contains microphone and system audio, Apple Speech and NVIDIA, optional ChatGPT sign-in, the meeting folder, practice audio and diagnostics. For an online call include system audio so the assistant hears the other side. Panel interviews and team calls can trigger guidance without a name. The Assistant tries to skip questions clearly addressed to another known guest. It uses invite names and speaker labels you edit during the meeting. To wait for your name instead, enter it and enable **Require my name for every question**. Speaker numbers and question detection are estimates.
+
+The orange **Warm Up** button is optional for NVIDIA. Use it before an interview to load the engine ahead of time. Otherwise it loads when you start. Settings shows the date, local time and duration of the last successful manual warm-up. A previous time does not imply that a model is still in memory. **Ready** means the current model is waiting for the next session. Audio checks do not use it. After use, a restart or a change to the speech engine or speaker labeling, the button becomes available again. Resume loads the engine automatically.
+
+**Calendar** can fill the title and guest list from a single event in progress or starting in the next ten minutes. Edit the title to keep it when the calendar refreshes. **Sources** lets you review personal context. **History** searches titles, transcripts and notes.
+
+## Choose what the Assistant can use
+
+In **Review sources**, use **Interview**, **Work** or **Personal**. Calendar suggestions use the title and known groups on this Mac. Check the choice before starting. Click the blue company or project name to search or create a group. Changing groups discards unapproved one-time attachments and opens that group’s selection. **Use sources** starts on for every new review.
+
+- **Interview** includes shared career facts and practice examples plus only that company’s material and previous rounds. **Shared** excludes all company-specific items. A résumé is available here only after its contents have been imported.
+- **Work** includes saved meetings and notes for the chosen project. **Link Project Folder…** also remembers one local folder per project. The same folder cannot be assigned to two projects. The folder is checked each time the selection opens. A moved or replaced folder needs review. **Unlink** leaves the originals alone.
+- **Personal** starts with an empty selection. You can still attach individual files.
+
+The source list is collapsed initially and shows the selected count. Expand it, click a row to review its exact text and uncheck anything to omit. **Add Files…** works with UTF-8 text, Markdown and text-based PDFs. Scans examine only visible top-level files. They skip links, unsupported formats, some credential patterns and PDFs that need OCR. Check the list yourself for sensitive material. A scan reads up to 200 files, stopping after about 4 MB of extracted text. Combined inputs above 400,000 encoded bytes require a smaller selection. The app never silently trims a selected document. Changes to a file after review do not change the snapshot.
+
+In **History**, select a saved meeting and choose **Assign group**. Pick the type and the company or project, then **Save group**. To start a new group from this meeting, choose **New group**, enter its name and click **Create & assign**. Use the same name for every round. Change a group or select **Ungrouped** to remove a meeting from future lookups. Older and imported meetings start ungrouped. Replacing a file outside Toolbox drops its assignment. New meetings keep the named group chosen at the start.
+
+For a live call, the full reviewed selection includes finished meetings’ final speech, typed notes and generated notes that match their transcripts. It excludes drafts, Assistant suggestions, other groups and the current call. Shared text is frozen for the approved session. Practice questions use a separate matching process that can retrieve passages from up to three related meetings.
+
+To remove a saved meeting, click the red trash button in the list, the selected meeting or the ended meeting page. Check the title and date before confirming **Move to Trash**. This moves the saved file including its notes to the Mac’s Trash. The active meeting and unsaved records cannot be trashed.
+
+## ChatGPT connection
+
+Meeting saves one ChatGPT account on this Mac. **Continue with ChatGPT** appears only before you save one. Once you sign in, review usage before enabling online answers. Opening Meeting automatically checks the saved account and available models. This check sends no meeting content and leaves Local selected on a fresh launch.
+
+**Connected** shows which account will handle requests. **Settings → ChatGPT → Model** remembers your choice while the model remains available on that account. GPT-6.3 Astra is preferred when available on a new setup. For faster live drafts try [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna), which uses no extra reasoning effort for this task. This choice changes the model for notes and practice too. The live effort setting leaves their reasoning defaults alone. If you’re offline or the sign-in has expired, the account stays saved. Click **Reconnect** to try again. Only an explicit sign-in or reconnect can open the browser. Choose **Disconnect** before switching accounts. If an older preview saved multiple registrations, Meeting waits for you to disconnect the extras before it can reconnect.
+
+## Audio and privacy
+
+- Transcription runs locally with or without the Assistant. **Settings → Practice questions…** keeps **Local**, **Local + ChatGPT** and **ChatGPT** available for off-call comparisons. During a real meeting only the approved ChatGPT Assistant provides guidance.
+- Microphone and system audio stay on the Mac. Only start capture deliberately and make sure participants agree. System audio can include other apps. Wear headphones to help prevent echo. There is no video output, voice playback, raw audio archive or silent network fallback. Keep the microphone and remote voices separate. Treat speaker labels as estimates.
+- For local transcription choose Apple on-device speech or install the optional NVIDIA English speech models. An explicit model download fetches revision-pinned, checksum-checked weights from NVIDIA on Hugging Face. The app build installs the pinned [NeMo-Speech.cpp runtime](https://github.com/NVIDIA/NeMo-Speech.cpp/releases/tag/v0.3.1) and its licenses. Models include [Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b), [Parakeet V3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) and [Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization).
+- OpenAI sign-in is optional. Only connect via the system browser. Toolbox uses auth.openai.com for sign-in, identity validation, refresh and revocation. It queries api.openai.com/v1/models for eligible choices and the [streaming text endpoint](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) for suggestions and approved notes. Requests use your ChatGPT plan and eligible credits. No developer key, proxy, other app’s credentials or automatic payments. Live guidance uses a [Responses WebSocket](https://developers.openai.com/api/docs/guides/websocket-mode) to prepare the full selection and reuse it for questions. The app requests low reasoning effort for [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) on this path. If the connection closes before an answer or the prepared context expires, it can send the approved text again with the question using [streaming HTTP](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations). Requests use `store: false`. No automatic retry follows a partial answer or a usage error.
+- With live guidance on, questions, clarification prompts and recent conversation can be shared, including what you say. The rolling window holds up to eight eligible earlier turns from the last two minutes, up to 800 characters each. Disabling **Use sources** excludes saved materials and documents. Live conversation still goes to ChatGPT. For typed practice questions, **Use sources** controls matching excerpts separately. Without it, only individually enabled matching facts can accompany a question. **Generate Notes** always requires separate approval. It excludes typed notes, practice references, Assistant suggestions, raw calendar data, recordings and unrelated history.
+- Sources accepts hand-entered facts, selected text or user-authored messages from an unzipped ChatGPT conversations JSON file. Review and approve each detail locally. Sign-in alone cannot retrieve ChatGPT history. Local approval and permission to share a fact are separate.
+- Calendar is optional and read only. Select a Google calendar already synced to macOS or connect a Google desktop OAuth client with the Calendar events read-only scope. Desktop authorization uses accounts.google.com, oauth2.googleapis.com and www.googleapis.com for the selected account’s upcoming events. No email, file or write scopes. Calendar metadata can fill a draft but cannot start audio or establish who spoke.
+- Meeting text, preferences and local recovery files live in a separate Meeting folder under Application Support/Toolbox, with development data kept apart. A custom history folder may sync if its provider is connected. Import reads original Meeting Helper JSON files or recovery envelopes without writing to the source. Logs exclude text, credentials, attendee details and meeting titles.
+
+Recovery checks that the selected folder is on the original volume and that its previous save is intact. If a drive is missing, reconnect it or keep pending saves separately. After closing the meeting you can choose another folder for future meetings. Previous meetings stay in the unavailable folder. When the original folder is available, Toolbox makes verified copies in the new folder.
+
+## Use past interview practice
+
+In **Sources → Interview practice**, select **Import…** or drop screenshots, plain text or a Toolbox practice JSON file in the list. Preview the excerpts and skip anything unrelated. **Edit and add…** lets you fix text recognition, choose HR or Coding and add a question to match. Saving an excerpt without a question makes it available for browsing. **Add all on this Mac** saves the remaining preview. Each import accepts up to 40 files. The library holds up to 200 excerpts of 8,000 characters each.
+
+Toolbox reads screenshots with the same on-device Apple Vision text recognition used in Redact Image. It stores selected text in a private local file. Repeating an import skips identical excerpts. Conflicting versions of an ID are left out for review. The original files stay unchanged.
+
+Leave **Company** blank for examples that apply in any interview. Give a company-specific answer its own company in **Sources**. Editing the question clears previously saved phrasings. Check practice text for outdated or generated claims before sharing it.
+
+The blue selection and the text below it identify the selected mode. The star marks the recommended choice. In an online mode, **Use sources** starts on for practice. Pressing **Ask** includes matching material from the selected group. You can turn it off for the session. Individually shared facts still apply. Live sharing has its own review before the call. Practice remembers its mode separately during the session. Each new review and practice question rechecks saved meeting files. Changed or missing files stay out of the selection.
+
+During off-call practice, strong matches show the saved answer immediately in all three modes. Live meetings show only the new guidance. For matching, Toolbox treats “dot net” and “.NET” alike and recognizes common spellings of “front end” and “back end.” In a question about a document delay, it can retry “weight” as “wait” when the rest of the question matches exactly. The original transcript stays intact. A short lead-in like “first HR question” can come before a request to introduce yourself. If the interviewer also asks why you want this role, the Assistant keeps both parts together and checks the chosen group for a second example. With permission, ChatGPT can stream a separate draft tailored to the full question. Practice examples and past meeting excerpts are labeled as references and remain distinct from verified facts. Ambiguous matches may yield no instant answer. Assistant replies stay out of the transcript and the notes request.
+
+## Bring over Meeting Helper history
+
+Open **History → Import**. Choose a folder of original JSON meetings or a copy of the Meeting Helper data folder containing `meetings` and `pending-transcripts`. Check the preview counts before importing. Toolbox skips duplicates, conflicts and unreadable snapshots. It never follows destination paths in imported files. Review pending transcripts marked Interrupted. Keep the original folder until you have checked meeting counts, dates, names and sample transcripts after reopening.
+
+Toolbox keeps a private recovery copy until it verifies a save. On a disconnected volume, reconnect and retry. When a file has changed independently, **Keep separately** puts pending recovery files under `Recovery/Kept` on this Mac and stops retrying them. The eye next to the recovery folder in Settings reveals the copies for review. This preserves the original files in the destination.
+
+## Test and diagnose
+
+Follow the [evaluation procedure](../../docs/history/2026-12-23-meeting-evaluation.md) for repeatable offline comparisons. Use fictional fixtures in this repository. Keep real meeting data and timing reports in a private directory elsewhere.
+
+In **Settings → Audio input**, choose your microphone and click **Check mic**. Speak for a few seconds. Then play music or a video in another app and click **Check audio**. Speaking into a headset only tests the microphone. The system check listens to other apps and excludes Toolbox itself. Neither five-second check runs a speech model, saves audio or starts a meeting. Changing the selected microphone clears its previous result.
+
+On macOS 14.2 and later, Meeting captures system audio through a private Core Audio tap. It excludes Toolbox, leaves playback unchanged and does not request a display or video. Microphone access is separate. If macOS requests permission, allow the copy you opened (**Toolbox Preview** for the development build) under **Privacy & Security → Screen & System Audio Recording**. System audio alone is enough on these versions. macOS 14.0 and 14.1 use ScreenCaptureKit with audio output only and require its screen recording permission.
+
+If a selected headset disconnects, **Use Default** switches to the current macOS input. Reconnecting the selected device also clears the warning. While audio startup is waiting, Toolbox reminds you to look for a macOS permission prompt. The five seconds start when the input opens.
+
+Startup errors appear in red. A permission error links to the corresponding panel in System Settings. Other input errors link back to **Audio Settings**. A failed startup keeps the inputs selected and does not start Assistant or save an empty meeting. The log records the capture path (`audio_tap`), safe error code, and failed audio step when available.
+
+If Toolbox cannot write to your meeting folder, it stops before opening the inputs. Reconnect the folder or select another in Settings. Logs marks the failure under saving and records the time taken and whether NVIDIA was already prepared.
+
+Each row shows its own result. A silent stream means audio buffers arrived without sound. A very low level indicates a nonzero signal below the meter threshold. If no data arrives, check the device or macOS capture permissions. Audio levels use the loudest 20 ms RMS frame across the entire check, including frames after the last meter refresh. The **Logs** page records a separate run for each check, with frame counts, peak dBFS and elapsed milliseconds. These checks leave the last meeting’s timing measurements intact.
+
+Use the shared [Toolbox controls](../../Sources/Toolbox/Views/SelectionControls.swift). Enabled switches and selected tabs, segments and radio buttons stay blue when another app has focus. Off is neutral. Locked switches are dimmed and unavailable until the operation ends.
+
+Green marks a successful check, a synced calendar or a connected account. **Warm Up** is orange until the model is **Ready**. **Disconnect** and errors are red. Text and symbols identify each state without relying on color.
+
+Build with `scripts/make-app.sh --debug` for a separately signed development bundle under `.build/interactive`. Open the signed bundle through Launch Services with `open -n .build/interactive/Toolbox.app --args --page Meeting --meeting-root <private-folder> --log-store <log-file>`. Use the same bundle identifier and signing identity between checks. A bare SwiftPM executable lacks the packaged NVIDIA bridge. Use `scripts/make-app.sh` for the standard local build.
+
+Select **Settings → Practice audio…** to feed a chosen recording through the local pipeline at normal speed. Practice audio uses no live devices or ChatGPT. **Settings → Practice questions…** lets you compare a typed question in different modes. **Interview prep** offers HR, Coding or both. The live meeting has no question field.
+
+**Settings → Metrics** reports counts, median, 95th percentile and worst duration in milliseconds. The first two timings use the most recent 256 samples per stage. Compare speech end to transcript, model setup, audio queue, project file reading, ChatGPT preparation, question detection, first text, useful opening, completion, resume, generated notes and save time. **Preview practice files** measures import work, including screenshot recognition. **Find practice reference** measures the lookup itself. **Speech end to practice reference** includes recognition of the spoken question and appears only for a successful spoken match. It ends when the excerpt is ready, before display refresh. The speaker statistic sums work over each turn and can overlap the other stages. Avoid adding every row together. A useful opening is a prepared cue, reviewed fact or six words of a generated suggestion. Automatic group or overlap exclusions count separately. Logs correlate stages by run and request with warning, error and critical events for delays, interrupted work or loss of the local save path. Never put user content into diagnostic events.
+
+## Standalone pilot
+
+This is a developer experiment. It has no entry point in Toolbox, opens no microphone, reads no meeting history and requires no API key. The question is whether a short, accurate, personal response can arrive fast enough for a live conversation.
+
+## What leaves the Mac
+
+For this separate experiment, only the interactive test connects to OpenAI. Start it explicitly and review the connection page. Use the [open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and an HTTP callback on 127.0.0.1. The OAuth issuer handles sign-in, consent, key discovery, exchange and revocation. Check the identity, the registered account and the plan permission separately.
+
+Sign-in [does not provide chat history or memory](https://help.openai.com/en/articles/20001410-sign-in-with-chatgpt). The [model catalog and streaming text endpoint](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) use the selected ChatGPT plan. Eligible requests consume plan limits and may use credits according to [your settings](https://chatgpt.com/settings/usage). The pilot never purchases credits, changes limits or switches to API billing. Audio stays local.
+
+After sign-in, review the model and the exact test inputs. Run the synthetic check alone or explicitly authorize the comparison. The comparison alternates paired questions with and without reviewed notes. Each personal question in the profile arm sends all reviewed facts. Some questions include context of their own. No answer key, expected citation, calendar, email, files, service tools or past replies are sent. A fresh request uses `store: false`. That flag does not determine all service retention policies.
+
+The pilot keeps OAuth tokens in memory. On exit it attempts to revoke the renewable session. The private pilot directory keeps an opaque host ID, the issued client registration, a digest of the account identity and the results. Run a separate pilot directory for a different test account. Keep those files out of the repository. Remove the connection in ChatGPT if revocation fails.
+
+## Run the pilot
+
+Use Node.js 22.12 or later in this folder. These commands install the locked dependency, test the protocol with fictional data and start a loopback server with the fictional profile. The live sign-in is optional and requires an eligible account.
+
+```sh
+cd features/Meeting/pilot
+npm ci --ignore-scripts --no-fund --no-audit
+npm test
+folder="$(mktemp -d)"
+install -m 600 example.json "$folder/profile.json"
+node pilot.mjs "$folder" "$folder/profile.json"
+```
+
+Open the private address in your system browser on this Mac. Choose **Continue with ChatGPT**, review the OpenAI permissions, then choose a model. The unchecked option sends one connection test. Checking the box approves the comparison shown on that screen. Keep the terminal running. The server expires after 30 minutes and attempts to revoke the renewable session when it stops. A force-quit cannot guarantee revocation.
+
+Use a dedicated owner-only folder per account and reuse it on later runs to keep the host ID and registration stable. Keep real profiles outside this repository. To repeat with your own data, provide a private file following the example format. The limit is 10 facts, 10 personal questions, 2 coding prompts and 5 optional transcripts. The optional replay measurement records speech time from an earlier run. Never paste API keys or OAuth tokens into this file.
+
+An output file named `result-<id>.json` contains model names, each question and answer, the provisional scoring result, timing, the failed attempt if any, and the revocation outcome. It may contain personal information. The pilot excludes tokens and authorization codes from logs and files.
+
+## Evaluating the result
+
+Treat automatic matches as a first pass. Check that every personal claim follows from the cited fact, that unsupported questions stay unanswered and that a correction overrides an earlier assumption. Report recall and correct abstentions separately. Score general coding questions independently.
+
+Time the first streamed text, a usable opening, and completion separately. Validate event framing and the completion event even if the HTTP media type differs. Count how many reads actually contained text. When a complete Responses object arrives as one JSON document, record total time alone and mark the reply as buffered. Never infer an earlier streaming time from the number of words. The first text may be a citation alone. Six words and sentence punctuation are timing markers only. Exclude unsupported and incomplete suggestions when measuring useful replies, and report their counts. For personal statements, a matching citation is necessary and a human must check the content. Test the combined path with a local transcript. Report speech and model timing separately when they were measured in separate runs. Use the time of the last spoken word as the end-to-end starting point.
+
+For speaker labels, preserve separate microphone and call tracks, measure overlap, and keep speaker numbers local to each call. Calendar invitations describe who was invited. Assign a real name only after confirmation. A tentative speaker change must never by itself trigger an answer.
