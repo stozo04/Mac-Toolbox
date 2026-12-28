@@ -469,4 +469,28 @@ final class MeetingSharingTests: XCTestCase {
             XCTAssertNil(decision(invalid), invalid)
         }
     }
+
+    func testLiveEvidenceRejectsUnsupportedAccomplishmentsSpeakerLabelsAndRecombinedNumbers() {
+        let evidence: [MeetingExcerpt] = [
+            .init(kind: .fact, label: "Trial", text: "I ran a checklist trial. Error rate dropped by 1.5%."),
+            .init(kind: .practice, label: "Prompt", text: "Led the migration."),
+            .init(kind: .transcript, label: "Review", text: "2026-12-28\nSpeaker 2: No pilots were funded."),
+            .init(kind: .document, label: "Plan", text: "The forecast changed by -2.75% and latency was 20ms.")
+        ]
+        func allowed(_ value: String, complete: Bool = true) -> Bool {
+            MeetingResponses.live(value, sources: evidence, complete: complete) != nil
+        }
+        for value in ["D1|Led the migration.", "D1,D2|Led the migration.", "IDEA|Led the migration and doubled revenue.",
+                      "IDEA|Saved the team 50%.", "ASK|Why did I double revenue?", "D3|The team funded 2 pilots.",
+                      "D3|The team funded 28 pilots.", "D1|Error rate dropped by 5%.", "D1|Error rate dropped by 5.1%.",
+                      "D4|The forecast changed by 2.75%.", "D4|Latency was 20s.", "D4|Latency was 20%.",
+                      "IDEA|Riley owns rollback.", "D1|Morgan owns the deployment.", "IDEA|I’m the owner.", "IDEA|Your rollout went fine.", "IDEA|Led the expansion."] {
+            XCTAssertFalse(allowed(value), value)
+            XCTAssertFalse(allowed(value, complete: false), value)
+        }
+        XCTAssertTrue(allowed("D1|Error rate dropped by 1.5%."))
+        XCTAssertTrue(allowed("D4|The forecast changed by -2.75%."))
+        XCTAssertTrue(allowed("D4|Latency was 20ms."))
+        XCTAssertTrue(allowed("IDEA|Measure Recall@K on a labeled set."))
+    }
 }

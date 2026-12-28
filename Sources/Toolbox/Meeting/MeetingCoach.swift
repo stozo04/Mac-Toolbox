@@ -323,17 +323,20 @@ final class MeetingCoach {
 
     /// Keep private answers in view state only. A background check, including a
     /// decision to stay silent, never clears the pin or puts up a waiting card.
-    func publish(_ suggestion: MeetingSuggestion, for speech: MeetingSpokenTurn) {
+    func publish(_ suggestion: MeetingSuggestion, for speech: MeetingSpokenTurn, pin candidate: @autoclosure () -> MeetingAnswerPin) -> Bool {
         let turn = speech.turn
-        guard automatic, live != nil else { return }
+        guard automatic, live != nil else { return false }
         if anchor != turn.id {
+            let next = candidate()
+            guard next.visible else { return false }
             if let anchor, let online, !online.pending {
                 previous[anchor] = Previous(local: nil, online: online, referenceID: nil, revision: referenceRevision)
             }
             anchor = turn.id
-            pinAnswer(for: turn, questionEnd: speech.end)
+            pin = next
         }
         online = suggestion
+        return true
     }
 
     func discardEcho(_ id: String) {

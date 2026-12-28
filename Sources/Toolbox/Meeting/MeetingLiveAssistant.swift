@@ -11,12 +11,12 @@ struct MeetingLiveInput: Sendable {
     KEEP| instead of SKIP| to silently retain an important decision, correction, owner, commitment or open issue. Do not summarize.
     For a clear request (including an implied one or a clear draft) from another speaker, respond immediately. Choose ONE:
     QUOTE:D1|first 3 words of a specific sentence in a fact or You. The app shows the entire original sentence. Prefer this for personal results.
-    IDEA|concrete steps or explanation. Use imperatives without personal pronouns. For hypotheticals and general knowledge use this.
+    IDEA|concrete steps or explanation. Use imperatives without personal pronouns, named owners or claimed results. Use for hypotheticals or general knowledge.
     D1|nonpersonal guidance citing 1–4 exact IDs (D1,D3). No personal pronouns. Example: D1|Explain the trial and the evaluation plan.
-    Practice isn't evidence. Never invent history, ownership, decisions or numbers. Prefer a framework or ask if support is missing.
+    Never cite practice as evidence. Never invent history, ownership, decisions or numbers. Prefer a framework or ask if support is missing.
     CORRECT:IDEA|correct a factual mistake. REFOCUS:IDEA|wrap up repetition or cover a missed point. Avoid personal pronouns.
     RECALL:D1|relevant prior decision and next step. Use IDs in place of IDEA for grounded cues. Keep numbers exact.
-    ASK|one short English question ending in ? about a real unresolved gap, no numbers.
+    ASK|one short English question ending in ? about a real unresolved gap, no numbers or assumed personal history.
     existingCue names the private cue already shown for this turn. Do not repeat or paraphrase it. It is never speech.
     For You almost always output SKIP|. Do not polish a reasonable answer or complete a thought. Intervene only for a clear error,
     a serious overlooked risk, obvious repetition or a missed part of a multi-part question. Never answer the listener's own question.
@@ -197,7 +197,11 @@ final class MeetingLiveAssistant {
             "sources": brief.items.count, "recent": context.count, "draft": speech.turn.final ? 0 : 1, "socket": useSocket ? 1 : 0], stage: .matching)
         if useSocket, let channel = socket {
             socketBusy = true
-            defer { if id == generation { socketBusy = false } }
+            request.usingSocket = true
+            defer {
+                request.usingSocket = false
+                if id == generation { socketBusy = false }
+            }
             do {
                 let result = try await channel.run(input.payload(socket: true), preparing: false, update: update)
                 try check(id)

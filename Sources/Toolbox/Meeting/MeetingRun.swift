@@ -79,9 +79,7 @@ actor MeetingRun: MeetingRunning {
             let output = output
             for track in tracks {
                 try Task.checkCancellation()
-                apple[track] = try await MeetingAppleSpeech.make(track: track, sink: { turn in
-                    await output(.text(turn))
-                }, failed: { [weak self] error in
+                apple[track] = try await MeetingAppleSpeech.make(track: track, sink: output, failed: { [weak self] error in
                     Task { await self?.interrupt(error) }
                 })
             }

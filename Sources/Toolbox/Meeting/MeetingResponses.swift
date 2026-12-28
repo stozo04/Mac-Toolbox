@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -266,7 +267,8 @@ extension MeetingResponses {
         guard !body.isEmpty, body.count <= 600, body.split(whereSeparator: \.isWhitespace).count <= 70 else { return nil }
         let short = body.count <= 200 && !body.contains(where: \.isNewline) && body.split(whereSeparator: \.isWhitespace).count <= 32
         if tag == "ASK" {
-            guard complete, short, let value = clarification(text) else { return nil }
+            let words = Set(MeetingTopic.normalized(body).split(separator: " "))
+            guard complete, short, words.isDisjoint(with: ["i", "my", "mine", "me"]), let value = clarification(text) else { return nil }
             return Guidance(kind: .ask, value: value)
         }
         let fields = tag.split(separator: ":", omittingEmptySubsequences: false)
@@ -287,7 +289,9 @@ extension MeetingResponses {
         }
         guard kind == .answer || (complete && short) else { return nil }
         if evidence == "IDEA" {
-            guard kind != .recall, let value = parse("IDEA|" + body, facts: [], engine: "ChatGPT"), !value.abstained else { return nil }
+            guard kind != .recall, complete || body.contains(where: \.isWhitespace),
+                  let value = parse("IDEA|" + body, facts: [], engine: "ChatGPT"), !value.abstained,
+                  !body.contains(where: { "%‰$£€¥".contains($0) }), !unsupportedClaim(body, in: []) else { return nil }
             return Guidance(kind: kind, value: value)
         }
         // Never paint a partial attribution. A later digit, negation or
@@ -295,18 +299,52 @@ extension MeetingResponses {
         guard complete else { return nil }
         let ids = evidence.split(separator: ",", omittingEmptySubsequences: false)
         let citations = ids.compactMap { id in sources.enumerated().first { "D\($0.offset + 1)" == id }?.element }
-        guard (1...4).contains(ids.count), citations.count == ids.count, citations.contains(where: { $0.kind != .practice }),
+        guard (1...4).contains(ids.count), citations.count == ids.count, citations.allSatisfy({ $0.kind != .practice }),
               let value = parse(String(evidence) + "|" + body, facts: [], engine: "ChatGPT", drafts: sources), !value.abstained else { return nil }
         let words = MeetingTopic.normalized(body)
         let personal = !Set(words.split(separator: " ")).isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your", "yours"])
-        if personal && !citations.contains(where: { $0.verifies(body) }) { return nil }
-        // Dates in source headers and rehearsal text are not evidence for a metric.
-        let numbers = Set(body.split { !$0.isNumber })
-        if !numbers.isEmpty {
-            let cited = citations.filter { $0.kind != .practice }.map(\.evidenceText).joined(separator: " ")
-            guard numbers.isSubset(of: Set(cited.split { !$0.isNumber })) else { return nil }
+        if (personal || unsupportedClaim(body, in: citations)) && !citations.contains(where: { $0.verifies(body) }) { return nil }
+        if body.contains(where: \.isNumber) {
+            let cited = citations.map(\.evidenceText).joined(separator: " ")
+            guard quantities(in: body).isSubset(of: quantities(in: cited)) else { return nil }
         }
         return Guidance(kind: kind, value: value, source: citations.map(\.label).joined(separator: " · "))
+    }
+
+    /// Keep the sign, decimal and attached unit together. A date or a
+    /// speaker number in a transcript header is not a measurement.
+    private static func quantities(in text: String) -> Set<Substring> {
+        Set(text.matches(of: #/[+\-−]?[$€£¥]?\p{N}+(?:[.,]\p{N}+)*(?:[%‰]|\p{L}+)?/#).map(\.output))
+    }
+
+    /// An omitted subject ("Led the project") must not bypass the rule for
+    /// first-person claims. Use the local English lemmatizer to reject a
+    /// past-tense opening verb or an unsupported person's name. This is an
+    /// output safeguard only. It never decides which speech goes to ChatGPT.
+    private static func unsupportedClaim(_ body: String, in citations: [MeetingExcerpt]) -> Bool {
+        let tagger = NLTagger(tagSchemes: [.lemma, .lexicalClass, .nameType])
+        tagger.string = body
+        let range = body.startIndex..<body.endIndex
+        tagger.setLanguage(.english, range: range)
+        var unsupported = false
+        tagger.enumerateTags(in: range, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace, .omitPunctuation]) { tag, word in
+            let start = word.lowerBound
+            guard let lemma = tagger.tag(at: start, unit: .word, scheme: .lemma).0?.rawValue else { return true }
+            let token = body[word].lowercased()
+            if tag == .verb, tagger.tokenRange(at: start, unit: .sentence).lowerBound == start,
+               !token.hasSuffix("ing"), lemma.lowercased() != token {
+                unsupported = true
+            } else if lemma.first?.isUppercase == true {
+                // Common nouns such as "Recall" can also receive a name tag.
+                // Require agreement with the lemmatizer's proper-name casing.
+                let name = tagger.tag(at: start, unit: .word, scheme: .nameType).0
+                if name == .personalName || name == .organizationName {
+                    unsupported = !citations.contains { MeetingTopic.normalized($0.evidenceText).split(separator: " ").contains(Substring(token)) }
+                }
+            }
+            return !unsupported
+        }
+        return unsupported
     }
 }
 
@@ -314,8 +352,12 @@ private extension MeetingExcerpt {
     var evidenceText: String {
         switch kind {
         case .notes, .summary, .transcript:
-            let lines = text.split(separator: "\n", maxSplits: 1)
-            return lines.count == 2 && lines.first?.count == 10 ? String(lines.last ?? "") : text
+            var lines = text.split(separator: "\n")[...]
+            if let date = lines.first, date.wholeMatch(of: #/\d{4}-\d{2}-\d{2}/#) != nil { lines = lines.dropFirst() }
+            if kind != .transcript { return lines.joined(separator: " ") }
+            return lines.map { line in
+                line.firstIndex(of: ":").map { line[line.index(after: $0)...] } ?? line
+            }.joined(separator: " ")
         default: return text
         }
     }

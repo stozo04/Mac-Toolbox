@@ -212,3 +212,49 @@ final class MeetingTurnBuffer {
         return update
     }
 }
+
+/// Compare the original speech before greeting and recipient filtering. A
+/// delayed microphone echo must not become a first-person source. Keep enough
+/// recent observations to replay the handoff if the answer is still in flight.
+struct MeetingRecentSpeech {
+    private struct Observation {
+        let speech: MeetingSpokenTurn
+        let speaking: Bool
+    }
+    private var recent = [Observation]()
+
+    private func match(_ speech: MeetingSpokenTurn) -> Observation? {
+        recent.last {
+            let prior = $0.speech
+            return prior.turn.track != speech.turn.track && abs(prior.turn.offset - speech.turn.offset) < 3
+                && prior.wording == speech.wording
+        }
+    }
+
+    func echoesEarlier(_ speech: MeetingSpokenTurn) -> Bool {
+        guard let other = match(speech)?.speech else { return false }
+        return speech.turn.offset > other.turn.offset || speech.turn.offset == other.turn.offset && other.turn.track == .system
+    }
+
+    /// Return the rejected copy if either track captured the other.
+    mutating func record(_ speech: MeetingSpokenTurn, speaking: Bool) -> MeetingSpokenTurn? {
+        guard speech.turn.overlap != true, !speech.turn.isShortReply else { return nil }
+        let other = match(speech)?.speech
+        if let other {
+            if echoesEarlier(speech) { return speech }
+            recent.removeAll { $0.speech.turn.id == other.turn.id }
+        }
+        recent.append(Observation(speech: speech, speaking: speaking))
+        if recent.count > 24 { recent.removeFirst() }
+        return other
+    }
+
+    func pin(for speech: MeetingSpokenTurn) -> MeetingAnswerPin {
+        var pin = MeetingAnswerPin(speech.turn, questionEnd: speech.end)
+        for observation in recent where observation.speech.role != .unknown {
+            let next = observation.speech
+            _ = pin.observe(next.turn, end: next.end, speaking: next.role == .caller && observation.speaking)
+        }
+        return pin
+    }
+}

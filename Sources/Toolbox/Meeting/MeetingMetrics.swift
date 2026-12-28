@@ -10,7 +10,7 @@ struct MeetingMetrics: Sendable {
 
     enum Stage: String, CaseIterable {
         case documents, preparation, capture, draft, preview, endpoint, transcription, speaker, matching, practiceImport, references, referenceEndToEnd
-        case localOpening, localCompletion, localEndToEnd, cloudEndToEnd, modelLoad, audioQueue, startup
+        case localOpening, localCompletion, localEndToEnd, cloudEndToEnd, cloudFinished, modelLoad, audioQueue, startup
         case local, headers, firstText, opening, completion, saving, calendar, auth, resume, notes
     }
 

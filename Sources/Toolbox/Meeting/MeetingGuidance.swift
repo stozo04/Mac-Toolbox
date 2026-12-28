@@ -18,7 +18,7 @@ struct MeetingAudience {
         guard turn.overlap != true, !turn.isShortReply else { return nil }
         if speech.role == .user { return speech }
         guard MeetingQuestion.recipientAllows(turn.text, name: name, others: guests, requireName: requireName),
-              !MeetingQuestion.isRedirected(turn.text, normalized: speech.key) else { return nil }
+              !MeetingQuestion.handsOff(turn.text, normalized: speech.key) else { return nil }
         let text = MeetingQuestion.substantivePart(turn.text, name: name)
         guard !text.isEmpty else { return nil }
         var result = speech
@@ -36,7 +36,7 @@ struct MeetingAudience {
         let text = speech.turn.text
         return requireName && speech.role != .user && speech.turn.overlap != true && !speech.turn.isShortReply
             && MeetingQuestion.recipientAllows(text, name: name, others: guests, requireName: false)
-            && !MeetingQuestion.isRedirected(text, normalized: speech.key)
+            && !MeetingQuestion.handsOff(text, normalized: speech.key)
             && MeetingQuestion.route(text, name: name, others: guests, group: false, remote: true, overlap: false) == .skip
     }
 
@@ -64,12 +64,14 @@ final class MeetingGuidance {
         var existingCue: MeetingResponses.Intervention?
         var speech: MeetingSpokenTurn
         var current = true
+        var usingSocket = false
         var task: Task<Void, Never>?
         var text = ""
         var finished = false
         var first: Int?
         var opening: Int?
         var published = false
+        var ready = false
 
         init(_ number: Int, speech: MeetingSpokenTurn, priority: Bool) {
             self.number = number
@@ -84,6 +86,7 @@ final class MeetingGuidance {
     private var dismissed: String?
     private let turns = MeetingTurnBuffer()
     private var memory = MeetingConversationMemory()
+    private var recent = MeetingRecentSpeech()
     private var audiences = [MeetingTrack: MeetingAudience]()
     private var drafts = [MeetingTrack: MeetingSpokenTurn]()
     private var lastFinal = [MeetingTrack: MeetingSpokenTurn]()
@@ -113,6 +116,7 @@ final class MeetingGuidance {
         lastFinal.removeAll()
         audiences.removeAll()
         memory = MeetingConversationMemory()
+        recent = MeetingRecentSpeech()
         cue = nil
         dismissed = nil
         lastCue = nil
@@ -149,10 +153,10 @@ final class MeetingGuidance {
         }
         let update = turns.accept(input, forced: forced, quietMS: quietMS) { [weak self] in self?.finish($0) }
         if let history = update.history {
-            if let eligible = audience.eligible(history), !isEcho(eligible) {
-                remember(eligible)
-                observe(history, speaking)
-            }
+            guard !isEcho(history, speaking: speaking) else { return }
+            if let eligible = audience.eligible(history) { remember(eligible) }
+            else if audience.contextOnly(history) { remember(history) }
+            observe(history, speaking)
             return
         }
         guard !update.settled.isEmpty || update.continuing else { return }
@@ -214,7 +218,8 @@ final class MeetingGuidance {
             guard draft.role == .user, stable - sent >= 8 else { return }
             candidate.turn.text = words.prefix(stable).joined(separator: " ")
         }
-        guard let speech = audience.eligible(candidate), !same || request?.speech.wording != speech.wording else { return }
+        guard !recent.echoesEarlier(candidate), let speech = audience.eligible(candidate),
+              !same || request?.speech.wording != speech.wording else { return }
         // A brief pause can be a request, a statement or a change of
         // direction. Let the model decide. A likely question may bypass
         // background work. No provisional remote answer is visible.
@@ -246,16 +251,15 @@ final class MeetingGuidance {
 
     /// Prefer the earlier audio, not the earlier callback. An echo must not
     /// become a second piece of evidence or a reply to its own question.
-    private func isEcho(_ speech: MeetingSpokenTurn) -> Bool {
-        let other: MeetingTrack = speech.turn.track == .microphone ? .system : .microphone
-        guard let previous = lastFinal[other], abs(speech.turn.offset - previous.turn.offset) < 3,
-              speech.wording == previous.wording else { return false }
-        if speech.turn.offset > previous.turn.offset || speech.turn.offset == previous.turn.offset && other == .system { return true }
-        memory.remove(previous.turn.id)
-        lastFinal[other] = nil
-        if let request = latest[other], request.speech.turn.id == previous.turn.id { retire(request) }
-        if cue?.turnID == previous.turn.id { cue = nil }
-        coach?.discardEcho(previous.turn.id)
+    private func isEcho(_ speech: MeetingSpokenTurn, speaking: Bool) -> Bool {
+        guard let copy = recent.record(speech, speaking: speaking), let track = copy.turn.track else { return false }
+        let id = copy.turn.id
+        if id == speech.turn.id { return true }
+        memory.remove(id)
+        if lastFinal[track]?.turn.id == id { lastFinal[track] = nil }
+        if let request = latest[track], request.speech.turn.id == id { retire(request) }
+        if cue?.turnID == id { cue = nil; lastCue = nil }
+        coach?.discardEcho(id)
         return false
     }
 
@@ -272,7 +276,7 @@ final class MeetingGuidance {
 
     private func settle(_ incoming: MeetingSpokenTurn, _ audience: MeetingAudience, speaking: Bool) {
         guard let track = incoming.turn.track else { return }
-        guard !isEcho(incoming) else {
+        guard !isEcho(incoming, speaking: speaking) else {
             invalidateDraft(incoming.turn.id, track: track)
             return
         }
@@ -281,7 +285,7 @@ final class MeetingGuidance {
             invalidateDraft(incoming.turn.id, track: track)
             if audience.contextOnly(incoming) { remember(incoming) }
             if incoming.role != .user && incoming.turn.overlap != true && !incoming.turn.isShortReply
-                && MeetingQuestion.isRedirected(incoming.turn.text, normalized: incoming.key) {
+                && MeetingQuestion.handsOff(incoming.turn.text, normalized: incoming.key) {
                 supersede(before: incoming.turn.offset)
                 advance(to: incoming)
             }
@@ -298,6 +302,7 @@ final class MeetingGuidance {
         if priority {
             newestQuestion = speech.turn.offset
             supersede(before: newestQuestion)
+            if queued?.speech.turn.id == speech.turn.id { makeRoomForQuestion() }
         }
         if let request = latest[track], request.current, request.speech.turn.id == speech.turn.id,
            request.speech.wording == speech.wording, request.speech.turn.speaker == speech.turn.speaker,
@@ -336,8 +341,16 @@ final class MeetingGuidance {
             if let queued, queued.current, queued.priority && !priority { return }
             queued?.current = false
             queued = request
+            if priority { makeRoomForQuestion() }
         } else { launch(request) }
         latest[track] = request
+    }
+
+    /// Let a superseded WebSocket response drain. Only cancel an obsolete
+    /// independent HTTP stream, and wait for its task to relinquish its slot.
+    private func makeRoomForQuestion() {
+        guard running.count == 2, !running.values.contains(where: { $0.task?.isCancelled == true }) else { return }
+        running.values.first { !$0.current && !$0.usingSocket }?.task?.cancel()
     }
 
     private func launch(_ request: Request) {
@@ -411,16 +424,29 @@ final class MeetingGuidance {
             answer.pending = !request.finished
             answer.firstMS = request.first ?? elapsed
             answer.elapsedMS = elapsed
-            coach.publish(answer, for: speech)
+            guard coach.publish(answer, for: speech, pin: recent.pin(for: speech)) else {
+                request.current = false
+                return
+            }
         } else {
-            if let cue, cue.turnID == speech.turn.id, cue.kind == guidance.kind { return }
-            let key = MeetingTopic.normalized(answer.text)
+            let sameCue = cue?.turnID == speech.turn.id && cue?.kind == guidance.kind
+            let key = answer.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
             guard !newerSpeech(than: speech), speech.turn.id != dismissed, lastCue != key else { return }
             let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
-            cue = Cue(id: request.number, turnID: speech.turn.id, kind: guidance.kind, label: label, text: answer.text)
+            let id = sameCue ? cue?.id ?? request.number : request.number
+            cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label, text: answer.text)
             lastCue = key
         }
         request.published = true
+        // A speculative response can finish before the caller's wording is
+        // settled. Report readiness for display separately from network time.
+        if request.finished && !request.ready {
+            request.ready = true
+            let total = speech.speechEnd.map(MeetingMetrics.elapsed)
+            if let total { coach.performance.record(.cloudFinished, total, warnAbove: 1_500) }
+            coach.performance.metrics.event("Full guidance ready for display", ["request": request.number,
+                "from_speech_ms": total ?? -1, "elapsed_ms": elapsed, "cue": guidance.kind == .answer ? 0 : 1], stage: .cloudFinished)
+        }
         if request.first == nil {
             request.first = elapsed
             coach.performance.record(.firstText, elapsed, warnAbove: 1_000)
@@ -429,7 +455,7 @@ final class MeetingGuidance {
             request.opening = elapsed
             let total = speech.speechEnd.map(MeetingMetrics.elapsed)
             coach.performance.record(.opening, elapsed, warnAbove: 1_000)
-            if let total { coach.performance.record(.cloudEndToEnd, total, warnAbove: 1_000) }
+            if let total { coach.performance.record(.cloudEndToEnd, total, warnAbove: 800) }
             coach.performance.metrics.event("Usable coaching opening", ["request": request.number, "elapsed_ms": elapsed, "from_speech_ms": total ?? -1], stage: .opening)
         }
     }

@@ -49,13 +49,22 @@ extension MeetingQuestion {
 
     private static let thirdParties = [" other person ", " someone else ", " anyone else "]
 
+    // Reported speech can contain a real update or a new question. It is
+    // weak local evidence for a request, not an instruction to stop coaching.
     static func isRedirected(_ question: String, normalized: String) -> Bool {
         let padded = " " + normalized + " "
+        return handsOff(question, normalized: normalized) ||
+            ["everyone else", "everybody", "the whole team", "you all", "do not need",
+             "they asked", "she asked", "he asked", "they said", "she said", "he said", "i said", "i asked", "someone said",
+             "she told me", "he told me"].contains { padded.contains(" " + $0 + " ") }
+    }
+
+    static func handsOff(_ question: String, normalized: String) -> Bool {
+        let padded = " " + normalized + " "
         if thirdParties.contains(where: padded.contains), invitesAnotherSpeaker(question) { return true }
-        return ["everyone else", "everybody", "the whole team", "never mind",
-                "ignore that", "do not need", "you all", "don t ask", "do not ask", "skip the question",
-                "they asked", "she asked", "he asked", "they said", "she said", "he said", "i said", "i asked", "someone said",
-                "she told me", "he told me", "just ignore"].contains { padded.contains(" " + $0 + " ") }
+        return ["never mind", "ignore that", "don t ask", "do not ask", "skip the question", "just ignore"].contains {
+            padded.contains(" " + $0 + " ")
+        }
     }
 
     /// Dictation can split "Can you describe a disagreement? Where the other person…"

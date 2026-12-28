@@ -266,8 +266,9 @@ extension MeetingMetrics.Stage {
         case .headers: "ChatGPT response headers"
         case .firstText: "ChatGPT first text"
         case .opening: "ChatGPT opening"
-        case .completion: "ChatGPT complete"
+        case .completion: "ChatGPT response received"
         case .cloudEndToEnd: "Speech end to ChatGPT opening"
+        case .cloudFinished: "Speech end to complete guidance"
         case .saving: "Save and verify"
         case .calendar: "Calendar operation"
         }
