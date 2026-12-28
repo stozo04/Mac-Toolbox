@@ -31,6 +31,7 @@ enum ReleaseNotes {
         Release(version: "0.27.0", date: "2026-12-28", changes: [
             .init(kind: .new, text: "After you approve sharing, Meeting Assistant follows both sides of a call and can offer private corrections, reminders and follow-up questions while you speak."),
             .init(kind: .improved, text: "Meeting Assistant can recall earlier decisions and keep a short cue beside your pinned answer."),
+            .init(kind: .improved, text: "Meeting Evals shows how often each model and thinking level delivered guidance before the speaker replied in a test call."),
             .init(kind: .fixed, text: "Long questions no longer disappear when NVIDIA starts a new transcription pass.")
         ]),
         Release(version: "0.26.0", date: "2026-12-23", changes: [

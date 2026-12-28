@@ -2,9 +2,10 @@ import SwiftUI
 
 struct MeetingEvalsView: View {
     enum Page: String, CaseIterable {
-        case models = "Models", speech = "Speech", method = "How to test"
+        case calls = "Live calls", models = "Models", speech = "Speech", method = "How to test"
         var export: String {
             switch self {
+            case .calls: MeetingEvaluation.callCSV
             case .models: MeetingEvaluation.modelCSV
             case .speech: MeetingEvaluation.speechCSV
             case .method: MeetingEvaluation.guide
@@ -12,20 +13,21 @@ struct MeetingEvalsView: View {
         }
     }
 
-    @State private var page = Page.models
+    @State private var page = Page.calls
 
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
                 ToolboxTabs(title: "Evaluation view", selection: $page, choices: Page.allCases, height: 26) { Text($0.rawValue) }
-                    .frame(width: 312)
+                    .frame(width: 398)
                 Spacer()
-                Text("Dec 23, 2026  ·  Offline report").font(.callout).foregroundStyle(.secondary)
+                Text(page == .calls || page == .method ? "Dec 28, 2026  ·  Offline report" : "Dec 23, 2026  ·  Offline report").font(.callout).foregroundStyle(.secondary)
                 MeetingEvalCopy(page: page).id(page)
             }
             ScrollView {
                 Group {
                     switch page {
+                    case .calls: MeetingCallResults()
                     case .models: MeetingModelResults()
                     case .speech: MeetingSpeechResults()
                     case .method: MeetingTestGuide()
@@ -351,7 +353,11 @@ private struct MeetingTestGuide: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             MeetingPanel {
-                MeetingLabel("How we tested the Assistant", "slider.horizontal.3")
+                MeetingLabel("Live calls · December 28", "timer")
+                Text(MeetingEvaluation.liveMethod).fixedSize(horizontal: false, vertical: true)
+            }
+            MeetingPanel {
+                MeetingLabel("Earlier tests · December 23", "slider.horizontal.3")
                 ForEach(MeetingEvaluation.steps) { step in
                     Text(step.id).font(.headline)
                     Text(step.text).fixedSize(horizontal: false, vertical: true)

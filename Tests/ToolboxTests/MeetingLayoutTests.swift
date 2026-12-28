@@ -264,6 +264,7 @@ final class MeetingLayoutTests: XCTestCase {
         let model = MeetingModel(files: files, planServices: fixture.services)
         await model.open(registerQuit: false)
         model.tab = .evals
+        try render(model, dark: true, size: CGSize(width: 1_200, height: 872), name: "Live-calls")
         try render(model, dark: true, size: CGSize(width: 1_200, height: 780), name: "Evals")
         try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Evals")
         XCTAssertTrue(fixture.requests.isEmpty)
