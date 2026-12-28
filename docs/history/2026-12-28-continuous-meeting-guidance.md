@@ -163,6 +163,35 @@ The 41-minute run had 25 turns, 33 checks, an idle connection fallback and zero 
 
 The two labeled factual corrections opened at 2,763 and 2,939 ms, median 2,851 ms and p95 2,939 ms. Neither met the one-second goal. The two refocus cues took 4,288 and 2,796 ms. The panel with a clear addressee showed four expected interventions, median 2,247 ms, p95 4,288 ms and zero under a second. Synthetic names, clearly separated tracks and sparse long-call speech limit generalization to real meetings.
 
+### Corrections across all eleven settings
+
+After the interview study, a replay showed a correction being rewritten while the listener was reading. Another corrected an accurate definition. [The revised contract](https://github.com/stozo04/Mac-Toolbox/commit/2c89102) requires the response to identify the mistaken words in the current utterance. It rejects a verbatim restatement. New help must target words beyond the existing cue. A silent decision keeps a valid cue visible. Explicit resolution, a changed premise, dismissal or a new turn can clear it. A microphone statement confirmed as a question gets a fresh decision. These checks require no extra model call.
+
+The [Corrections tab](../../images/Meeting/Corrections.png) reports a separate 32.46-second replay per setting on that revision, with no saved sources. The synthetic caller asks about evaluating retrieval. The listener starts speaking at 8.76 s and claims precision and recall are interchangeable at 10.92 s. We timed the answer from the end of the question and the cue from that claim. Speech ends at 19.78 s. The final column counts checks on both tracks. All times in the table are milliseconds.
+
+| Model | Effort | Answer | Cue wait | Speech left | Cue review | Checks |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| Astra | Light | 1750 | 2666 | 6194 | Verified | 6 |
+| Astra | Medium | 2974 | 2931 | 5929 | Verified | 7 |
+| Astra | High | 4890 | 6863 | 1997 | Verified | 5 |
+| Astra | X-High | 2856 | 6254 | 2606 | Verified | 5 |
+| Astra | Max | 6126 | 7561 | 1299 | Verified | 5 |
+| Luna | None | 1019 | — | — | Missed | 8 |
+| Luna | Light | 1077 | 8828 | 32 | Timing only | 8 |
+| Luna | Medium | 2020 | 3257 | 5603 | Verified | 6 |
+| Luna | High | 1904 | 3569 | 5291 | Verified | 6 |
+| Luna | X-High | 3610 | 4321 | 4539 | Verified | 5 |
+| Luna | Max | 3405 | 3854 | 5006 | Verified | 5 |
+
+Nine settings showed a verified distinction beside the original answer before speech ended. The median of those nine was 3,854 ms, p95 7,561 ms. None met the one-second goal. A tenth cue, on Luna Light, appeared with 32 ms left. Its wording was not manually verified. Counting all ten draws gives 4,087.5 ms median and 8,828 ms p95. Luna None answered the opening question but missed the mistake. All eleven settings are included in the table and the separate CSV.
+
+The first dispatch after the mistake took 623 ms median, 628 ms maximum. All eleven answers and ten cues used the socket. There were 66 checks (58 socket, eight HTTP, 11.09 checks/minute), 33 final rows, no dropped frames, no identical requests, no second cue and no intervention after closing thanks. A follow-up on Luna None missed a different false claim about stack ordering. It stayed silent on an accurate definition, uncertainty and a self-correction. An earlier trial on the same exercise gave one correct cue. These single-run results do not establish a reliable ranking.
+
+### Additional review and verification
+
+- [Two review findings](https://github.com/stozo04/Mac-Toolbox/commit/4365d66) concerned a late caller final proving an earlier microphone turn was an echo. Removing it now recomputes the handoff from the other replies. A pin hidden solely by the echo returns. A deliberate dismissal or a later genuine handoff remains in effect. The tests reproduced both cases before the change.
+- A final #151 check on the same coaching revision as the corrections table logged `forced_cut=1`, `quiet_ms=380`, all 69 normalized words, and a separate one-word acknowledgment on speaker 1. Seven provisional checks and one complete request led to one correct answer. It was sent at +205 ms, opened at +2,687 ms and completed at +3,099 ms. The estimated frame end, network result and native draw were tracked separately. No frames were dropped.
+
 ### Interpreting the latency targets
 
 - **Recognition under 250 ms** was achieved for matching NVIDIA updates on the short interview. The Apple median, some long speech and drafts that needed final revision missed. The 600 ms silence setting for saving a final remains in effect.
@@ -175,8 +204,9 @@ The two labeled factual corrections opened at 2,763 and 2,939 ms, median 2,851 m
 - `scripts/make-app.sh --debug` built the local signing configuration. The separate Preview ran on the Meeting page with its own temporary meeting root and SQLite log. The practice-audio path transcribed the cut question and acknowledgment with no model calls. Showing hidden replies exposed both rows with the same speaker. History retained both rows and Metrics showed the run. The review could be opened and canceled. The database had 36 informational events and no warnings or errors. AppKit emitted a window-movement warning on quit.
 - Live replay diagnostics included latency budget warnings for slow network responses, endpoints and occasional queue delays. These warnings are retained. They are different from a functional failure or a passing latency measurement.
 - One temporary replay harness crashed at startup. It assumed a synthetic prior note had finished saving. Waiting for the save and checking the record before use resolved that test setup failure. The temporary launcher and cloud evaluation hooks are outside the repository.
-- With the debug bundle in place, `MEETING_NVIDIA_MODELS="$HOME/Library/Application Support/Toolbox/Meeting/Speech" swift test --filter Meeting` ran 301 tests with zero skips and zero failures. In `features/Meeting/pilot`, `npm test` passed all 22 offline tests. SwiftLint reported no Meeting findings. The PR records the full `scripts/mac-check.sh --report` result for its head commit.
-- In the signed Preview, all four Evals tabs opened. Both Max rows expanded, and timing explanations and accessibility values matched the study. A final check of the P95 popover and both speed headings logged four informational events, no warnings or errors and no console output. The 55-case export is tested without touching the system clipboard.
+- With the debug bundle in place, `MEETING_NVIDIA_MODELS="$HOME/Library/Application Support/Toolbox/Meeting/Speech" swift test --filter Meeting` ran 313 tests with zero skips and zero failures. In `features/Meeting/pilot`, `npm test` passed all 22 offline tests. SwiftLint reported no Meeting findings. The PR records the full `scripts/mac-check.sh --report` result for its head commit.
+- In the signed Preview, all five Evals tabs opened. Corrections exposed eleven distinct accessibility elements. We checked both themes, a 900 × 600 inactive layout and a larger active one. Both Max rows expanded, and timing explanations and accessibility values matched the study. A final check of the P95 popover and both speed headings logged four informational events, no warnings or errors and no console output. The 55-case and 11-case exports are tested without touching the system clipboard.
+- On the initial PR head, one of 1,561 tests failed in the teardown of `VaultClosedFromOutsideTests.testAnImportCutOffByAnOutsideDetachKeepsTheRestAndLocks`. The import and lock assertions passed. The temporary image was gone at inspection. Three isolated CI-mode repeats passed without code changes. No Vault code was changed.
 - The [review](../../images/Meeting/Coaching-review.png), [regular](../../images/Meeting/Coaching.png) and [compact](../../images/Meeting/Compact-coaching.png) layouts use fictional UI fixtures. The sample time in the compact screenshot is a test value. The live measurements above come from separate real-time calls.
 
 ## Acceptance review

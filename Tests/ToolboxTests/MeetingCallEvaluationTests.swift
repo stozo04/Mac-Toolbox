@@ -93,4 +93,38 @@ final class MeetingCallEvaluationTests: XCTestCase {
         }
         XCTAssertTrue(Study.guide.contains(Study.liveMethod))
     }
+
+    func testCorrectionReplayCoversEveryEffortAndIncludesUnverifiedAndMissingCues() throws {
+        let samples = Study.corrections
+        XCTAssertEqual(samples.map(\.id), Study.calls.map(\.id))
+        XCTAssertEqual(samples.map(\.label), Study.calls.map(\.label))
+        XCTAssertEqual(samples.filter(\.reviewed).count, 9)
+        XCTAssertEqual(samples.filter(\.duringSpeech).count, 10)
+        XCTAssertEqual(samples.filter { $0.effort == .max }.compactMap(\.cue), [7_561, 3_854])
+        for sample in samples {
+            XCTAssertGreaterThan(sample.checks, 0)
+            XCTAssertGreaterThan(try XCTUnwrap(sample.answer), 0)
+            if let cue = sample.cue {
+                XCTAssertEqual(try XCTUnwrap(sample.remaining), 8_860 - cue)
+                XCTAssertEqual(sample.result, sample.reviewed ? "During reply" : "Timing only")
+            } else {
+                XCTAssertFalse(sample.reviewed)
+                XCTAssertFalse(sample.duringSpeech)
+                XCTAssertNil(sample.remaining)
+                XCTAssertEqual(sample.result, "Missed")
+            }
+        }
+        let rows = MeetingEvalsView.Page.corrections.export.split(separator: "\n").dropFirst()
+        XCTAssertEqual(rows.count, samples.count)
+        for (row, sample) in zip(rows, samples) {
+            let fields = row.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            XCTAssertEqual(fields.count, 8)
+            XCTAssertEqual(try fields.element(at: 0), sample.model.rawValue)
+            XCTAssertEqual(try fields.element(at: 1), sample.effort.rawValue)
+            XCTAssertEqual(try Int(fields.element(at: 3)), sample.cue)
+            XCTAssertEqual(try Int(fields.element(at: 4)), sample.remaining)
+            XCTAssertEqual(try fields.element(at: 5), sample.reviewed ? "1" : "0")
+            XCTAssertTrue(fields.dropFirst(2).allSatisfy { $0.isEmpty || Int($0) != nil })
+        }
+    }
 }

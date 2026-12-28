@@ -5,6 +5,7 @@ struct MeetingView: View {
     @Environment(MeetingModel.self) private var model
     @Environment(AppState.self) private var state
     @Environment(\.scenePhase) private var scene
+    var evaluationPage = MeetingEvalsView.Page.calls
 
     var body: some View {
         GeometryReader { proxy in
@@ -19,7 +20,7 @@ struct MeetingView: View {
                 case .calendar: MeetingCalendarView()
                 case .history: MeetingHistoryView()
                 case .sources: MeetingSourcesView()
-                case .evals: MeetingEvalsView()
+                case .evals: MeetingEvalsView(page: evaluationPage)
                 case .settings: MeetingSettingsView()
                 }
                 if model.running && model.tab != .current { MeetingFooter(small: small) }

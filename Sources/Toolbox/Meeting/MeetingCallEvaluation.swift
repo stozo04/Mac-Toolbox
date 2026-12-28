@@ -168,4 +168,48 @@ extension MeetingEvaluation {
         }
         return ([header] + rows).joined(separator: "\n") + "\n"
     }
+
+    /// A second, source-free replay. The listener kept speaking for
+    /// 8.86 s after asserting an equivalence between precision and recall.
+    struct CorrectionSample: Identifiable {
+        let model: Model
+        let effort: MeetingEffort
+        let checks: Int
+        let answer: Int?
+        let cue: Int?
+        let reviewed: Bool
+        var id: String { model.rawValue + "/" + effort.rawValue }
+        var label: String { model.rawValue + " · " + (effort == .xhigh ? "X-High" : effort.title) }
+        var remaining: Int? { cue.map { 8_860 - $0 } }
+        var duringSpeech: Bool { (remaining ?? 0) > 0 }
+        var result: String {
+            guard cue != nil else { return "Missed" }
+            guard reviewed else { return "Timing only" }
+            return duringSpeech ? "During reply" : "After reply"
+        }
+    }
+
+    static let corrections: [CorrectionSample] = [
+        .init(model: .astra, effort: .low, checks: 6, answer: 1_750, cue: 2_666, reviewed: true),
+        .init(model: .astra, effort: .medium, checks: 7, answer: 2_974, cue: 2_931, reviewed: true),
+        .init(model: .astra, effort: .high, checks: 5, answer: 4_890, cue: 6_863, reviewed: true),
+        .init(model: .astra, effort: .xhigh, checks: 5, answer: 2_856, cue: 6_254, reviewed: true),
+        .init(model: .astra, effort: .max, checks: 5, answer: 6_126, cue: 7_561, reviewed: true),
+        .init(model: .luna, effort: .off, checks: 8, answer: 1_019, cue: nil, reviewed: false),
+        .init(model: .luna, effort: .low, checks: 8, answer: 1_077, cue: 8_828, reviewed: false),
+        .init(model: .luna, effort: .medium, checks: 6, answer: 2_020, cue: 3_257, reviewed: true),
+        .init(model: .luna, effort: .high, checks: 6, answer: 1_904, cue: 3_569, reviewed: true),
+        .init(model: .luna, effort: .xhigh, checks: 5, answer: 3_610, cue: 4_321, reviewed: true),
+        .init(model: .luna, effort: .max, checks: 5, answer: 3_405, cue: 3_854, reviewed: true)
+    ]
+
+    static var correctionCSV: String {
+        let header = "model,effort,answer_ms,cue_ms,speech_remaining_ms,verified,during_speech,checks"
+        let rows = corrections.map { sample in
+            let times = [sample.answer, sample.cue, sample.remaining].map { $0.map(String.init) ?? "" }
+            let result = [sample.reviewed ? "1" : "0", sample.duringSpeech ? "1" : "0", String(sample.checks)]
+            return ([sample.model.rawValue, sample.effort.rawValue] + times + result).joined(separator: ",")
+        }
+        return ([header] + rows).joined(separator: "\n") + "\n"
+    }
 }

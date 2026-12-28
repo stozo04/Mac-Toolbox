@@ -267,6 +267,8 @@ final class MeetingLayoutTests: XCTestCase {
         try render(model, dark: true, size: CGSize(width: 1_200, height: 872), name: "Live-calls")
         try render(model, dark: true, size: CGSize(width: 1_200, height: 780), name: "Evals")
         try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Evals")
+        try render(model, dark: true, size: CGSize(width: 1_200, height: 900), name: "Corrections", evaluation: .corrections)
+        try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Corrections", state: .inactive, evaluation: .corrections)
         XCTAssertTrue(fixture.requests.isEmpty)
         try files.store([fixture.first], in: "accounts.json")
         try fixture.save(fixture.first)
@@ -486,14 +488,15 @@ final class MeetingLayoutTests: XCTestCase {
         }
     }
 
-    @MainActor private func render(_ model: MeetingModel, dark: Bool, size: CGSize, name: String? = nil, state active: ControlActiveState = .key, compact: Bool = false) throws {
+    @MainActor private func render(_ model: MeetingModel, dark: Bool, size: CGSize, name: String? = nil, state active: ControlActiveState = .key,
+                                   compact: Bool = false, evaluation: MeetingEvalsView.Page = .calls) throws {
         let state = AppState(arguments: ["--page", "Meeting"])
         state.isDark = dark
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let view = VStack(spacing: 0) {
             if !model.focused { TopBar() }
-            if compact { MeetingCompactBody() } else { MeetingView() }
+            if compact { MeetingCompactBody() } else { MeetingView(evaluationPage: evaluation) }
             if !model.focused {
                 HStack { Spacer(); VersionBadge() }.padding(.horizontal, 12).padding(.bottom, 6)
             }

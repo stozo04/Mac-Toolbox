@@ -30,7 +30,7 @@ struct MeetingCallResults: View {
                 MeetingLabel("Reading the results", "info.circle")
                 Text("The opening is the first six stable words visible in the answer, or the entire answer if shorter. We checked that each answer addressed the question and stayed grounded.")
                 Text("Luna None had the fastest median at 0.93 s and beat the reply four times. Neither Max setting beat the reply in this interview.")
-                Text("One replay per setting on one Mac with NVIDIA transcription. Network load, sources and pace can change the result. Models shows an earlier study.").meetingHint()
+                Text("One replay per setting on one Mac with NVIDIA transcription. Results vary with network load and pace. See Corrections for help during a reply.").meetingHint()
             }
         }
     }

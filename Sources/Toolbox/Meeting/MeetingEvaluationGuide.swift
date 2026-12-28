@@ -61,6 +61,12 @@ extension MeetingEvaluation {
     We checked each displayed answer against the question and the reviewed file. Unsupported claims and repeats that fail to answer a follow-up count as misses. \
     Include missed answers in every fraction. Check the route, each answer and the slowest result before comparing two small samples. \
     The older Models and Speech tests used different questions and sources.
+
+    In a separate correction test, the caller asked about evaluating retrieval. The listener then claimed that precision and recall are interchangeable. \
+    The claim was clear 10.92 seconds into the call. The listener spoke for another 8.86 seconds. \
+    Measure from the mistaken claim to the first correction visible next to the original answer. Verify that the two measures are correctly distinguished. \
+    A cue that was too brief to check counts only as a timing observation. Keep missed corrections in the total. \
+    Each model and effort had one attempt with no saved sources. Compare several calls before changing the model.
     """
 
     static let steps: [Step] = [
