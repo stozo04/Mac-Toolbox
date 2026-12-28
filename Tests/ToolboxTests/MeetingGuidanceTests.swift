@@ -548,4 +548,21 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.coach.online?.text, updated)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testRoughCallerDraftCannotReplaceTheFullerPreviewWithItsShorterPrefix() async throws {
+        let model = try await meeting()
+        let opening = "How should we evaluate whether the retriever returns the right"
+        let complete = opening + " documents?"
+        requests.respond = { [answer] _ in "IDEA|" + answer }
+        speak("How should we", at: 1, draft: true)
+        preview(complete, at: 1)
+        try await waitUntil("fuller preview prepared") { model.performance.stats[.completion]?.count == 1 }
+        speak(opening + " document?", at: 1, draft: true)
+        try await waitUntil("rough draft") { model.library.record?.segments.last?.text == opening + " document?" }
+        XCTAssertNil(model.coach.pin)
+        speak(complete, at: 1)
+        try await waitUntil("confirmed answer") { model.coach.online?.pending == false }
+        XCTAssertEqual(requests.sent.map(\.utterance), [complete])
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }

@@ -204,10 +204,14 @@ final class MeetingGuidance {
     private func checkpoint(_ draft: MeetingSpokenTurn, _ audience: MeetingAudience, quiet: Bool) {
         guard let track = draft.turn.track else { return }
         let old = drafts[track]
-        // Preview evidence excludes a caller's greeting. Compare the same
-        // wording when that segment is emitted again at a recognition cut.
-        if latest[track]?.speech.turn.id == draft.turn.id || cue?.turnID == draft.turn.id {
-            reconcile(audience.eligible(draft) ?? draft, on: track)
+        // Only a microphone draft can be on screen. Keep an already sent
+        // caller preview through rough interim revisions. The next full
+        // preview or final must still confirm its wording and attribution.
+        if draft.role == .user || draft.turn.overlap == true {
+            reconcile(draft, on: track)
+        } else if quiet || queued[track]?.speech.turn.id == draft.turn.id {
+            if let eligible = audience.eligible(draft) { reconcile(eligible, on: track) }
+            else { invalidateDraft(draft.turn.id, track: track) }
         }
         let request = latest[track]
         let same = request?.speech.turn.id == draft.turn.id

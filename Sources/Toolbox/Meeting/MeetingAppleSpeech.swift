@@ -54,11 +54,15 @@ private final class MeetingAppleAnalyzer: MeetingAppleInput {
     init(locale: Locale, track: MeetingTrack, sink: @escaping MeetingSpeechSink,
          failed: @escaping @Sendable (Error) -> Void) async throws {
         let transcriber = Speech.SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
+        // Let Apple's local detector disambiguate a long quiet gap. Without
+        // it a final can wait for the next utterance on the same track.
+        let detector = SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: false)
+        let modules: [any SpeechModule] = [transcriber, detector]
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules),
               format.sampleRate == 16_000, format.channelCount == 1, format.commonFormat == .pcmFormatInt16 else {
             throw MeetingFailure("The English Apple Speech model is unavailable. Choose another speech engine.")
         }
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let analyzer = SpeechAnalyzer(modules: modules)
         try await analyzer.prepareToAnalyze(in: format)
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(150))
         try await analyzer.start(inputSequence: stream)
