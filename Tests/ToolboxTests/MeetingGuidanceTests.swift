@@ -559,4 +559,36 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.library.record?.segments.map(\.text), [question])
         XCTAssertEqual(requests.sent.last?.recent.count, 0)
     }
+
+    func testDiscardingAQueuedPreviewDoesNotRestartAtAPreviouslySharedPrefix() async throws {
+        let model = try await meeting()
+        let first = "The new deployment has a detailed release plan for each system"
+        let prefix = "and we test each"
+        let longer = prefix + " system before making it available to all users"
+        let release = Locked(false)
+        defer { release.set(true) }
+        requests.respond = { [answer] input in
+            if input.utterance == first + " " + longer {
+                try await waitUntil("release the previous checkpoint") { release.value }
+            }
+            return input.draft ? "SKIP|" : "IDEA|" + answer
+        }
+        speak(first, at: 1, end: 25, cut: true)
+        feed.continuation.yield(.speech(.system, .continuing))
+        speak(prefix, at: 25, draft: true)
+        speak(longer, at: 25, draft: true)
+        try await waitUntil("first checkpoint") { model.performance.stats[.completion]?.count == 1 }
+        speak(longer + " as", at: 25, draft: true)
+        try await waitUntil("second checkpoint active") { self.requests.active == 1 }
+        preview(prefix + " deployment before launch.", at: 25)
+        speak(longer + " as part", at: 25, draft: true)
+        try await waitUntil("different suffix invalidates the queued preview") { model.library.record?.segments.last?.text == longer + " as part" }
+        release.set(true)
+        try await waitUntil("old check drained") { self.requests.active == 0 }
+        let final = longer + " as part of the release. How should we evaluate it?"
+        speak(final, at: 25, end: 36)
+        try await waitUntil("final answered") { model.coach.online?.pending == false }
+        XCTAssertEqual(requests.sent.map(\.utterance), [prefix, longer, final].map { first + " " + $0 })
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }

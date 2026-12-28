@@ -109,6 +109,10 @@ final class MeetingGuidance {
     private var audiences = [MeetingTrack: MeetingAudience]()
     private var drafts = [MeetingTrack: MeetingSpokenTurn]()
     private var lastFinal = [MeetingTrack: MeetingSpokenTurn]()
+    // A withdrawn preview must not roll back how far the caller was heard.
+    // This only coalesces rough prefixes. Quiet previews and finals always
+    // reconsider revised wording, even when it is shorter.
+    private var callerProgress = [MeetingTrack: (id: String, words: Int)]()
     private var latest = [MeetingTrack: Request]()
     private var running = [Int: Request]()
     private var queued = [MeetingTrack: Request]()
@@ -131,6 +135,7 @@ final class MeetingGuidance {
         running.removeAll()
         queued.removeAll()
         latest.removeAll()
+        callerProgress.removeAll()
         drafts.removeAll()
         lastFinal.removeAll()
         audiences.removeAll()
@@ -235,11 +240,12 @@ final class MeetingGuidance {
         let prior = old.turn.text.split(whereSeparator: \.isWhitespace)
         let stable = zip(words, prior).prefix(while: ==).count
         let sent = same ? request?.speech.turn.text.split(whereSeparator: \.isWhitespace).count ?? 0 : 0
+        let heard = callerProgress[track].flatMap { $0.id == draft.turn.id ? $0.words : nil } ?? 0
         var candidate = draft
         if !quiet {
             // Appending a new segment repeats the preceding text by
             // construction. Wait for two hypotheses of the same audio.
-            guard old.followingIDs == draft.followingIDs, stable - sent >= 8 else { return }
+            guard old.followingIDs == draft.followingIDs, stable - max(sent, heard) >= 8 else { return }
             // The unstable suffix can already name a different recipient
             // or redirect the conversation. Check it before truncating.
             guard audience.eligible(draft) != nil else { return }
@@ -422,6 +428,13 @@ final class MeetingGuidance {
     }
 
     private func launch(_ request: Request) {
+        let turn = request.speech.turn
+        if let track = turn.track, !turn.final, request.speech.role != .user {
+            let words = turn.text.split(whereSeparator: \.isWhitespace).count
+            if let prior = callerProgress[track], prior.id == turn.id {
+                callerProgress[track] = (turn.id, max(prior.words, words))
+            } else { callerProgress[track] = (turn.id, words) }
+        }
         if let cue, cue.turnID == request.speech.turn.id {
             request.existingCue = (cue.kind, cue.evidence.split(separator: " ").count)
         }
