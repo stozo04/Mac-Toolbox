@@ -96,7 +96,7 @@ final class MeetingGuidance {
 
     weak var coach: MeetingCoach?
     private(set) var cue: Cue?
-    private var lastCue: String?
+    private var lastCue: (text: String, turnID: String)?
     // Local presentation metadata, independent of speech and source storage.
     private var shown = [(id: String, kind: MeetingResponses.Intervention)]()
 
@@ -541,12 +541,15 @@ final class MeetingGuidance {
             return false
         }
         let key = answer.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !newerSpeech(than: speech), speech.turn.id != dismissed, lastCue != key else { return false }
+        // A correction is grounded in a specific claim on this turn. The
+        // same fix can apply again later. Other cues lack that new evidence.
+        let repeated = lastCue?.text == key && (guidance.kind != .correction || lastCue?.turnID == speech.turn.id)
+        guard !newerSpeech(than: speech), speech.turn.id != dismissed, !repeated else { return false }
         let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
         let id = sameCue ? cue?.id ?? request.number : request.number
         cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label,
                   text: answer.text, citedTurns: answer.citedTurns, evidence: speech.decisionText)
-        lastCue = key
+        lastCue = (key, speech.turn.id)
         return true
     }
 

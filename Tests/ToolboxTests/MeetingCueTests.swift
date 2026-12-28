@@ -221,4 +221,45 @@ final class MeetingCueTests: MeetingCoachingTestCase {
         XCTAssertNil(requests.sent.last?.existingCue)
         XCTAssertNil(model.coach.cue)
     }
+
+    func testLaterMistakeCanReceiveTheSameCorrectionAfterSilence() async throws {
+        let model = try await meeting()
+        let mistake = "A stack always removes the oldest item first"
+        let fix = "A stack removes the newest item first."
+        requests.respond = { input in
+            if input.utterance == mistake || input.utterance.hasPrefix("Another example") {
+                return "CORRECT:IDEA|" + mistake + "|" + fix
+            }
+            return "SKIP|"
+        }
+        speak(mistake, at: 1, mic: true, draft: true)
+        speak(mistake + " in", at: 1, mic: true, draft: true)
+        try await waitUntil("first correction") { model.coach.cue?.text == fix }
+        let first = try XCTUnwrap(model.coach.cue)
+        speak(mistake + " in this example.", at: 1, mic: true)
+        try await waitUntil("no further help needed") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(model.coach.cue?.id, first.id)
+        speak("Let us look at the next exercise.", at: 12)
+        try await waitUntil("new exercise considered") { model.performance.stats[.completion]?.count == 3 }
+        XCTAssertNil(model.coach.cue)
+        speak("Another example. " + mistake + ".", at: 20, mic: true)
+        try await waitUntil("later mistake considered") { model.performance.stats[.completion]?.count == 4 }
+        XCTAssertEqual(model.coach.cue?.text, fix)
+        XCTAssertNotEqual(model.coach.cue?.turnID, first.turnID)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 2)
+        model.coach.live?.guidance.dismissCue(first.id)
+        XCTAssertEqual(model.coach.cue?.text, fix)
+    }
+
+    func testClosingStatementCannotRepeatAnUnresolvedQuestionFromThePreviousTurn() async throws {
+        let model = try await meeting()
+        let ask = "Who owns rollback if the release fails?"
+        requests.respond = { _ in "ASK|" + ask }
+        speak("We can ship Friday.", at: 1)
+        try await waitUntil("unresolved question") { model.coach.cue?.text == ask }
+        speak("Thanks, that is all.", at: 5)
+        try await waitUntil("closing statement considered") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertNil(model.coach.cue)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }
