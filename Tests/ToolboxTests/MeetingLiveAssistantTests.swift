@@ -15,17 +15,40 @@ final class MeetingLiveAssistantTests: XCTestCase {
     private let sample = "I spent time observing users at work."
     private let group = MeetingContext(.interview, "Acorn")
 
+    /// Like the server, keeps only the latest response of each lane and refuses a parent it no longer has.
     private final class Channel: Sendable {
+        private struct Lanes {
+            var current = ""
+            var latest = [String: String]()
+            var refusal: String?
+        }
+        private let lanes = Locked(Lanes())
         let outgoing = Locked([String]())
         let closed = Locked(0)
         let incoming: Locked<[String]>
         init(_ messages: [String]) { incoming = Locked(messages) }
 
         var socket: MeetingResponseSocket {
-            .init(send: { [outgoing] text in outgoing.update { $0.append(text) } }, read: { [incoming] in
+            .init(send: { [outgoing, lanes] text in
+                outgoing.update { $0.append(text) }
+                let body = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+                lanes.update {
+                    $0.current = body?["stream_id"] as? String ?? ""
+                    if let parent = body?["previous_response_id"] as? String, !$0.latest.values.contains(parent) {
+                        $0.refusal = #"{"type":"error","error":{"code":"previous_response_not_found"}}"#
+                    }
+                }
+            }, read: { [incoming, lanes] in
+                var refusal: String?
+                lanes.update { refusal = $0.refusal; $0.refusal = nil }
+                if let refusal { return Data(refusal.utf8) }
                 var output: String?
                 incoming.update { if !$0.isEmpty { output = $0.removeFirst() } }
                 guard let output else { throw URLError(.networkConnectionLost) }
+                let event = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+                if let id = (event?["response"] as? [String: Any])?["id"] as? String {
+                    lanes.update { $0.latest[$0.current] = id }
+                }
                 return Data(output.utf8)
             }, close: { [closed] in closed.update { $0 += 1 } })
         }
@@ -140,6 +163,8 @@ final class MeetingLiveAssistantTests: XCTestCase {
             XCTAssertFalse(encoded.contains("What's up"))
         }
         XCTAssertEqual(channel.outgoing.value.count, 4)
+        let lanes = try (1...3).map { try XCTUnwrap(channel.payload($0)["stream_id"] as? String) }
+        XCTAssertEqual(Set(lanes).count, 3)
         try await end(model)
         XCTAssertGreaterThan(channel.closed.value, 0)
         XCTAssertTrue(model.library.record?.segments.contains { $0.text.contains("What's up") } == true)
@@ -263,6 +288,49 @@ final class MeetingLiveAssistantTests: XCTestCase {
         XCTAssertFalse(input.contains("Not for this call."))
         XCTAssertFalse(input.contains("previous_response_id"))
         XCTAssertTrue(model.assistantOn)
+        try await end(model)
+    }
+
+    @MainActor func testRefusedConnectionFallsBackWithoutTurningOffTheAssistant() async throws {
+        for code in ["websocket_connection_limit_reached", "websocket_stream_limit_reached", "invalid_stream_id", "unknown_parameter"] {
+            let channel = Channel([ready, #"{"type":"error","status":400,"error":{"code":"\#(code)"}}"#])
+            let feed = MeetingFixture.Feed.makeStream()
+            defer { feed.continuation.finish() }
+            var attempts = 0
+            let model = try await model(channel, feed) { _, _, update in
+                attempts += 1
+                await update("D1|I listened and made the change.")
+                return 1
+            }
+            try await start(model, feed)
+            say(request, 2, to: feed)
+            try await waitUntil("HTTP recovery from \(code)") { model.coach.online?.pending == false }
+            XCTAssertEqual(attempts, 1, code)
+            XCTAssertTrue(model.assistantOn, code)
+            try await end(model)
+        }
+    }
+
+    @MainActor func testLongMeetingMovesToHTTPBeforeTheServerRefusesAnotherLane() async throws {
+        let turns = MeetingResponseSocket.laneLimit
+        let channel = Channel([ready] + (0..<turns).flatMap { _ in [partial, completed] })
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        var attempts = 0
+        let model = try await model(channel, feed) { _, _, _ in
+            attempts += 1
+            return 1
+        }
+        try await start(model, feed)
+        let live = try XCTUnwrap(model.coach.live)
+        for _ in 0..<turns {
+            _ = try await live.respond(question: request, conversation: [], clarify: false, headers: { _ in }, update: { _ in })
+        }
+        XCTAssertEqual(attempts, 0)
+        XCTAssertEqual(channel.outgoing.value.count, turns + 1)
+        _ = try await live.respond(question: request, conversation: [], clarify: false, headers: { _ in }, update: { _ in })
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(channel.outgoing.value.count, turns + 1)
         try await end(model)
     }
 

@@ -24,6 +24,7 @@ struct MeetingLiveInput: Sendable {
     let parent: String?
     let turn: String?
     let effort: MeetingEffort?
+    var lane: String?
 
     func payload(socket: Bool) throws -> String {
         var input = [[String: String]]()
@@ -39,6 +40,7 @@ struct MeetingLiveInput: Sendable {
             body["type"] = "response.create"
             if let parent { body["previous_response_id"] = parent }
             if turn == nil { body["generate"] = false }
+            if let lane { body["stream_id"] = lane }
         } else {
             body["stream"] = true
         }
@@ -66,6 +68,7 @@ final class MeetingLiveAssistant {
     private var preparation: Task<Void, Never>?
     private var socket: MeetingResponseSocket?
     private var parent: String?
+    private var lanesUsed = 0
     private var prefix = ""
     private var generation = UUID()
     private var activeRequest: UUID?
@@ -126,6 +129,7 @@ final class MeetingLiveAssistant {
             ], stage: .preparation)
             if let channel = plan.openSocket(token: token) {
                 socket = channel
+                lanesUsed = 0
                 do {
                     let result = try await channel.run(warm.payload(socket: true), preparing: true, update: { _ in })
                     try check(id)
@@ -197,11 +201,15 @@ final class MeetingLiveAssistant {
         guard status == .ready else { throw CancellationError() }
         let requestID = UUID()
         if activeRequest != nil { fallback(.unavailable) }
+        if parent != nil {
+            if lanesUsed == MeetingResponseSocket.laneLimit { fallback(.unavailable) } else { lanesUsed += 1 }
+        }
         activeRequest = requestID
         defer { if activeRequest == requestID { activeRequest = nil } }
         let context = conversation.enumerated().map { ["id": "D\(brief.items.count + $0.offset + 1)", "kind": "conversation", "text": $0.element.text] }
         let turn = try MeetingBrief.serialize(["task": clarify ? "clarify" : "answer", "question": question, "recent": context] as [String: Any])
-        let input = MeetingLiveInput(model: model, prefix: prefix, parent: parent, turn: turn, effort: effort)
+        let input = MeetingLiveInput(model: model, prefix: prefix, parent: parent, turn: turn, effort: effort,
+                                     lane: parent.map { _ in "question-\(lanesUsed)" })
         performance.metrics.event("Requested guidance with meeting context", ["wait_ms": MeetingMetrics.elapsed(waiting), "sources": brief.items.count,
             "recent": conversation.count, "clarification": clarify ? 1 : 0, "socket": parent == nil ? 0 : 1], stage: .matching)
         if let channel = socket, parent != nil {

@@ -2,6 +2,8 @@ import Foundation
 
 /// A single authenticated Responses connection for a single approval. The prepared
 /// response stays on this connection. Fork each turn from it, never from an answer.
+/// The server keeps only the latest response of each lane, so a turn on the prepared
+/// response's own lane would evict it. Every turn needs a new lane.
 struct MeetingResponseSocket: Sendable {
     let send: @Sendable (String) async throws -> Void
     let read: @Sendable () async throws -> Data
@@ -24,13 +26,20 @@ struct MeetingResponseSocket: Sendable {
         })
     }
 
+    /// The server refuses a 33rd named lane on one connection.
+    static let laneLimit = 32
+    private static let connectionProblems: Set<String> = [
+        "unsupported_parameter", "unknown_parameter", "websocket_unsupported", "unsupported_websocket", "invalid_stream_id",
+        "websocket_stream_limit_reached", "websocket_connection_limit_reached"
+    ]
+
     struct Result {
         let id: String
         let deltas: Int
     }
 
-    /// Only retry a failed warmup, a closed connection before any answer, or an expired
-    /// parent. Never retry an account, model or quota failure or a partial completion.
+    /// Only retry a failed warmup, a closed or refused connection before any answer, or an
+    /// expired parent. Never retry an account, model or quota failure or a partial completion.
     enum Connection: Error { case unavailable, expired }
 
     func run(_ payload: String, preparing: Bool, update: @escaping @Sendable (String) async -> Void) async throws -> Result {
@@ -72,7 +81,7 @@ struct MeetingResponseSocket: Sendable {
                     if code.contains("auth") || status == 401 || status == 403 {
                         throw MeetingFailure("Reconnect ChatGPT in Settings.", httpStatus: status ?? 401)
                     }
-                    if preparing && ["unsupported_parameter", "websocket_unsupported", "unsupported_websocket", "unknown_parameter"].contains(code) {
+                    if response.deltas == 0 && Self.connectionProblems.contains(code) {
                         throw Connection.unavailable
                     }
                     throw MeetingFailure("ChatGPT couldn’t finish this suggestion.", httpStatus: status)
