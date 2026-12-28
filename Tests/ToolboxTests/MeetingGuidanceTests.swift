@@ -9,7 +9,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         defer { block.set(false) }
         let latest = "What would you do next?"
         requests.respond = { [answer] input in
-            if input.question == latest { return "IDEA|" + answer }
+            if input.utterance == latest { return "IDEA|" + answer }
             try await waitUntil("superseded request") { !block.value }
             return "SKIP|"
         }
@@ -20,7 +20,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak(latest, at: 9, speaker: 2)
         try await waitUntil(timeout: .seconds(1), "newest answer while old requests are stalled") { model.coach.pin?.offset == 9 }
         XCTAssertEqual(requests.peak, 2)
-        XCTAssertEqual(requests.sent.last?.question, latest)
+        XCTAssertEqual(requests.sent.last?.utterance, latest)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
         XCTAssertEqual(model.coach.online?.text, answer)
     }
@@ -29,7 +29,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         let model = try await meeting()
         let reply = Locked(false)
         requests.respond = { [answer, question] input in
-            if input.question != question { return "SKIP|" }
+            if input.utterance != question { return "SKIP|" }
             try await waitUntil("answer to closed exchange") { reply.value }
             return "IDEA|" + answer
         }
@@ -52,7 +52,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak(corrected, at: 9, speaker: 2)
         try await waitUntil("two attributed reports") { model.library.record?.segments.count == 2 }
         speak("How does that affect testing?", at: 15)
-        try await waitUntil("later question") { self.requests.sent.last?.question == "How does that affect testing?" }
+        try await waitUntil("later question") { self.requests.sent.last?.utterance == "How does that affect testing?" }
         XCTAssertEqual(requests.sent.last?.recent.compactMap { $0["text"] }, [quoted, corrected])
     }
 
@@ -70,11 +70,11 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak(actual, at: 9, mic: true)
         speak(later, at: 6)
         speak(request, at: 14, speaker: 2)
-        try await waitUntil("question after echoes") { self.requests.sent.last?.question == request }
+        try await waitUntil("question after echoes") { self.requests.sent.last?.utterance == request }
         let input = try XCTUnwrap(requests.sent.last)
         XCTAssertEqual(input.recent.filter { $0["speaker"] == "You" }.compactMap { $0["text"] }, [actual])
         XCTAssertEqual(input.recent.filter { $0["speaker"] == "Speaker 1" }.compactMap { $0["text"] }, [other, later])
-        XCTAssertFalse(requests.sent.contains { $0.speaker == "You" && $0.question == other })
+        XCTAssertFalse(requests.sent.contains { $0.speaker == "You" && $0.utterance == other })
         XCTAssertEqual(model.library.record?.segments.count, 6)
     }
 
@@ -84,7 +84,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak(spoken, at: 1)
         speak(spoken, at: 1.1, mic: true)
         speak("What about latency?", at: 9)
-        try await waitUntil("follow-up") { self.requests.sent.last?.question == "What about latency?" }
+        try await waitUntil("follow-up") { self.requests.sent.last?.utterance == "What about latency?" }
         let recent = try XCTUnwrap(requests.sent.last).recent
         XCTAssertEqual(recent.compactMap { $0["speaker"] }, ["Speaker 1"])
         XCTAssertFalse(requests.sent.contains { $0.speaker == "You" })
@@ -126,7 +126,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         try await waitUntil("obsolete stream finished") { self.requests.active == 0 }
         XCTAssertNil(model.coach.pin)
         XCTAssertNil(model.coach.online)
-        XCTAssertEqual(requests.sent.map(\.question), [question])
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
     }
 
     func testLegacyAppleCutKeepsItsContinuationAcrossOutOfOrderCallbacks() async throws {
@@ -145,7 +145,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         requests.respond = { [answer] _ in "IDEA|" + answer }
         for signal in signals { feed.continuation.yield(signal) }
         try await waitUntil("only the complete Apple question") { model.coach.online?.pending == false }
-        XCTAssertEqual(requests.sent.map(\.question), [start.text + " " + suffix.text])
+        XCTAssertEqual(requests.sent.map(\.utterance), [start.text + " " + suffix.text])
         XCTAssertEqual(model.coach.online?.text, answer)
         XCTAssertEqual(model.library.record?.segments.map(\.offset), [0, 45])
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
@@ -165,7 +165,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         XCTAssertEqual(activity, .quiet)
         feed.continuation.yield(.speech(.system, activity))
         try await waitUntil("explicit quiet settled Apple speech") { model.coach.online?.pending == false }
-        XCTAssertEqual(requests.sent.map(\.question), [question])
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
     }
 
     func testFinalQuestionPromotesQueuedStatementAheadOfStalledBackgroundWork() async throws {
@@ -173,31 +173,32 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         let stalled = Locked(true)
         defer { stalled.set(false) }
         requests.respond = { [answer] input in
-            if input.speaker == "You" {
+            if input.utterance == "I reviewed the latest update." {
                 try await waitUntil("release background work") { !stalled.value }
                 return "SKIP|"
             }
-            return input.question.hasSuffix("?") ? "IDEA|" + answer : "SKIP|"
+            return input.utterance.hasSuffix("?") ? "IDEA|" + answer : "SKIP|"
         }
-        speak("I reviewed the latest update.", at: 1, mic: true)
+        // Stall the same track so the speculative statement must queue.
+        speak("I reviewed the latest update.", at: 1)
         try await waitUntil("background job active") { self.requests.active == 1 }
         speak("The rollout", at: 4, draft: true)
         preview("The rollout date.", at: 4)
         speak("The rollout date?", at: 4)
         try await waitUntil(timeout: .seconds(1), "question promoted while background work is running") { model.coach.online?.text == self.answer }
-        XCTAssertEqual(requests.sent.last?.question, "The rollout date?")
+        XCTAssertEqual(requests.sent.last?.utterance, "The rollout date?")
         XCTAssertEqual(requests.sent.count, 2)
     }
 
     func testNewQuestionMarkCannotPromoteAnEarlierDecisionToStaySilent() async throws {
         let model = try await meeting()
-        requests.respond = { [answer] input in input.question.hasSuffix("?") ? "IDEA|" + answer : "SKIP|" }
+        requests.respond = { [answer] input in input.utterance.hasSuffix("?") ? "IDEA|" + answer : "SKIP|" }
         speak("The rollout", at: 1, draft: true)
         preview("The rollout date.", at: 1)
         try await waitUntil("statement evaluated") { model.performance.stats[.completion]?.count == 1 }
         speak("The rollout date?", at: 1)
         try await waitUntil(timeout: .seconds(1), "final question evaluated") { model.coach.online?.text == self.answer }
-        XCTAssertEqual(requests.sent.map(\.question), ["The rollout date.", "The rollout date?"])
+        XCTAssertEqual(requests.sent.map(\.utterance), ["The rollout date.", "The rollout date?"])
     }
 
     func testSplitWordDoesNotResurrectDismissedAnswer() async throws {
@@ -235,7 +236,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         for signal in segments.finish(first, track: .system, result: value) { feed.continuation.yield(signal) }
         for signal in segments.finish(second, track: .system, result: empty) { feed.continuation.yield(signal) }
         try await waitUntil(timeout: .seconds(1), "empty continuation settled original Apple speech") { model.coach.online?.pending == false }
-        XCTAssertEqual(requests.sent.map(\.question), [question])
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
         XCTAssertEqual(model.library.record?.segments.count, 1)
     }
 
@@ -260,7 +261,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         defer { release.set(true) }
         let echoed = "I led the migration."
         requests.respond = { input in
-            guard input.question != echoed else { return "SKIP|" }
+            guard input.utterance != echoed else { return "SKIP|" }
             try await waitUntil("resolve echo") { release.value }
             return "CORRECT:D1|" + echoed
         }
@@ -279,7 +280,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
     func testDelayedEchoWithdrawsAVisibleAnswerCitingThatMistakenAttribution() async throws {
         let model = try await meeting()
         let echoed = "I led the migration."
-        requests.respond = { [question] input in input.question == question ? "QUOTE:D1|I led the" : "SKIP|" }
+        requests.respond = { [question] input in input.utterance == question ? "QUOTE:D1|I led the" : "SKIP|" }
         speak(echoed, at: 3.1, end: 4.6, mic: true)
         try await waitUntil("microphone attribution") { model.performance.stats[.completion]?.count == 1 }
         speak(question, at: 6)
@@ -298,14 +299,14 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak("Server-side caching?", at: 6.5, end: 7)
         try await waitUntil(timeout: .seconds(1), "confirmation question") { model.coach.online?.pending == false }
         XCTAssertEqual(requests.sent.last?.recent.first?["text"], "Server-side caching.")
-        XCTAssertEqual(requests.sent.last?.question, "Server-side caching?")
+        XCTAssertEqual(requests.sent.last?.utterance, "Server-side caching?")
     }
 
     func testContinuingMicrophoneTurnCanUseAnInterveningQuestionWithoutLosingItsPin() async throws {
         let model = try await meeting()
         let correction = "Check recall separately from precision."
         requests.respond = { [question, answer] input in
-            if input.question == question { return "IDEA|" + answer }
+            if input.utterance == question { return "IDEA|" + answer }
             if input.recent.last?["text"] == question { return "CORRECT:IDEA|" + correction }
             return "SKIP|"
         }
@@ -341,7 +342,116 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         try await waitUntil("confirmed answer drawn") { model.coach.online?.pending == false }
         XCTAssertEqual(model.library.record?.segments.map(\.text), [finalText, "Yeah."])
         XCTAssertEqual(model.coach.pin?.question, finalText)
-        XCTAssertEqual(requests.sent.map(\.question), [previewText])
+        XCTAssertEqual(requests.sent.map(\.utterance), [previewText])
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testRevisingLaterDraftWordsKeepsTheOriginalCorrectionUntilItIsResolved() async throws {
+        let model = try await meeting()
+        let evidence = "I think precision is the same as recall"
+        let cue = "Precision and recall have different denominators."
+        requests.respond = { input in
+            if input.utterance == evidence { return "CORRECT:IDEA|" + cue }
+            if input.utterance.hasSuffix("my mistake.") { return "SKIP|" }
+            return "HOLD|"
+        }
+        speak(evidence, at: 5, mic: true, draft: true)
+        speak(evidence + " and", at: 5, mic: true, draft: true)
+        try await waitUntil("first correction") { model.coach.cue?.text == cue }
+        let id = try XCTUnwrap(model.coach.cue?.id)
+        let expanded = evidence + " and both can be used interchangeably for every search"
+        speak(expanded, at: 5, mic: true, draft: true)
+        speak(expanded + " evaluation", at: 5, mic: true, draft: true)
+        try await waitUntil("ongoing speech considered") { model.performance.stats[.completion]?.count == 2 }
+        let request = try XCTUnwrap(requests.sent.last)
+        XCTAssertEqual(request.existingCue, "Correction")
+        XCTAssertEqual(request.throughWords, 8)
+        XCTAssertFalse(request.recent.contains { $0["text"] == cue })
+        let revised = evidence + " and both can be reported"
+        speak(revised, at: 5, mic: true, draft: true)
+        try await waitUntil("suffix revised") { model.library.record?.segments.last?.text == revised }
+        XCTAssertEqual(model.coach.cue?.id, id)
+        speak(revised + " for the same project.", at: 5, mic: true)
+        try await waitUntil("final confirms the cue") { model.performance.stats[.completion]?.count == 3 }
+        XCTAssertEqual(model.coach.cue?.id, id)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        speak("Sorry, those are different, my mistake.", at: 17, mic: true)
+        try await waitUntil("correction expired") { model.coach.cue == nil }
+    }
+
+    func testRevisionOfTheOriginalMistakeRetractsItsCueWithoutWaitingForAnAnswer() async throws {
+        let model = try await meeting()
+        let evidence = "I think precision is the same as recall"
+        requests.respond = { _ in "CORRECT:IDEA|Precision and recall have different denominators." }
+        speak(evidence, at: 5, mic: true, draft: true)
+        speak(evidence + " and", at: 5, mic: true, draft: true)
+        try await waitUntil("first correction") { model.coach.cue != nil }
+        let fixed = "I think precision is not the same as recall"
+        speak(fixed, at: 5, mic: true, draft: true)
+        try await waitUntil("original mistake revised") { model.library.record?.segments.last?.text == fixed }
+        XCTAssertNil(model.coach.cue)
+        XCTAssertEqual(requests.sent.count, 1)
+    }
+
+    func testAcknowledgmentCarriesOnlyPriorActionMetadataAndCannotRepeatADismissedCue() async throws {
+        let model = try await meeting()
+        let statement = "We can ship Friday."
+        let ask = "Who owns rollback if the release fails?"
+        requests.respond = { _ in "ASK|" + ask }
+        speak(statement, at: 1)
+        try await waitUntil("unresolved release risk") { model.coach.cue?.text == ask }
+        model.coach.live?.guidance.dismissCue(try XCTUnwrap(model.coach.cue?.id))
+        speak("Thanks, that is all.", at: 5)
+        try await waitUntil("model considered closing statement") { model.performance.stats[.completion]?.count == 2 }
+        let closing = try XCTUnwrap(requests.sent.last)
+        XCTAssertEqual(closing.handled, ["D1": "Ask"])
+        XCTAssertEqual(closing.recent.compactMap { $0["text"] }, [statement])
+        XCTAssertNil(model.coach.cue)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertEqual(model.library.record?.segments.map(\.text), [statement, "Thanks, that is all."])
+    }
+
+    func testIncomingStatementDoesNotWaitForSlowMicrophoneCoaching() async throws {
+        let model = try await meeting()
+        let block = Locked(true)
+        defer { block.set(false) }
+        let statement = "We can ship Friday."
+        requests.respond = { input in
+            if input.speaker == "You" {
+                try await waitUntil("release microphone request") { !block.value }
+                return "REFOCUS:IDEA|Wrap up now."
+            }
+            return "ASK|Who owns rollback?"
+        }
+        speak("The reports need reliable joins.", at: 1, mic: true)
+        try await waitUntil("microphone busy") { self.requests.active == 1 }
+        speak("We can", at: 5, draft: true)
+        preview(statement, at: 5)
+        try await waitUntil(timeout: .seconds(1), "unpunctuated opportunity bypasses slow microphone") { self.requests.sent.last?.utterance == statement }
+        XCTAssertNil(model.coach.cue, "A provisional caller cannot display a cue")
+        speak(statement, at: 5)
+        try await waitUntil("confirmed statement") { model.coach.cue?.text == "Who owns rollback?" }
+        block.set(false)
+        try await waitUntil("microphone drained") { self.requests.active == 0 }
+        XCTAssertEqual(requests.sent.count, 2)
+        XCTAssertEqual(requests.peak, 2)
+        XCTAssertEqual(model.coach.cue?.text, "Who owns rollback?")
+    }
+
+    func testConfirmedQuestionWithLeadingGreetingReusesThePreviewAtACut() async throws {
+        let model = try await meeting()
+        let raw = "Hello! " + question
+        requests.respond = { [answer] _ in "IDEA|" + answer }
+        speak("Hello! How would", at: 1, draft: true)
+        preview(raw, at: 1)
+        try await waitUntil("preview finished") { model.performance.stats[.completion]?.count == 1 }
+        XCTAssertNil(model.coach.pin)
+        speak(raw, at: 1, end: 25, cut: true)
+        feed.continuation.yield(.speech(.system, .quiet))
+        try await waitUntil("confirmed wording") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.library.record?.segments.map(\.text), [raw])
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
+        XCTAssertEqual(model.coach.pin?.question, question)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
 }

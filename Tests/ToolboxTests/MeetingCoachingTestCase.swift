@@ -6,10 +6,13 @@ import XCTest
 class MeetingCoachingTestCase: XCTestCase {
     final class Requests {
         struct Input: Decodable {
-            let question: String
+            let utterance: String
             let speaker: String
             let draft: Bool
             let recent: [[String: String]]
+            let handled: [String: String]?
+            let existingCue: String?
+            let throughWords: Int?
         }
         var sent = [Input]()
         var active = 0

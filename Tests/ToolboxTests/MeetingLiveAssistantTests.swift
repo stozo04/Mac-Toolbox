@@ -97,7 +97,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         let input = try XCTUnwrap(channel.payload(number)["input"] as? [[String: String]])
         let text = try XCTUnwrap(input.last?["content"])
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
-        return try XCTUnwrap(fields["question"] as? String)
+        return try XCTUnwrap(fields["utterance"] as? String)
     }
 
     @MainActor func testSame69WordsOnSilenceBeforeLimitAndWithoutALaterFinal() async throws {
@@ -480,7 +480,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         let input = try XCTUnwrap(frame["input"] as? [[String: String]])
         let content = try XCTUnwrap(input.last?["content"])
         let turn = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
-        let question = try XCTUnwrap(turn["question"] as? String)
+        let question = try XCTUnwrap(turn["utterance"] as? String)
         XCTAssertTrue(question.contains("describe a disagreement? Where the other person turned out to be right?"))
         try await end(model)
         XCTAssertEqual(model.library.record?.segments.count, 5)

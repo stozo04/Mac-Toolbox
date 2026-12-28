@@ -346,15 +346,15 @@ final class MeetingLayoutTests: XCTestCase {
             "In my last project, I worked directly with the people handling schedule changes. " +
             "We made coverage easier to see and let coordinators resolve conflicts without switching tools. " +
             "I’d like to bring that mix of technical work and time with customers to this role."
-        var primed = false
-        var responding = false
         let reminder = "Explain why the customer work led to applying for this particular role."
-        services.stream = { _, headers, update in
+        let decisions = MeetingCoachingTestCase.Requests()
+        decisions.respond = { input in
+            if input.speaker != "You" { return "D1|" + reply }
+            return input.utterance.hasPrefix("I worked directly") ? "REFOCUS:IDEA|" + reminder : "SKIP|"
+        }
+        services.stream = { request, headers, update in
             await headers(1)
-            if !primed { primed = true; await update("READY"); return 1 }
-            await update(responding ? "REFOCUS:IDEA|" + reminder : "D1|" + reply)
-            responding = true
-            return 1
+            return try await decisions.send(request, update: update)
         }
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
@@ -391,6 +391,7 @@ final class MeetingLayoutTests: XCTestCase {
         feed.continuation.yield(.text(.init(track: .microphone, text: "I worked directly with the people handling schedule changes.", final: false, offset: 26)))
         try await waitUntil("filtered transcript") { model.library.record?.segments.count == 6 }
         XCTAssertEqual(model.library.displayedTurns.count, 3)
+        XCTAssertNil(model.coach.cue)
         XCTAssertEqual(model.coach.pin?.visible, true)
         try render(model, dark: true, size: CGSize(width: 1_200, height: 760), name: "Pinned")
         try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Pinned")

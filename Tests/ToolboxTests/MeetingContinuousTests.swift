@@ -13,7 +13,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         try await waitUntil("normal NVIDIA answer") { model.coach.pin?.offset == 5 }
         speak(question, at: 30, end: 54, cut: true)
         try await waitUntil("cut without a later final") { model.coach.pin?.offset == 30 }
-        XCTAssertEqual(requests.sent.map(\.question), Array(repeating: question, count: 3))
+        XCTAssertEqual(requests.sent.map(\.utterance), Array(repeating: question, count: 3))
         XCTAssertEqual(model.coach.online?.text, answer)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 3)
         XCTAssertEqual(model.library.record?.segments.map(\.offset), [1.2, 5, 30])
@@ -33,7 +33,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak("without using", at: 49, draft: true)
         speak(try XCTUnwrap(parts.last), at: 49, end: 53)
         try await waitUntil("one complete answer") { model.coach.online?.pending == false }
-        XCTAssertEqual(requests.sent.map(\.question), [parts.joined(separator: " ")])
+        XCTAssertEqual(requests.sent.map(\.utterance), [parts.joined(separator: " ")])
         XCTAssertEqual(model.coach.pin?.id, model.library.record?.segments.first?.id)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
         XCTAssertEqual(model.library.record?.segments.map(\.text), parts)
@@ -45,12 +45,12 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak("The document index", at: 1, end: 25, cut: true)
         speak("was refreshed yesterday.", at: 25)
         try await waitUntil("statement considered") { self.requests.sent.count == 1 }
-        XCTAssertEqual(requests.sent.first?.question, "The document index was refreshed yesterday.")
+        XCTAssertEqual(requests.sent.first?.utterance, "The document index was refreshed yesterday.")
         XCTAssertNil(model.coach.pin)
         XCTAssertNil(model.coach.cue)
         speak("The next topic is search.", at: 36, end: 60, cut: true)
         speak(question, at: 60, speaker: 2)
-        try await waitUntil("second speaker considered") { self.requests.sent.last?.question == self.question }
+        try await waitUntil("second speaker considered") { self.requests.sent.last?.utterance == self.question }
         let input = try XCTUnwrap(requests.sent.last)
         XCTAssertEqual(input.speaker, "Speaker 2")
         XCTAssertTrue(input.recent.contains { $0["speaker"] == "Speaker 1" && $0["text"]?.contains("topic is search") == true })
@@ -76,11 +76,11 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         model.coach.live?.guidance.dismissCue(cueID)
         speak(phrase + " for ranked results", at: 5, end: 29, cut: true, mic: true)
         speak("but I would check labeled data.", at: 29, mic: true)
-        try await waitUntil("microphone final considered") { self.requests.sent.last?.question.contains("labeled data") == true }
+        try await waitUntil("microphone final considered") { self.requests.sent.last?.utterance.contains("labeled data") == true }
         XCTAssertNil(model.coach.cue)
         XCTAssertEqual(model.coach.online?.text, answer)
         speak("Why that metric?", at: 36, speaker: 2)
-        try await waitUntil("follow-up") { self.requests.sent.last?.question == "Why that metric?" }
+        try await waitUntil("follow-up") { self.requests.sent.last?.utterance == "Why that metric?" }
         let recent = try XCTUnwrap(requests.sent.last).recent.compactMap { $0["text"] }.joined()
         XCTAssertTrue(recent.contains(phrase))
         XCTAssertFalse(recent.contains(answer))
@@ -102,7 +102,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak("for the retrieval step before generation?", at: 25, end: 28)
         try await waitUntil("complete question answered") { model.coach.online?.pending == false }
         let expected = "What should we measure for the retrieval step before generation?"
-        XCTAssertEqual(requests.sent.filter { $0.speaker != "You" }.map(\.question), [expected])
+        XCTAssertEqual(requests.sent.filter { $0.speaker != "You" }.map(\.utterance), [expected])
         XCTAssertEqual(model.coach.pin?.question, expected)
         XCTAssertEqual(model.library.record?.segments.map(\.offset), [1, 25.1, 25.3, 25])
         XCTAssertEqual(model.library.displayedTurns.map(\.offset), [1, 25, 25.3])
@@ -118,7 +118,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         feed.continuation.yield(.speech(.system, .continuing))
         speak("unconfirmed noise", at: 53, cut: true, speaker: nil, draft: true)
         try await waitUntil("the empty decoder result still ends speech") { model.coach.pin?.offset == 29 }
-        XCTAssertEqual(requests.sent.map(\.question), [question, "What is the new budget?"])
+        XCTAssertEqual(requests.sent.map(\.utterance), [question, "What is the new budget?"])
         XCTAssertEqual(model.performance.stats[.opening]?.count, 2)
     }
 
@@ -131,7 +131,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak("Actually the cutoff moved to Wednesday.", at: 1)
         speak("When is the cutoff?", at: 3)
         speak("Robin, when is the cutoff?", at: 5)
-        try await waitUntil("named question") { self.requests.sent.last?.question.hasPrefix("Robin") == true }
+        try await waitUntil("named question") { self.requests.sent.last?.utterance.hasPrefix("Robin") == true }
         let recent = try XCTUnwrap(requests.sent.last).recent
         XCTAssertTrue(recent.contains { $0["text"]?.contains("Wednesday") == true })
         XCTAssertFalse(recent.contains { $0["text"] == "When is the cutoff?" })
@@ -144,7 +144,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
     func testConfirmedPreviewIsReusedButNewQualifierRequiresAnUpdatedDecision() async throws {
         let model = try await meeting()
         requests.respond = { [answer] input in
-            "IDEA|" + (input.question.contains("multilingual") ? "Break down every measure by language." : answer)
+            "IDEA|" + (input.utterance.contains("multilingual") ? "Break down every measure by language." : answer)
         }
         speak("How would", at: 3, draft: true)
         preview(question, at: 3)
@@ -164,7 +164,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak("Specifically for multilingual results?", at: 44)
         try await waitUntil("answer accounts for qualifier") { model.coach.online?.text == "Break down every measure by language." }
         XCTAssertEqual(requests.sent.map(\.draft), [true, true, false])
-        XCTAssertEqual(requests.sent.last?.question, question + " Specifically for multilingual results?")
+        XCTAssertEqual(requests.sent.last?.utterance, question + " Specifically for multilingual results?")
         XCTAssertEqual(model.performance.stats[.opening]?.count, 2)
         XCTAssertEqual(model.coach.pin?.offset, 20)
     }
@@ -228,8 +228,8 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak("", at: time - 0.41, speaker: nil, draft: true, revised: true)
         speak(secret, at: time + 0.3, speaker: nil, revised: true)
         speak(question, at: time + 2, end: time + 4)
-        try await waitUntil("only the newly approved turn") { self.requests.sent.last?.question == self.question }
-        XCTAssertEqual(requests.sent.map(\.question), [question])
+        try await waitUntil("only the newly approved turn") { self.requests.sent.last?.utterance == self.question }
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
         XCTAssertTrue(try XCTUnwrap(requests.sent.last).recent.isEmpty)
         XCTAssertEqual(model.coach.withheld, 1)
         XCTAssertTrue(requests.prefixes.allSatisfy { $0.contains(#""sources":[]"#) })
@@ -250,7 +250,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         try await waitUntil("another prepared session") { model.coach.live?.status == .ready }
         let later = (model.coach.enabledAt - start) / 1_000 + 1
         speak("New session only.", at: later)
-        try await waitUntil("new statement") { self.requests.sent.last?.question == "New session only." }
+        try await waitUntil("new statement") { self.requests.sent.last?.utterance == "New session only." }
         try await pause(for: .milliseconds(650), because: "The old cut's fallback must not fire after reapproval.")
         XCTAssertEqual(requests.sent.count, 1)
         XCTAssertTrue(try XCTUnwrap(requests.sent.first).recent.isEmpty)
@@ -291,7 +291,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         release.set(true)
         try await waitUntil("disconnected") { model.plan.account == nil && self.requests.active == 0 && model.login == nil }
         session.guidance.activity(.quiet, on: .system)
-        XCTAssertEqual(requests.sent.map(\.question), [question])
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
         XCTAssertEqual(session.status, .closed)
         XCTAssertNil(model.coach.pin)
         XCTAssertNil(model.coach.live)
@@ -328,15 +328,15 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak(before, at: time + 0.1, end: time + 2, mic: true, revised: true)
         try await waitUntil("overlapping final recorded") { model.library.record?.segments.last?.final == true }
         speak(question, at: time + 3, end: time + 5, speaker: nil, revised: true)
-        try await waitUntil("new approved turn") { self.requests.sent.last?.question == self.question }
-        XCTAssertEqual(requests.sent.map(\.question), [question])
+        try await waitUntil("new approved turn") { self.requests.sent.last?.utterance == self.question }
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
         XCTAssertTrue(try XCTUnwrap(requests.sent.last).recent.isEmpty)
         XCTAssertEqual(model.coach.withheld, 1)
     }
 
     func testEchoArrivingBeforeEarlierCallAudioCannotReleasePinOrPolluteHistory() async throws {
         let model = try await meeting()
-        requests.respond = { [answer, question] input in input.question == question ? "IDEA|" + answer : "SKIP|" }
+        requests.respond = { [answer, question] input in input.utterance == question ? "IDEA|" + answer : "SKIP|" }
         speak(question, at: 1)
         try await waitUntil("visible answer") { model.coach.pin?.visible == true }
         let remote = "A brief overview of the report follows."
@@ -347,7 +347,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak("Thanks for sharing.", at: 10, end: 11, speaker: 2)
         speak("No.", at: 13, end: 14, speaker: 2)
         speak("What is the next step?", at: 15, speaker: 2)
-        try await waitUntil("next question") { self.requests.sent.last?.question == "What is the next step?" }
+        try await waitUntil("next question") { self.requests.sent.last?.utterance == "What is the next step?" }
         let recent = try XCTUnwrap(requests.sent.last).recent
         XCTAssertEqual(recent.filter { $0["text"] == remote }.compactMap { $0["speaker"] }, ["Speaker 1"])
         XCTAssertTrue(recent.contains { $0["text"] == "No." })
@@ -363,7 +363,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         let last = "Which result will matter most?"
         let tail = "Mention the operating cost."
         requests.stream = { [answer] input, update in
-            if input.question == last {
+            if input.utterance == last {
                 await update("IDEA|" + answer)
                 try await waitUntil("answer dismissed before the last words") { finish.value }
                 await update("IDEA|" + answer + " " + tail)
@@ -391,7 +391,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         try await waitUntil("closed stream") { model.coach.online?.pending == false }
         XCTAssertEqual(requests.sent.count, 3)
         XCTAssertEqual(requests.peak, 2)
-        XCTAssertEqual(requests.sent.last?.question, last)
+        XCTAssertEqual(requests.sent.last?.utterance, last)
         XCTAssertEqual(model.coach.pin?.id, pin.id)
         XCTAssertFalse(try XCTUnwrap(model.coach.pin).visible)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
@@ -472,7 +472,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         try await waitUntil("late speech captured") { model.library.record?.segments.count == 2 }
         release.set(true)
         try await waitUntil("updated decision visible") { model.coach.online?.pending == false }
-        XCTAssertEqual(requests.sent.map(\.question), [followUp, followUp])
+        XCTAssertEqual(requests.sent.map(\.utterance), [followUp, followUp])
         XCTAssertEqual(requests.sent.last?.recent.first?["text"], earlier)
         XCTAssertEqual(model.coach.online?.text, "Cache hits avoid repeated work.")
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)

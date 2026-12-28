@@ -17,7 +17,7 @@ final class MeetingNVIDIAReplayTests: MeetingCoachingTestCase {
         let model = try await meeting()
         let expected = MeetingTopic.normalized(MeetingFixture.technicalQuestion)
         requests.respond = { [answer] input in
-            MeetingTopic.normalized(input.question) == expected ? "IDEA|" + answer : "SKIP|"
+            MeetingTopic.normalized(input.utterance) == expected ? "IDEA|" + answer : "SKIP|"
         }
 
         // Accelerate the replay while preserving timestamps and speech order.
@@ -41,7 +41,7 @@ final class MeetingNVIDIAReplayTests: MeetingCoachingTestCase {
         }
         XCTAssertEqual(model.library.record?.segments.map(\.text), finals.map(\.text))
         XCTAssertEqual(model.library.record?.segments.map(\.offset), finals.map(\.offset))
-        let inputs = requests.sent.map { MeetingTopic.normalized($0.question) }
+        let inputs = requests.sent.map { MeetingTopic.normalized($0.utterance) }
         XCTAssertEqual(inputs.filter { $0 == expected }.count, 1)
         XCTAssertFalse(inputs.contains("yeah"))
         XCTAssertEqual(model.coach.pin?.visible, true)
