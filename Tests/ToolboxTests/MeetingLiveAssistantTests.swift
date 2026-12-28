@@ -85,6 +85,36 @@ final class MeetingLiveAssistantTests: XCTestCase {
                                             offset: offset, speaker: microphone ? nil : 1)))
     }
 
+    @MainActor func testForcedCutKeepsComplete69WordQuestionBeforeYeah() async throws {
+        let question = """
+        Imagine we are designing a retrieval system for a support team that searches policy documents and product manuals across many regions. \
+        Some questions depend on an exact identifier while others use wording that differs from the source. \
+        We have a small set of labeled queries and limited time before launch. \
+        How would you evaluate whether the retriever returns the right documents, separately from the quality of the generated answer?
+        """
+        XCTAssertEqual(question.split(separator: " ").count, 69)
+        let answer = "Measure Recall@K against labeled queries. Check answer grounding separately."
+        let reply = #"{"type":"response.output_text.delta","delta":"IDEA|\#(answer)"}"#
+        let channel = Channel([ready, reply, completed])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed)
+        try await start(model, feed)
+        feed.continuation.yield(.text(.init(track: .system, text: question, final: true, offset: 1, speaker: 1,
+                                             forced: true, quietMS: 340, endOffset: 24.66)))
+        say("Yeah.", 26, to: feed)
+        try await waitUntil("both original segments") { model.library.record?.segments.count == 2 }
+        try await pause(for: .milliseconds(800), because: "A missed cut or a second reply can only be ruled out after the quiet boundary.")
+        XCTAssertEqual(model.library.record?.segments.map(\.text), [question, "Yeah."])
+        XCTAssertEqual(model.library.record?.segments.map(\.speaker), [1, 1])
+        XCTAssertEqual(channel.outgoing.value.count - 1, 1, "One guidance request after preparation")
+        XCTAssertEqual(model.coach.pin?.question, question)
+        XCTAssertEqual(model.coach.pin?.visible, true)
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertEqual(model.performance.stats[.opening]?.count ?? 0, 1)
+        try await end(model)
+    }
+
     @MainActor func testOneWarmupForksEveryQuestionWithRecentSpeechAndNoSavedAnswer() async throws {
         let channel = Channel([ready, partial, completed, idea, completed, followUp, completed])
         let feed = MeetingFixture.Feed.makeStream()
