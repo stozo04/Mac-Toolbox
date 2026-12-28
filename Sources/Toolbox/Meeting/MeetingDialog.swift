@@ -248,6 +248,7 @@ extension MeetingMetrics.Stage {
         case .capture: "Peak frame processing"
         case .audioQueue: "Peak queue delay"
         case .draft: "Speech start to first draft"
+        case .preview: "Speech pause to full-context draft"
         case .endpoint: "Speech end to transcript"
         case .transcription: "Final speech recognition"
         case .speaker: "Speaker processing per turn"
@@ -265,8 +266,9 @@ extension MeetingMetrics.Stage {
         case .headers: "ChatGPT response headers"
         case .firstText: "ChatGPT first text"
         case .opening: "ChatGPT opening"
-        case .completion: "ChatGPT complete"
+        case .completion: "ChatGPT response received"
         case .cloudEndToEnd: "Speech end to ChatGPT opening"
+        case .cloudFinished: "Speech end to complete guidance"
         case .saving: "Save and verify"
         case .calendar: "Calendar operation"
         }

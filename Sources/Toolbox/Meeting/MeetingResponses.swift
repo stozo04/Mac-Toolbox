@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -59,7 +60,7 @@ struct MeetingStream {
             let response = event["response"] as? [String: Any]
             let reason = (response?["error"] ?? event["error"]) as? [String: Any]
             if let code = (reason?["code"] ?? event["code"]) as? String, code.hasPrefix("subscription_sharing_usage") {
-                throw MeetingFailure("ChatGPT plan usage is unavailable. Check Manage usage.")
+                throw MeetingFailure("ChatGPT plan usage is unavailable. Check Manage usage.", httpStatus: 429)
             }
             throw MeetingFailure("ChatGPT stopped before completing its answer.")
         default: break
@@ -242,5 +243,178 @@ enum MeetingResponses {
             if stream.complete { return stream.deltas }
         }
         throw MeetingFailure("The reply stream was interrupted. Ask again when connected.")
+    }
+}
+
+extension MeetingResponses {
+    enum Intervention: String {
+        case answer = "Answer", correction = "Correction", refocus = "Wrap up", recall = "Prior decision", ask = "Ask"
+    }
+
+    struct Guidance {
+        let kind: Intervention
+        let value: MeetingSuggestion
+        var source: String?
+        var replacesWrapUp = false
+    }
+
+    /// Interpret the decision and its evidence in one pass. Never display a tag,
+    /// a partial question, a tentative attribution or a model's explanation of a skip.
+    static func live(_ text: String, sources: [MeetingExcerpt], complete: Bool, utterance: String = "", throughWords: Int = 0) -> Guidance? {
+        let parts = text.split(separator: "|", omittingEmptySubsequences: false)
+        guard let first = parts.first, let last = parts.last else { return nil }
+        let tag = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = last.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tag.hasPrefix("CORRECT:") {
+            // A correction must point to this speaker's current words, never
+            // a prior utterance or the model's guess about an unfinished claim.
+            guard complete, parts.count == 3 else { return nil }
+            let claim = MeetingSpokenTurn.wording(String(parts[1]))
+            let words = MeetingSpokenTurn.wording(utterance)
+            // A visible cue already covers the prefix, regardless of its kind.
+            let newWords = words.split(separator: " ").dropFirst(throughWords).joined(separator: " ")
+            guard (2...16).contains(claim.split(separator: " ").count),
+                  (" " + newWords + " ").contains(" " + claim + " "),
+                  !(" " + words + " ").contains(" " + MeetingSpokenTurn.wording(body) + " ") else { return nil }
+        } else if parts.count != 2 { return nil }
+        guard !body.isEmpty, body.count <= 600, body.split(whereSeparator: \.isWhitespace).count <= 70 else { return nil }
+        let short = body.count <= 200 && !body.contains(where: \.isNewline) && body.split(whereSeparator: \.isWhitespace).count <= 32
+        if tag == "ASK" {
+            let words = Set(MeetingTopic.normalized(body).split(separator: " "))
+            guard complete, short, words.isDisjoint(with: ["i", "my", "mine", "me", "we", "us", "our", "ours"]), let value = clarification(text) else { return nil }
+            return Guidance(kind: .ask, value: value)
+        }
+        let fields = tag.split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...2).contains(fields.count), let evidence = fields.last else { return nil }
+        if fields.first == "QUOTE", fields.count == 2 {
+            guard complete, let source = sources.enumerated().first(where: { "D\($0.offset + 1)" == evidence })?.element,
+                  let sentence = source.quotation(startingWith: body) else { return nil }
+            let value = MeetingSuggestion(text: sentence, origin: "ChatGPT draft · " + source.label, citedTurns: [source.speech?.segmentIDs.first].compactMap { $0 })
+            return Guidance(kind: .answer, value: value, source: source.label)
+        }
+        let kind: Intervention
+        switch fields.count == 1 ? "ANSWER" : fields[0] {
+        case "ANSWER": kind = .answer
+        case "CORRECT": kind = .correction
+        case "REFOCUS", "REPLACE": kind = .refocus
+        case "RECALL": kind = .recall
+        default: return nil
+        }
+        guard kind == .answer || (complete && short) else { return nil }
+        if evidence == "IDEA" {
+            guard kind != .recall, complete || body.contains(where: \.isWhitespace),
+                  let value = parse("IDEA|" + body, facts: [], engine: "ChatGPT"), !value.abstained,
+                  !body.contains(where: { "%‰$£€¥".contains($0) }), !unsupportedClaim(body, in: []) else { return nil }
+            return Guidance(kind: kind, value: value, replacesWrapUp: fields.first == "REPLACE")
+        }
+        // Never paint a partial attribution. A later digit, negation or
+        // personal claim could invalidate the entire sourced sentence.
+        guard complete else { return nil }
+        let ids = evidence.split(separator: ",", omittingEmptySubsequences: false)
+        let citations = ids.compactMap { id in sources.enumerated().first { "D\($0.offset + 1)" == id }?.element }
+        guard (1...4).contains(ids.count), citations.count == ids.count, citations.allSatisfy({ $0.kind != .practice }),
+              var value = parse(String(evidence) + "|" + body, facts: [], engine: "ChatGPT", drafts: sources), !value.abstained else { return nil }
+        let words = MeetingTopic.normalized(body)
+        let personal = !Set(words.split(separator: " ")).isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your", "yours"])
+        if (personal || unsupportedClaim(body, in: citations)) && !citations.contains(where: { $0.verifies(body) }) { return nil }
+        if body.contains(where: \.isNumber) {
+            let cited = citations.map(\.evidenceText).joined(separator: " ")
+            guard quantities(in: body).isSubset(of: quantities(in: cited)) else { return nil }
+        }
+        value.citedTurns = citations.compactMap { $0.speech?.segmentIDs.first }
+        return Guidance(kind: kind, value: value, source: citations.map(\.label).joined(separator: " · "), replacesWrapUp: fields.first == "REPLACE")
+    }
+
+    /// Keep the sign, decimal and attached unit together. A date or a
+    /// speaker number in a transcript header is not a measurement.
+    private static func quantities(in text: String) -> Set<Substring> {
+        Set(text.matches(of: #/[+\-−]?[$€£¥]?\p{N}+(?:[.,]\p{N}+)*(?:[%‰]|\p{L}+)?/#).map(\.output))
+    }
+
+    /// An omitted subject ("Led the project") must not bypass the rule for
+    /// first-person claims. Use the local English lemmatizer to reject a
+    /// past-tense opening verb or an unsupported person's name. This is an
+    /// output safeguard only. It never decides which speech goes to ChatGPT.
+    private static func unsupportedClaim(_ body: String, in citations: [MeetingExcerpt]) -> Bool {
+        let tagger = NLTagger(tagSchemes: [.lemma, .lexicalClass, .nameType])
+        tagger.string = body
+        let range = body.startIndex..<body.endIndex
+        tagger.setLanguage(.english, range: range)
+        var unsupported = false
+        var sentence: String.Index?
+        var introductory = true
+        tagger.enumerateTags(in: range, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace, .omitPunctuation]) { tag, word in
+            let start = word.lowerBound
+            guard let lemma = tagger.tag(at: start, unit: .word, scheme: .lemma).0?.rawValue else { return true }
+            let token = body[word].lowercased()
+            let beginning = tagger.tokenRange(at: start, unit: .sentence).lowerBound
+            if sentence != beginning { sentence = beginning; introductory = true }
+            defer { if tag != .adverb { introductory = false } }
+            if tag == .verb, introductory,
+               !token.hasSuffix("ing"), lemma.lowercased() != token {
+                unsupported = true
+            } else if lemma.first?.isUppercase == true {
+                // Common nouns such as "Recall" can also receive a name tag.
+                // Require agreement with the lemmatizer's proper-name casing.
+                let name = tagger.tag(at: start, unit: .word, scheme: .nameType).0
+                if name == .personalName || name == .organizationName {
+                    unsupported = !citations.contains { MeetingTopic.normalized($0.evidenceText).split(separator: " ").contains(Substring(token)) }
+                }
+            }
+            return !unsupported
+        }
+        return unsupported
+    }
+}
+
+private extension MeetingExcerpt {
+    var evidenceText: String {
+        switch kind {
+        case .notes, .summary, .transcript:
+            var lines = text.split(separator: "\n")[...]
+            if let date = lines.first, date.wholeMatch(of: #/\d{4}-\d{2}-\d{2}/#) != nil { lines = lines.dropFirst() }
+            if kind != .transcript { return lines.joined(separator: " ") }
+            return lines.map { line in
+                line.firstIndex(of: ":").map { line[line.index(after: $0)...] } ?? line
+            }.joined(separator: " ")
+        default: return text
+        }
+    }
+
+    /// Only a reviewed fact or the listener's actual speech can support a
+    /// personal claim. Match whole sentences, including negations and numbers.
+    var verifiedSentences: [String] {
+        guard kind == .fact || speech?.user == true else { return [] }
+        var sentences = [String]()
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
+            if let sentence { sentences.append(sentence.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        return sentences
+    }
+
+    func verifies(_ body: String) -> Bool {
+        let sentences = verifiedSentences
+        for start in sentences.indices {
+            var candidate = ""
+            for part in sentences[start...] {
+                if !candidate.isEmpty { candidate += " " }
+                candidate += part
+                if candidate == body { return true }
+                if candidate.count >= body.count { break }
+            }
+        }
+        return false
+    }
+
+    /// The model can select a sentence by its opening. Only original text is
+    /// displayed and an ambiguous choice provides no intervention.
+    func quotation(startingWith opening: String) -> String? {
+        let prefix = opening.split(whereSeparator: \.isWhitespace)
+        guard (2...8).contains(prefix.count) else { return nil }
+        let matches = verifiedSentences.filter {
+            let words = $0.split(whereSeparator: \.isWhitespace)
+            return words.starts(with: prefix) && words.count <= 32
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 }

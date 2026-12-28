@@ -4,6 +4,9 @@ enum MeetingSignal: Sendable {
     case waitingForAudio
     case ready(Double, microphoneID: String? = nil)
     case text(MeetingUtterance)
+    case speech(MeetingTrack, Activity)
+    case previewFailed(Int)
+    enum Activity { case continuing, quiet }
     case levels(Float, Float)
     case health(Health)
     case waitForModel(Int)
@@ -76,9 +79,7 @@ actor MeetingRun: MeetingRunning {
             let output = output
             for track in tracks {
                 try Task.checkCancellation()
-                apple[track] = try await MeetingAppleSpeech.make(track: track, sink: { turn in
-                    await output(.text(turn))
-                }, failed: { [weak self] error in
+                apple[track] = try await MeetingAppleSpeech.make(track: track, sink: output, failed: { [weak self] error in
                     Task { await self?.interrupt(error) }
                 })
             }
@@ -168,7 +169,7 @@ actor MeetingRun: MeetingRunning {
             lastLevel = now
         }
         if let nvidia {
-            if let turn = try await nvidia.consume(frame, started: started) { await output(.text(turn)) }
+            if let signal = try await nvidia.consume(frame, started: started) { await output(signal) }
         } else if let reader = apple[frame.source] { try await reader.push(frame) }
         health.peakProcessing = max(health.peakProcessing, MeetingMetrics.elapsed(now))
         if now - lastHealth >= 10_000 {

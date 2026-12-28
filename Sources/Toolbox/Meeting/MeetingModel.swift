@@ -131,6 +131,7 @@ final class MeetingModel {
     private var warmTask: Task<Void, Never>?
     private var generation = UUID()
     private var lastDraft = [MeetingTrack: Double]()
+    private var speechWindow = MeetingSpeechWindow()
     private var tentative = [MeetingTrack: String]()
     private var turns = 0
     private var assistantOffTurns = 0
@@ -500,6 +501,7 @@ extension MeetingModel {
         let resuming = session.parts > 0
         partStart = MeetingMetrics.now
         lastDraft = [:]
+        speechWindow = MeetingSpeechWindow()
         tentative = [:]
         notice = nil
         phase = .starting
@@ -659,6 +661,11 @@ extension MeetingModel {
             performance.record(resuming ? .resume : .startup, startup)
             performance.metrics.event(resuming ? "Audio input resumed" : "Audio input started", ["elapsed_ms": startup, "part": session.parts], stage: resuming ? .resume : .startup)
         case .text(let turn): accept(turn)
+        case .previewFailed(let code):
+            performance.metrics.event("Couldn’t preview speech", ["code": code], stage: .transcription,
+                                      level: .warning, error: MeetingSpeechError(errorCode: code))
+        case .speech(let track, let activity):
+            if phase == .live { speechWindow.activity(activity, on: track, model: self) }
         case .levels(let microphone, let call):
             micLevel = microphone
             callLevel = call
@@ -689,15 +696,24 @@ extension MeetingModel {
     private func accept(_ input: MeetingUtterance) {
         guard !checking, session.start > 0, phase == .live || phase == .pausing || phase == .stopping else { return }
         let before = MeetingMetrics.now
-        let turn = session.adjusted(input)
+        var turn = session.adjusted(input)
         let started = session.start - session.offset * 1_000
+        if turn.speechEnd == nil, let end = turn.endOffset { turn.speechEnd = started + end * 1_000 }
         let completed = library.receive(turn, spokenAt: session.wallStart.addingTimeInterval(input.offset))
+        let speaking = lastDraft[.microphone] != nil || micLevel >= MeetingAudioLevels.threshold
+        if phase == .live { speechWindow.receive(turn, segment: completed, session: session, model: self, speaking: speaking) }
         guard !turn.text.isEmpty else {
             lastDraft[turn.track] = nil
             tentative[turn.track] = nil
             return
         }
         if !turn.final {
+            if turn.preview, let end = turn.speechEnd {
+                let lag = MeetingMetrics.elapsed(end)
+                performance.record(.preview, lag, warnAbove: 250)
+                performance.metrics.event("Provisional full-context words", ["asr_ms": turn.recognitionMS ?? -1,
+                    "from_speech_ms": lag, "mic": turn.track == .microphone ? 1 : 0], stage: .preview)
+            }
             if lastDraft[turn.track] == nil {
                 lastDraft[turn.track] = before
                 performance.record(.draft, MeetingMetrics.elapsed(started + turn.offset * 1_000))
@@ -709,39 +725,21 @@ extension MeetingModel {
         }
         turns += 1
         if turn.overlap { uncertain += 1 }
-        if let ms = turn.recognitionMS { performance.record(.transcription, ms, warnAbove: 300) }
-        if let ms = turn.speakerMS { performance.record(.speaker, ms) }
-        if let end = turn.speechEnd { performance.record(.endpoint, MeetingMetrics.elapsed(end), warnAbove: 800) }
-        let same = tentative[turn.track].map { $0 == MeetingTopic.detect(turn.text)?.rawValue }
-        performance.metrics.event("Final transcript turn", [
-            "turn": turns, "mic": turn.track == .microphone ? 1 : 0, "label": turn.speaker == nil ? 0 : 1,
-            "words": turn.text.split(whereSeparator: \.isWhitespace).count, "short_reply": completed?.isShortReply == true ? 1 : 0,
-            "overlap": turn.overlap ? 1 : 0, "forced_cut": turn.forced ? 1 : 0, "quiet_ms": turn.quietMS ?? -1,
-            "asr_ms": turn.recognitionMS ?? -1, "speaker_ms": turn.speakerMS ?? -1,
-            "draft_to_final_ms": lastDraft[turn.track].map(MeetingMetrics.elapsed) ?? -1,
-            "from_speech_ms": turn.speechEnd.map(MeetingMetrics.elapsed) ?? -1, "topic_stable": same.map { $0 ? 1 : 0 } ?? -1
-        ], stage: .transcription)
+        performance.recordFinal(turn, number: turns, short: completed?.isShortReply == true,
+                                lastDraft: lastDraft[turn.track], tentative: tentative[turn.track])
         lastDraft[turn.track] = nil
         tentative[turn.track] = nil
-        guard phase == .live, var completed else { return }
-        // A revised start must never move pre-approval speech into the approved interval.
-        completed.offset = min(turn.offset, completed.offset)
-        if usingCall, !practice, library.settings.microphone, !turn.forced || turn.track == .microphone,
-           started + completed.offset * 1_000 >= coach.enabledAt {
-            let speaking = lastDraft[.microphone] != nil || micLevel >= MeetingAudioLevels.threshold
-            let end = turn.speechEnd.map { ($0 - started) / 1_000 } ?? turn.endOffset
-            coach.observeReply(completed, end: end, speaking: speaking)
+        if phase == .live, turn.track == (usingCall ? .system : .microphone), !assistantOn { assistantOffTurns += 1 }
+    }
+
+    func rehearse(_ speech: MeetingSpokenTurn, speaking: Bool) {
+        guard phase == .live, coach.automatic, coach.live == nil, !coach.mode.onlineEnabled else { return }
+        if speech.role != .unknown {
+            coach.observeReply(speech.turn, end: speech.end, speaking: speech.role == .caller && speaking)
         }
-        if usingCall, turn.track == .microphone, !turn.forced, coach.automatic, phase == .live, started + completed.offset * 1_000 >= coach.enabledAt {
-            coach.live?.remember(completed)
-        }
-        guard !turn.forced, turn.track == (usingCall ? .system : .microphone) else { return }
-        guard coach.automatic, !coach.mode.onlineEnabled || coach.live != nil else { assistantOffTurns += 1; return }
-        guard !completed.isShortReply else { return }
-        // Apple reports a time on the meeting clock. NVIDIA reports the same instant on the uptime clock.
-        let speechEnd = turn.speechEnd ?? turn.endOffset.map { started + $0 * 1_000 }
-        coach.autoSuggest(completed, name: library.settings.name, invite: invite, profile: sources.facts,
-                          speechEnd: speechEnd, started: started, group: requiresName,
+        guard !speech.turn.isShortReply else { return }
+        coach.autoSuggest(speech.turn, name: library.settings.name, invite: invite, profile: sources.facts,
+                          speechEnd: speech.speechEnd, started: session.start - session.offset * 1_000, group: requiresName,
                           microphoneOnly: !usingCall, speakerNames: library.record?.speakerNames ?? [:])
     }
 }

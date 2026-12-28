@@ -1,7 +1,7 @@
 import AVFoundation
 import Speech
 
-typealias MeetingSpeechSink = @Sendable (MeetingUtterance) async -> Void
+typealias MeetingSpeechSink = MeetingRun.Output
 
 protocol MeetingAppleInput: AnyObject {
     func push(_ frame: MeetingAudioFrame) async throws
@@ -53,12 +53,16 @@ private final class MeetingAppleAnalyzer: MeetingAppleInput {
 
     init(locale: Locale, track: MeetingTrack, sink: @escaping MeetingSpeechSink,
          failed: @escaping @Sendable (Error) -> Void) async throws {
-        let transcriber = Speech.SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
+        let transcriber = Speech.SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
+        // Let Apple's local detector disambiguate a long quiet gap. Without
+        // it a final can wait for the next utterance on the same track.
+        let detector = SpeechDetector(detectionOptions: .init(sensitivityLevel: .medium), reportResults: false)
+        let modules: [any SpeechModule] = [transcriber, detector]
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules),
               format.sampleRate == 16_000, format.channelCount == 1, format.commonFormat == .pcmFormatInt16 else {
             throw MeetingFailure("The English Apple Speech model is unavailable. Choose another speech engine.")
         }
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let analyzer = SpeechAnalyzer(modules: modules)
         try await analyzer.prepareToAnalyze(in: format)
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(150))
         try await analyzer.start(inputSequence: stream)
@@ -72,9 +76,12 @@ private final class MeetingAppleAnalyzer: MeetingAppleInput {
                     let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
                     let offset = result.range.start.seconds
                     guard offset.isFinite else { continue }
-                    let end = result.range.end.seconds
-                    await sink(MeetingUtterance(track: track, text: text, final: result.isFinal, offset: max(0, offset),
-                                                 endOffset: end.isFinite ? end : nil, revisesStart: true))
+                    // Apple may finalize an entire quiet interval at the next
+                    // utterance. Only the spoken words belong to this answer.
+                    let lastWord = result.isFinal ? result.text.runs.compactMap(\.audioTimeRange).last?.end.seconds : nil
+                    let end = lastWord.flatMap { $0.isFinite && $0 >= offset ? $0 : nil } ?? result.range.end.seconds
+                    await sink(.text(.init(track: track, text: text, final: result.isFinal, offset: max(0, offset),
+                                           endOffset: end.isFinite ? end : nil, revisesStart: true)))
                 }
             } catch {
                 if !Task.isCancelled { failed(error) }
@@ -106,6 +113,68 @@ private final class MeetingAppleAnalyzer: MeetingAppleInput {
 }
 #endif
 
+/// Legacy Apple requests can finalize in either order across their 45-second
+/// limit. Keep the cut and its next acoustic event with the request they belong
+/// to. Drafts still arrive immediately and only completed rows wait for order.
+struct MeetingAppleSegments {
+    static let quietFrames = 24
+    private struct Part {
+        let id: UUID
+        let offset: Double
+        var done = false
+        var result: MeetingUtterance?
+        var quietAtCut: Int?
+        var voicedEnd: Double?
+        var activity: MeetingSignal.Activity?
+    }
+
+    private var parts = [Part]()
+    private var waiting: UUID?
+
+    mutating func start(_ id: UUID, offset: Double) { parts.append(Part(id: id, offset: offset)) }
+
+    mutating func cut(_ id: UUID, frame: Int, quiet: Int) {
+        guard let index = parts.firstIndex(where: { $0.id == id }) else { return }
+        parts[index].quietAtCut = quiet * 20
+        parts[index].voicedEnd = Double(frame - quiet) / 50
+        waiting = id
+    }
+
+    mutating func activity(quiet: Int) -> MeetingSignal.Activity? {
+        guard let id = waiting, quiet == 0 || quiet >= Self.quietFrames else { return nil }
+        waiting = nil
+        let event: MeetingSignal.Activity = quiet == 0 ? .continuing : .quiet
+        guard let index = parts.firstIndex(where: { $0.id == id }) else { return event }
+        parts[index].activity = event
+        return nil
+    }
+
+    mutating func finish(_ id: UUID, track: MeetingTrack, result: MeetingUtterance?) -> [MeetingSignal] {
+        guard let index = parts.firstIndex(where: { $0.id == id }) else { return [] }
+        parts[index].result = result
+        parts[index].done = true
+        var signals = [MeetingSignal]()
+        while let next = parts.first, next.done {
+            parts.removeFirst()
+            guard var turn = next.result, !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                // An empty final and a no-speech result both retract only this
+                // request's provisional row. Quiet also settles an earlier cut.
+                signals.append(.text(.init(track: track, text: "", final: true, offset: next.offset)))
+                signals.append(.speech(track, .quiet))
+                continue
+            }
+            if let quiet = next.quietAtCut {
+                turn.forced = true
+                turn.quietMS = quiet
+                turn.endOffset = next.voicedEnd
+            }
+            signals.append(.text(turn))
+            if let activity = next.activity { signals.append(.speech(track, activity)) }
+        }
+        return signals
+    }
+}
+
 /// Older systems must explicitly support offline recognition. No automatic switch to Apple's servers.
 @MainActor
 private final class MeetingAppleLegacy: MeetingAppleInput {
@@ -120,6 +189,7 @@ private final class MeetingAppleLegacy: MeetingAppleInput {
     private var failure: Error?
     private var first = 0
     private var quiet = 0
+    private var segments = MeetingAppleSegments()
     private var active: UUID?
     private var waiter: CheckedContinuation<Void, Never>?
 
@@ -138,12 +208,14 @@ private final class MeetingAppleLegacy: MeetingAppleInput {
     func push(_ frame: MeetingAudioFrame) async throws {
         guard !finishing else { return }
         quiet = frame.level < 0.002 ? quiet + 1 : 0
+        if let activity = segments.activity(quiet: quiet) { await sink(.speech(track, activity)) }
         if request == nil {
             guard quiet == 0 else { return }
             start(frame.number)
         }
         request?.append(try MeetingAppleSpeech.pcm(frame, format: format))
-        if quiet >= 24 || frame.number - first >= 2_250 {
+        if quiet >= MeetingAppleSegments.quietFrames || frame.number - first >= 2_250 {
+            if quiet < MeetingAppleSegments.quietFrames, let active { segments.cut(active, frame: frame.number, quiet: quiet) }
             request?.endAudio()
             request = nil
             active = nil
@@ -158,6 +230,8 @@ private final class MeetingAppleLegacy: MeetingAppleInput {
         let id = UUID()
         first = number
         active = id
+        let offset = Double(number - 1) / 50
+        segments.start(id, offset: offset)
         self.request = request
         running[id] = recognizer.recognitionTask(with: request) { [weak self] result, error in
             let final = result?.isFinal == true
@@ -165,9 +239,12 @@ private final class MeetingAppleLegacy: MeetingAppleInput {
             let duration = result?.bestTranscription.segments.last.map { $0.timestamp + $0.duration }
             Task { @MainActor in
                 guard let self, self.running[id] != nil else { return }
-                if let text, final || self.active == id {
-                    let offset = Double(number - 1) / 50
-                    await self.sink(.init(track: self.track, text: text, final: final, offset: offset, endOffset: duration.map { offset + $0 }))
+                let turn = text.map { MeetingUtterance(track: self.track, text: $0, final: final, offset: offset, endOffset: duration.map { offset + $0 }) }
+                if final || error != nil {
+                    let signals = self.segments.finish(id, track: self.track, result: final ? turn : nil)
+                    for signal in signals { await self.sink(signal) }
+                } else if let turn, self.active == id {
+                    await self.sink(.text(turn))
                 }
                 if let error, (error as NSError).code != 1110 {
                     self.failure = error

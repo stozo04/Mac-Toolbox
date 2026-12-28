@@ -45,20 +45,22 @@ final class MeetingCompact: NSObject, NSWindowDelegate {
     }
 }
 
-private struct MeetingCompactBody: View {
+struct MeetingCompactBody: View {
     @Environment(MeetingModel.self) private var model
     @Environment(AppState.self) private var state
 
     var body: some View {
         @Bindable var library = model.library
-        VStack(spacing: 10) {
+        let together = !library.settings.hideCompact && model.coach.cue != nil && model.coach.pin?.visible == true
+        VStack(spacing: together ? 6 : 10) {
             HStack {
                 if model.running { MeetingTimer() } else { Text("Meeting").font(.headline) }
                 Spacer()
                 Toggle("Hide answers", isOn: $library.settings.hideCompact).toggleStyle(.button)
                 Button { model.compact?.expand() } label: { Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right") }
             }
-            MeetingNotes(padding: 12).frame(minHeight: 75, maxHeight: library.settings.hideCompact ? .infinity : 125)
+            MeetingNotes(padding: together ? 8 : 12)
+                .frame(minHeight: 75, maxHeight: library.settings.hideCompact ? .infinity : together ? 75 : 125)
             if !library.settings.hideCompact {
                 MeetingCoachView(small: true, compact: true)
             }
@@ -76,6 +78,9 @@ private struct MeetingCompactBody: View {
                     Button("Expand to start") { model.compact?.expand() }
                 }
             }
-        }.padding(12).background(Theme.background).preferredColorScheme(state.isDark ? .dark : .light)
+        }
+        .padding(together ? 8 : 12)
+        .frame(idealWidth: 370, idealHeight: 365)
+        .background(Theme.background).preferredColorScheme(state.isDark ? .dark : .light)
     }
 }

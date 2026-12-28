@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -39,7 +40,9 @@ void createModel(const char *path, bool streaming, Model **out) {
     nemo_speech_asr_model_config model{};
     model.size = sizeof(model);
     model.path = path;
-    nemo_speech_asr_streaming_config chunk{sizeof(chunk), .16f, 1.92f, 1.92f, 6};
+    // One right-context frame gives the streaming model a 160 ms step. The
+    // independent full-context decoder still owns every saved word.
+    nemo_speech_asr_streaming_config chunk{sizeof(chunk), .16f, 1.92f, 1.92f, 1};
     nemo_speech_asr_recognizer_config config{};
     config.size = sizeof(config);
     config.backend = &backend;
@@ -102,12 +105,29 @@ static_assert([] {
         && input.voiced(.002, 4 * second + 2, false);
 }(), "Steady background must not hold a phrase open or mask later quiet speech.");
 
+// Keep the cap independent of the acoustics. Report speech resuming after
+// a cut even if the next stream hasn't decoded a word yet.
+enum Signal { none, draftText, segment, continuation, quietAfterCut, previewText, previewFailed };
+constexpr Signal activity(bool speaking, int64_t quiet) {
+    return speaking ? continuation : quiet >= trailingQuiet ? quietAfterCut : none;
+}
+
+constexpr bool forced(size_t samples, int64_t quiet) {
+    return samples >= utteranceLimit && quiet < trailingQuiet;
+}
+
+static_assert(!forced(utteranceLimit - frame, 0) && forced(utteranceLimit, 0)
+    && forced(utteranceLimit, trailingQuiet - frame) && !forced(utteranceLimit, trailingQuiet)
+    && activity(false, trailingQuiet - frame) == none && activity(false, trailingQuiet) == quietAfterCut
+    && activity(true, 0) == continuation, "A cut must not end speech or lose the following quiet.");
+
 struct Track {
     std::vector<float> samples;
     std::string draft, output;
     int64_t received = 0, lastVoice = 0;
     InputFloor floor;
     int active = 0;
+    bool afterCut = false, previewing = false;
     Stream *stream = nullptr;
 
     void collect() {
@@ -126,6 +146,7 @@ struct Track {
         samples.clear();
         draft.clear();
         active = 0;
+        previewing = false;
     }
 };
 
@@ -202,7 +223,18 @@ struct Engine {
         }
     }
 
-    const char *push(int index, const float *input, int64_t *stats) {
+    std::string recognize(const Track &t, nemo_speech_asr_recognition_options options) {
+        options.interim_results = false;
+        options.enable_word_time_offsets = true;
+        Result *raw = nullptr;
+        const auto status = nemo_speech_asr_recognize_f32(finalizer, &options, t.samples.data(), t.samples.size(), rate, &raw);
+        std::unique_ptr<Result, decltype(&nemo_speech_asr_result_destroy)> result(raw, nemo_speech_asr_result_destroy);
+        check(status);
+        const char *full = raw ? nemo_speech_asr_result_transcript(raw, 0) : nullptr;
+        return full && *full ? formatted(raw, full) : "";
+    }
+
+    const char *push(int index, const float *input, int64_t *stats, bool allowPreview) {
         auto &t = tracks[index];
         const bool flush = !input;
         if (index == 1 && voices) {
@@ -230,6 +262,15 @@ struct Engine {
                 check(nemo_speech_asr_streaming_recognize(draft, &options, &t.stream));
                 size = t.samples.size();
                 t.output.clear();
+                // Mark a possible handoff before recognition yields words.
+                // Only a confirmed turn can dismiss an answer.
+                stats[0] = continuation;
+            }
+            // Tell the consumer about real activity before waiting for the first
+            // decoded word of the next pass. Keep these signals out of the transcript.
+            if (t.afterCut) {
+                stats[0] = activity(t.stream != nullptr, t.received - t.lastVoice);
+                t.afterCut = stats[0] == none;
             }
             if (!t.stream) return nullptr;
             check(nemo_speech_asr_stream_push_f32(t.stream, t.samples.data() + t.samples.size() - size, size, rate));
@@ -238,30 +279,53 @@ struct Engine {
         if (!t.stream) return nullptr;
         stats[1] = t.received - static_cast<int64_t>(t.samples.size());
         stats[2] = t.received - t.lastVoice;
+        // Share the same speaker evidence on stable drafts, previews and
+        // finals. Two voices can be evident long before either pauses.
+        const auto identify = [&] {
+            if (index != 1 || !voices) return;
+            const auto before = Clock::now();
+            label(stats[1] / double(rate), t.lastVoice / double(rate), stats);
+            stats[6] += elapsedUS(before);
+        };
         if (!flush && t.samples.size() < utteranceLimit && stats[2] < trailingQuiet) {
-            if (t.draft.empty() || t.draft == t.output) return nullptr;
-            stats[0] = 1;
+            // After one 80 ms encoder frame of quiet, get a provisional
+            // full-context reading. Keep the stream open and let the final
+            // pass revise it. Skip this extra work if capture is behind.
+            if (allowPreview && stats[2] == 4 * frame && !t.draft.empty()) {
+                const auto before = Clock::now();
+                try {
+                    auto text = recognize(t, options);
+                    if (!text.empty()) {
+                        stats[5] = elapsedUS(before);
+                        identify();
+                        stats[0] = previewText;
+                        t.previewing = true;
+                        t.output = std::move(text);
+                        return t.output.c_str();
+                    }
+                } catch (int code) {
+                    stats[0] = previewFailed;
+                    stats[5] = code;
+                    return nullptr;
+                }
+            }
+            if (stats[2] == 0) t.previewing = false;
+            if (t.previewing || t.draft.empty() || t.draft == t.output) return nullptr;
+            identify();
+            stats[0] = draftText;
             t.output = t.draft;
             return t.output.c_str();
         }
         const auto start = Clock::now();
         check(nemo_speech_asr_stream_finish(t.stream));
         t.collect();
-        options.interim_results = false;
-        options.enable_word_time_offsets = true;
-        Result *raw = nullptr;
-        check(nemo_speech_asr_recognize_f32(finalizer, &options, t.samples.data(), t.samples.size(), rate, &raw));
-        std::unique_ptr<Result, decltype(&nemo_speech_asr_result_destroy)> result(raw, nemo_speech_asr_result_destroy);
-        const char *full = raw ? nemo_speech_asr_result_transcript(raw, 0) : nullptr;
-        t.output = full && *full ? formatted(raw, full) : t.draft;
+        t.output = recognize(t, options);
         stats[5] = elapsedUS(start);
-        if (index == 1 && voices) {
-            const auto before = Clock::now();
-            label(stats[1] / double(rate), t.lastVoice / double(rate), stats);
-            stats[6] += elapsedUS(before);
-        }
-        stats[0] = 2;
-        stats[7] = !full || !*full ? 2 : (t.samples.size() >= utteranceLimit ? 1 : 0);
+        identify();
+        stats[0] = segment;
+        stats[7] = t.output.empty() ? 2 : forced(t.samples.size(), stats[2]);
+        if (t.output.empty()) t.output = t.draft;
+        t.afterCut = stats[7] == 1;
         t.reset();
         return t.output.c_str();
     }
@@ -280,11 +344,12 @@ TOOLBOX_API void *meeting_open(const char *first, const char *second, const char
 }
 
 // One 320-sample, 16 kHz mono frame. A null input drains that track. Output lives until its next call.
+// Kinds: 1 draft, 2 segment, 3 speech onset or continuation, 4 quiet after cut, 5 draft during quiet, 6 preview failure (ASR status in stats[5]).
 // stats contains kind, start sample, trailing samples, speaker, overlap, ASR us, diarization us, forced cut.
-TOOLBOX_API const char *meeting_push(void *context, int32_t index, const float *frameData, int64_t *stats) noexcept {
+TOOLBOX_API const char *meeting_push(void *context, int32_t index, const float *frameData, int64_t *stats, int32_t allowPreview) noexcept {
     std::fill_n(stats, 8, 0);
     if (!context || index < 0 || index > 1) { stats[0] = -1; return nullptr; }
-    try { return static_cast<Engine *>(context)->push(index, frameData, stats); }
+    try { return static_cast<Engine *>(context)->push(index, frameData, stats, allowPreview != 0); }
     catch (int code) { stats[0] = -std::abs(code); } catch (...) { stats[0] = -1; }
     return nullptr;
 }

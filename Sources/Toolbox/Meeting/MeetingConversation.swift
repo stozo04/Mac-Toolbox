@@ -15,6 +15,7 @@ struct MeetingConversation: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .id(pin.id)
                 }
+                if let cue = model.coach.cue { MeetingCoachingLine(cue: cue) }
                 MeetingTranscriptActions()
                 transcript
             }
@@ -52,6 +53,9 @@ struct MeetingConversation: View {
                 if follow { reader.scrollTo(bottom, anchor: .bottom) }
             }
             .onChange(of: model.library.transcript.showAll) { _, _ in
+                if follow { reader.scrollTo(bottom, anchor: .bottom) }
+            }
+            .onChange(of: model.coach.cue?.id) { _, _ in
                 if follow { reader.scrollTo(bottom, anchor: .bottom) }
             }
             .onChange(of: model.coach.pin?.visible) { _, _ in
@@ -201,6 +205,31 @@ private struct MeetingAssistantNotice: View {
                 }.buttonStyle(.plain).foregroundStyle(Theme.assistantText)
             }
         }
+    }
+}
+
+/// A cue has its own lifetime. Closing it never hides or reopens the answer.
+struct MeetingCoachingLine: View {
+    @Environment(MeetingModel.self) private var model
+    let cue: MeetingGuidance.Cue
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "sparkles").accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: cue.label).font(.caption.weight(.semibold)).lineLimit(1).help(cue.label)
+                Text(verbatim: cue.text).font(.system(size: 14)).textSelection(.enabled)
+                    .lineLimit(4).help(cue.text).fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+            Button {
+                model.coach.live?.guidance.dismissCue(cue.id)
+            } label: {
+                Image(systemName: "xmark.circle").font(.system(size: 16)).frame(width: 23, height: 23)
+            }.buttonStyle(.plain).help("Dismiss cue").accessibilityLabel("Dismiss cue")
+        }
+        .foregroundStyle(Theme.assistantText)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(Theme.assistant.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

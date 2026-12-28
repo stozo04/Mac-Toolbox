@@ -1,7 +1,7 @@
 import Foundation
 
 /// A single authenticated Responses connection for a single approval. The prepared
-/// response stays on this connection. Fork each turn from it, never from an answer.
+/// response is used once. Subsequent turns are independent, never children of an answer.
 struct MeetingResponseSocket: Sendable {
     let send: @Sendable (String) async throws -> Void
     let read: @Sendable () async throws -> Data

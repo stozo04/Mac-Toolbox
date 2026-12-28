@@ -11,6 +11,9 @@ final class MeetingLiveAssistantTests: XCTestCase {
     private let partial = #"{"type":"response.output_text.delta","delta":"D1|I listened to users and changed the workflow."}"#
     private let idea = #"{"type":"response.output_text.delta","delta":"IDEA|Start with the motivation and explain the outcome."}"#
     private let followUp = #"{"type":"response.output_text.delta","delta":"ASK|Who owns the launch decision?"}"#
+    private let silent = #"{"type":"response.output_text.delta","delta":"SKIP|"}"#
+    private let technicalQuestion = MeetingFixture.technicalQuestion
+    private let retrievalAnswer = "Measure Recall@K against labeled queries. Check answer grounding separately."
     private let request = "Great. Tell me about improving a release checklist."
     private let sample = "I spent time observing users at work."
     private let group = MeetingContext(.interview, "Acorn")
@@ -19,13 +22,18 @@ final class MeetingLiveAssistantTests: XCTestCase {
         let outgoing = Locked([String]())
         let closed = Locked(0)
         let incoming: Locked<[String]>
-        init(_ messages: [String]) { incoming = Locked(messages) }
+        let onRead: @Sendable (String) async throws -> Void
+        init(_ messages: [String], onRead: @escaping @Sendable (String) async throws -> Void = { _ in }) {
+            incoming = Locked(messages)
+            self.onRead = onRead
+        }
 
         var socket: MeetingResponseSocket {
-            .init(send: { [outgoing] text in outgoing.update { $0.append(text) } }, read: { [incoming] in
+            .init(send: { [outgoing] text in outgoing.update { $0.append(text) } }, read: { [incoming, onRead] in
                 var output: String?
                 incoming.update { if !$0.isEmpty { output = $0.removeFirst() } }
                 guard let output else { throw URLError(.networkConnectionLost) }
+                try await onRead(output)
                 return Data(output.utf8)
             }, close: { [closed] in closed.update { $0 += 1 } })
         }
@@ -60,7 +68,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         try await waitUntil("connected to test service") { model.login == nil }
         model.library.settings.system = true
         model.selectContext(group)
-        model.references.save(.init(title: "Observation", question: "What did you learn?", text: sample, source: "Private"))
+        model.sources.save(.init(topic: "Observation", fact: sample + " I listened to users and changed the workflow. I listened and made the change.", origin: "Reviewed"))
         model.references.save(.init(title: "Match", question: request, text: "A canned response.", source: "Private", company: group.name))
         model.references.save(.init(title: "Another", question: request, text: "Not for this call.", source: "Private", company: "Birch"))
         return model
@@ -85,8 +93,107 @@ final class MeetingLiveAssistantTests: XCTestCase {
                                             offset: offset, speaker: microphone ? nil : 1)))
     }
 
-    @MainActor func testOneWarmupForksEveryQuestionWithRecentSpeechAndNoSavedAnswer() async throws {
-        let channel = Channel([ready, partial, completed, idea, completed, followUp, completed])
+    private func decision(_ channel: Channel, number: Int) throws -> String {
+        let input = try XCTUnwrap(channel.payload(number)["input"] as? [[String: String]])
+        let text = try XCTUnwrap(input.last?["content"])
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        return try XCTUnwrap(fields["utterance"] as? String)
+    }
+
+    @MainActor func testSame69WordsOnSilenceBeforeLimitAndWithoutALaterFinal() async throws {
+        let reply = #"{"type":"response.output_text.delta","delta":"IDEA|\#(retrievalAnswer)"}"#
+        let channel = Channel([ready, reply, completed, reply, completed, reply, completed])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed)
+        try await start(model, feed)
+        for (index, duration) in [20.0, 23.98, 24.0].enumerated() {
+            let offset = Double(1 + index * 30)
+            let cut = duration == 24
+            let quiet = cut ? 0 : 600
+            let end = offset + duration - Double(quiet) / 1_000
+            feed.continuation.yield(.text(.init(track: .system, text: technicalQuestion, final: true, offset: offset, speaker: 1,
+                                                forced: cut, quietMS: quiet, endOffset: end)))
+            try await waitUntil("one complete answer at \(duration) seconds") {
+                model.coach.pin?.offset == offset && model.coach.online?.pending == false
+            }
+            XCTAssertEqual(channel.outgoing.value.count, index + 2)
+            XCTAssertEqual(try decision(channel, number: index + 1), technicalQuestion)
+            XCTAssertEqual(model.coach.online?.text, retrievalAnswer)
+            XCTAssertEqual(model.coach.pin?.visible, true)
+            XCTAssertEqual(model.performance.stats[.opening]?.count, index + 1)
+        }
+        XCTAssertEqual(model.library.record?.segments.map(\.text), Array(repeating: technicalQuestion, count: 3))
+        XCTAssertEqual(model.library.record?.segments.map(\.speaker), [1, 1, 1])
+        XCTAssertEqual(model.library.record?.segments.map(\.offset), [1, 31, 61])
+        try await end(model)
+    }
+
+    @MainActor func testDirectedQuestionBypassesBusySocketAndTheNextTurnReusesIt() async throws {
+        let release = Locked(false)
+        let channel = Channel([ready, silent, completed, idea, completed]) { [silent] message in
+            if message == silent { try await waitUntil("let superseded socket drain") { release.value } }
+        }
+        let sent = Locked([String]())
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed) { request, _, update in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(String(data: body, encoding: .utf8))
+            sent.update { $0.append(json) }
+            await update("IDEA|Check labeled queries first.")
+            return 1
+        }
+        try await start(model, feed)
+        say("The agenda is open.", 1, to: feed, microphone: true)
+        try await waitUntil("background socket occupied") { channel.outgoing.value.count == 2 }
+        say("How would you evaluate retrieval?", 5, to: feed)
+        try await waitUntil("independent HTTP opening") { model.coach.online?.text == "Check labeled queries first." }
+        let body = try XCTUnwrap(sent.value.first)
+        XCTAssertTrue(body.contains(sample))
+        XCTAssertTrue(body.contains("The agenda is open."))
+        XCTAssertFalse(body.contains("previous_response_id"))
+        XCTAssertEqual(channel.closed.value, 0)
+        release.set(true)
+        try await waitUntil("superseded response drained") { channel.incoming.value.count == 2 }
+        say("Why that approach?", 10, to: feed)
+        try await waitUntil("next answer used the warm socket") { model.coach.pin?.offset == 10 }
+        XCTAssertEqual(sent.value.count, 1)
+        XCTAssertEqual(try decision(channel, number: 2), "Why that approach?")
+        XCTAssertNil(try channel.payload(2)["previous_response_id"])
+        XCTAssertFalse(try channel.outgoing.value.element(at: 2).contains("Check labeled queries first."))
+        XCTAssertEqual(channel.closed.value, 0)
+        try await end(model)
+    }
+
+    @MainActor func testForcedCutKeepsComplete69WordQuestionBeforeYeah() async throws {
+        let question = technicalQuestion
+        XCTAssertEqual(question.split(separator: " ").count, 69)
+        let answer = retrievalAnswer
+        let reply = #"{"type":"response.output_text.delta","delta":"IDEA|\#(answer)"}"#
+        let channel = Channel([ready, reply, completed])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed)
+        try await start(model, feed)
+        feed.continuation.yield(.text(.init(track: .system, text: question, final: true, offset: 1, speaker: 1,
+                                             forced: true, quietMS: 340, endOffset: 24.66)))
+        say("Yeah.", 26, to: feed)
+        try await waitUntil("both original segments") { model.library.record?.segments.count == 2 }
+        try await pause(for: .milliseconds(800), because: "A missed cut or a second reply can only be ruled out after the quiet boundary.")
+        XCTAssertEqual(model.library.record?.segments.map(\.text), [question, "Yeah."])
+        XCTAssertEqual(model.library.record?.segments.map(\.speaker), [1, 1])
+        XCTAssertEqual(channel.outgoing.value.count - 1, 1, "One guidance request after preparation")
+        XCTAssertEqual(try decision(channel, number: 1), question)
+        XCTAssertEqual(model.coach.pin?.question, question)
+        XCTAssertEqual(model.coach.pin?.visible, true)
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertEqual(model.performance.stats[.opening]?.count ?? 0, 1)
+        try await end(model)
+    }
+
+    @MainActor func testOneWarmupReusesTheSocketWithRecentSpeechAndNoGeneratedAnswer() async throws {
+        let channel = Channel([ready, silent, completed, partial, completed, silent, completed, idea, completed, followUp, completed])
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
         let model = try await model(channel, feed)
@@ -114,32 +221,39 @@ final class MeetingLiveAssistantTests: XCTestCase {
                           "Ready for round two. Wanna jump back in as moderator?"].enumerated() {
             say(text, Double(n + 1), to: feed)
         }
+        try await waitUntil("an ordinary statement can be skipped by the model") { model.performance.stats[.completion]?.count == 1 }
+        XCTAssertNil(model.coach.pin)
+        XCTAssertTrue(try XCTUnwrap(channel.outgoing.value.last).contains("Of course."))
         say(request, 9, to: feed)
         try await waitUntil("live draft from the model") { model.coach.online?.pending == false }
         XCTAssertNil(model.coach.local)
         XCTAssertNil(model.coach.reference)
         XCTAssertTrue(model.coach.pin?.visible == true)
         XCTAssertEqual(model.coach.online?.text, "I listened to users and changed the workflow.")
-        XCTAssertEqual(channel.outgoing.value.count, 2)
+        XCTAssertEqual(channel.outgoing.value.count, 3)
         say("I redesigned the screens.", 12, to: feed, microphone: true)
+        try await waitUntil("microphone considered without overwriting the pin") { model.performance.stats[.completion]?.count == 3 }
+        XCTAssertEqual(model.coach.online?.text, "I listened to users and changed the workflow.")
         say("What was the outcome?", 17, to: feed)
-        try await waitUntil("unpracticed follow-up") { channel.outgoing.value.count >= 3 && model.coach.online?.pending == false }
-        let next = try channel.outgoing.value.element(at: 2)
+        try await waitUntil("unpracticed follow-up") { model.performance.stats[.completion]?.count == 4 && model.coach.online?.pending == false }
+        let next = try channel.outgoing.value.element(at: 4)
         XCTAssertTrue(next.contains("redesigned the screens"))
         XCTAssertTrue(next.contains("release checklist"))
-        XCTAssertFalse(next.contains("listened to users"), "AI suggestions must never masquerade as speech")
+        let messages = try XCTUnwrap(channel.payload(4)["input"] as? [[String: String]])
+        XCTAssertFalse(try XCTUnwrap(messages.last?["content"]).contains("listened to users"), "AI suggestions must never masquerade as speech")
         say("Any questions for us?", 21, to: feed)
-        try await waitUntil("a question to ask") { model.coach.online?.text == "Who owns the launch decision?" }
-        for index in 1...3 {
+        try await waitUntil("a question to ask") { model.coach.cue?.text == "Who owns the launch decision?" }
+        for index in 1...5 {
             let frame = try channel.payload(index)
             let encoded = try channel.outgoing.value.element(at: index)
-            XCTAssertEqual(frame["previous_response_id"] as? String, "base")
+            XCTAssertEqual(frame["previous_response_id"] as? String, index == 1 ? "base" : nil)
+            XCTAssertNil(frame["stream_id"])
             XCTAssertEqual(frame["store"] as? Bool, false)
             XCTAssertNil(frame["generate"])
-            XCTAssertFalse(encoded.contains(sample))
+            XCTAssertEqual(encoded.contains(sample), index != 1)
             XCTAssertFalse(encoded.contains("What's up"))
         }
-        XCTAssertEqual(channel.outgoing.value.count, 4)
+        XCTAssertEqual(channel.outgoing.value.count, 6)
         try await end(model)
         XCTAssertGreaterThan(channel.closed.value, 0)
         XCTAssertTrue(model.library.record?.segments.contains { $0.text.contains("What's up") } == true)
@@ -292,17 +406,19 @@ final class MeetingLiveAssistantTests: XCTestCase {
 
     @MainActor func testSpecificOpenDecisionCanOfferAQuestionAndResolvedDecisionCanStayQuiet() async throws {
         let skip = #"{"type":"response.output_text.delta","delta":"SKIP|"}"#
-        let channel = Channel([ready, skip, completed, followUp, completed])
+        let channel = Channel([ready, skip, completed, skip, completed, followUp, completed])
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
         let model = try await model(channel, feed)
         try await start(model, feed)
         say("We still need an owner for the deployment.", 2, to: feed)
-        try await waitUntil("no card needed") { channel.outgoing.value.count >= 2 && model.coach.pin == nil }
+        try await waitUntil("no card needed") { model.performance.stats[.completion]?.count == 1 && model.coach.pin == nil }
         say("No one owns this either.", 12, to: feed)
+        try await waitUntil("a second statement does not need a timer") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertNil(model.coach.cue)
         say("There is no decision yet on the launch.", 55, to: feed)
-        try await waitUntil("follow up on the unresolved decision") { model.coach.online?.text == "Who owns the launch decision?" }
-        XCTAssertEqual(channel.outgoing.value.count, 3)
+        try await waitUntil("follow up on the unresolved decision") { model.coach.cue?.text == "Who owns the launch decision?" }
+        XCTAssertEqual(channel.outgoing.value.count, 4)
         XCTAssertNil(model.coach.reference)
         try await end(model)
     }
@@ -334,7 +450,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         say("What's the next step?", 15, to: feed)
         say("What do you think of the tradeoff Robin", 24, to: feed)
         try await waitUntil("direct address") { channel.outgoing.value.count >= 3 && model.coach.online?.pending == false }
-        let second = try channel.outgoing.value.element(at: 2)
+        let second = try XCTUnwrap(channel.payload(2)["input"] as? [[String: String]]).compactMap { $0["content"] }.joined()
         XCTAssertTrue(second.contains("tradeoff"))
         XCTAssertFalse(second.contains("next step"))
         try await end(model)
@@ -364,14 +480,15 @@ final class MeetingLiveAssistantTests: XCTestCase {
         let input = try XCTUnwrap(frame["input"] as? [[String: String]])
         let content = try XCTUnwrap(input.last?["content"])
         let turn = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any])
-        let question = try XCTUnwrap(turn["question"] as? String)
+        let question = try XCTUnwrap(turn["utterance"] as? String)
         XCTAssertTrue(question.contains("describe a disagreement? Where the other person turned out to be right?"))
         try await end(model)
         XCTAssertEqual(model.library.record?.segments.count, 5)
     }
 
     @MainActor func testSpeechDuringTheQuestionDoesNotReleaseTheAnswer() async throws {
-        let channel = Channel([ready, idea, completed])
+        let channel = Channel([ready, silent, completed, idea, completed, silent, completed,
+                               silent, completed, silent, completed, silent, completed])
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
         let model = try await model(channel, feed)
@@ -382,45 +499,50 @@ final class MeetingLiveAssistantTests: XCTestCase {
         feed.continuation.yield(.ready(start))
         try await waitUntil("live test connection") { model.coach.live?.status == .ready }
         feed.continuation.yield(.text(.init(track: .microphone, text: "I see the screen now.", final: true, offset: 4, speechEnd: start + 6_000)))
+        try await waitUntil("first microphone check") { model.performance.stats[.completion]?.count == 1 }
         feed.continuation.yield(.text(.init(track: .system, text: request, final: true, offset: 1, speechEnd: start + 13_000)))
         try await waitUntil("first answer") { model.coach.online?.pending == false }
         XCTAssertEqual(model.coach.pin?.replyWords, 0)
         feed.continuation.yield(.text(.init(track: .microphone, text: "I found my headphones now.", final: true, offset: 7, speechEnd: start + 11_000)))
+        try await waitUntil("delayed microphone check") { model.performance.stats[.completion]?.count == 3 }
         say("Let me give you a moment to think.", 15, to: feed)
-        try await waitUntil("the caller continued") { model.library.record?.segments.count == 4 }
+        try await waitUntil("the caller continued") { model.performance.stats[.completion]?.count == 4 }
         XCTAssertEqual(model.coach.pin?.visible, true)
         XCTAssertEqual(model.coach.pin?.replyWords, 0)
         say("I added a step to verify the release.", 17, to: feed, microphone: true)
+        try await waitUntil("actual reply considered") { model.performance.stats[.completion]?.count == 5 }
         say("Thanks for sharing.", 21, to: feed)
-        try await waitUntil("real handoff") { model.library.record?.segments.count == 6 }
+        try await waitUntil("real handoff") { model.performance.stats[.completion]?.count == 6 }
         XCTAssertEqual(model.coach.pin?.visible, false)
-        XCTAssertEqual(channel.outgoing.value.count, 2)
+        XCTAssertEqual(channel.outgoing.value.count, 7, "Preparation and six different turns")
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertNil(model.coach.cue)
         try await end(model)
     }
 
     @MainActor func testPauseClosesTheSessionAndResumeReusesOnlyTheConfirmedText() async throws {
-        let channel = Channel([ready, ready, idea, completed])
+        let channel = Channel([ready, silent, completed, ready, idea, completed])
         let first = MeetingFixture.Feed.makeStream()
         let second = MeetingFixture.Feed.makeStream()
         defer { first.continuation.finish(); second.continuation.finish() }
         let model = try await model(channel, first, resume: second)
         try await start(model, first)
         say("An observation before the break.", 1, to: first, microphone: true)
-        try await waitUntil("mic words received") { model.library.record?.segments.isEmpty == false }
+        try await waitUntil("mic words received") { model.performance.stats[.completion]?.count == 1 }
         let arriving = MeetingTurn(text: "What do you think?", final: true, offset: 5, sequence: 3, track: .system)
         model.coach.autoSuggest(arriving, name: "", invite: nil, profile: [], speechEnd: nil, started: model.coach.enabledAt)
-        XCTAssertTrue(model.coach.pin?.visible == true)
-        XCTAssertTrue(model.coach.online?.pending == true)
+        XCTAssertNil(model.coach.pin, "An undecided check must not flash a pin")
+        XCTAssertNil(model.coach.online)
         model.pause()
         XCTAssertNil(model.coach.pin, "An interrupted request must not leave an invisible pin blocking the next suggestion")
         try await waitUntil("paused") { model.phase == .paused && model.library.saved }
         XCTAssertEqual(model.coach.live?.status, .paused)
         XCTAssertGreaterThan(channel.closed.value, 0)
-        XCTAssertEqual(channel.outgoing.value.count, 1)
+        XCTAssertEqual(channel.outgoing.value.count, 2, "Only the preparation and the microphone turn before pausing")
         model.resume()
         second.continuation.yield(.ready(MeetingMetrics.now - 1_000))
         try await waitUntil("same approval prepared after resume") { model.coach.live?.status == .ready }
-        XCTAssertEqual(channel.outgoing.value.count, 2)
+        XCTAssertEqual(channel.outgoing.value.count, 3)
         XCTAssertEqual(channel.outgoing.value.first, channel.outgoing.value.last)
         say("What alternatives would you consider?", 2, to: second)
         try await waitUntil("guide after resume") { model.coach.online?.pending == false }
@@ -471,5 +593,106 @@ final class MeetingLiveAssistantTests: XCTestCase {
             XCTAssertNil(MeetingResponses.clarification(invalid))
         }
         XCTAssertNotNil(MeetingResponses.clarification("ASK|Who owns this?"))
+    }
+}
+
+extension MeetingLiveAssistantTests {
+    @MainActor func testRoughCallerPrefixLeavesThePreparedSocketForTheFullQuestion() async throws {
+        let channel = Channel([ready, idea, completed])
+        let sent = Locked([String]())
+        let released = Locked(false)
+        let feed = MeetingFixture.Feed.makeStream()
+        defer {
+            released.set(true)
+            feed.continuation.finish()
+        }
+        let model = try await model(channel, feed) { request, _, update in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(String(data: body, encoding: .utf8))
+            sent.update { $0.append(json) }
+            try await waitUntil("release superseded prefix") { released.value }
+            await update("IDEA|Use a separate test.")
+            return 1
+        }
+        try await start(model, feed)
+        let prefix = "How would you explain the trial to a"
+        let question = prefix + " new teammate?"
+        func draft(_ text: String, preview: Bool = false) {
+            feed.continuation.yield(.text(.init(track: .system, text: text, final: false, offset: 1, speaker: 1, preview: preview)))
+        }
+        draft(prefix)
+        draft(prefix + " new")
+        try await waitUntil("first stable prefix") { !sent.value.isEmpty || channel.outgoing.value.count > 1 }
+        XCTAssertEqual(sent.value.count, 1)
+        XCTAssertEqual(channel.outgoing.value.count, 1)
+        XCTAssertNil(model.coach.online)
+        let body = try XCTUnwrap(sent.value.first)
+        XCTAssertTrue(body.contains(prefix))
+        XCTAssertTrue(body.contains(sample))
+        XCTAssertFalse(body.contains("previous_response_id"))
+        draft(question, preview: true)
+        try await waitUntil("complete preview over socket") { channel.outgoing.value.count == 2 }
+        XCTAssertNil(model.coach.online)
+        say(question, 1, to: feed)
+        try await waitUntil("confirmed full answer") { model.coach.online?.text == "Start with the motivation and explain the outcome." }
+        released.set(true)
+        XCTAssertEqual(try decision(channel, number: 1), question)
+        XCTAssertEqual(try channel.payload(1)["previous_response_id"] as? String, "base")
+        XCTAssertEqual(channel.closed.value, 0)
+        XCTAssertEqual(sent.value.count, 1)
+        try await end(model)
+    }
+
+    @MainActor func testLostHTTPPrefixLeavesFullQuestionOnHealthySocket() async throws {
+        let channel = Channel([ready, idea, completed])
+        let sent = Locked(0)
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed) { _, _, _ in
+            sent.update { $0 += 1 }
+            throw URLError(.networkConnectionLost)
+        }
+        try await start(model, feed)
+        let prefix = "How would you explain the trial to a"
+        for draft in [prefix, prefix + " new"] {
+            feed.continuation.yield(.text(.init(track: .system, text: draft, final: false, offset: 1, speaker: 1)))
+        }
+        try await waitUntil("rough prefix failed") { model.performance.lostPreviews == 1 || model.coach.live == nil }
+        let live = try XCTUnwrap(model.coach.live)
+        XCTAssertEqual(live.status, .ready)
+        let question = prefix + " new teammate?"
+        say(question, 1, to: feed)
+        try await waitUntil("new wording reached the socket") { model.coach.online?.pending == false }
+        XCTAssertEqual(try decision(channel, number: 1), question)
+        XCTAssertEqual(channel.closed.value, 0)
+        XCTAssertEqual(sent.value, 1)
+        try await end(model)
+    }
+
+    @MainActor func testRateLimitOrPartialHTTPPrefixStillPausesSharingWithoutReplay() async throws {
+        for status in [401, 429, 0] {
+            let channel = Channel([ready])
+            let sent = Locked(0)
+            let feed = MeetingFixture.Feed.makeStream()
+            defer { feed.continuation.finish() }
+            let model = try await model(channel, feed) { _, _, update in
+                sent.update { $0 += 1 }
+                if status > 0 { throw MeetingFailure("Unavailable", httpStatus: status) }
+                await update("IDEA|Try")
+                throw URLError(.networkConnectionLost)
+            }
+            try await start(model, feed)
+            let prefix = "How would you explain the trial to a"
+            for draft in [prefix, prefix + " new"] {
+                feed.continuation.yield(.text(.init(track: .system, text: draft, final: false, offset: 1, speaker: 1)))
+            }
+            try await waitUntil("stop before another request") { model.assistantIssue != nil && !model.assistantOn }
+            XCTAssertNil(model.coach.live)
+            XCTAssertNil(model.coach.pin)
+            XCTAssertEqual(model.performance.lostPreviews, 0)
+            XCTAssertEqual(channel.outgoing.value.count, 1)
+            XCTAssertEqual(sent.value, 1)
+            try await end(model)
+        }
     }
 }

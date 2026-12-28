@@ -9,8 +9,8 @@ struct MeetingMetrics: Sendable {
     static func elapsed(_ start: Double) -> Int { max(0, Int((now - start).rounded())) }
 
     enum Stage: String, CaseIterable {
-        case documents, preparation, capture, draft, endpoint, transcription, speaker, matching, practiceImport, references, referenceEndToEnd
-        case localOpening, localCompletion, localEndToEnd, cloudEndToEnd, modelLoad, audioQueue, startup
+        case documents, preparation, capture, draft, preview, endpoint, transcription, speaker, matching, practiceImport, references, referenceEndToEnd
+        case localOpening, localCompletion, localEndToEnd, cloudEndToEnd, cloudFinished, modelLoad, audioQueue, startup
         case local, headers, firstText, opening, completion, saving, calendar, auth, resume, notes
     }
 
@@ -65,6 +65,7 @@ final class MeetingPerformance {
     private(set) var stats: [MeetingMetrics.Stage: MeetingMetrics.Distribution] = [:]
     private(set) var cancelled = 0
     private(set) var dropped = 0
+    private(set) var lostPreviews = 0
     private var lastWarning = [MeetingMetrics.Stage: Double]()
     private var lastSummary = MeetingMetrics.now
 
@@ -73,6 +74,7 @@ final class MeetingPerformance {
         stats = [:]
         cancelled = 0
         dropped = 0
+        lostPreviews = 0
         lastWarning = [:]
         lastSummary = MeetingMetrics.now
     }
@@ -87,9 +89,29 @@ final class MeetingPerformance {
         if now - lastSummary >= 60_000 { summarize() }
     }
 
+    func recordFinal(_ turn: MeetingUtterance, number: Int, short: Bool, lastDraft: Double?, tentative: String?) {
+        if let ms = turn.recognitionMS { record(.transcription, ms, warnAbove: 300) }
+        if let ms = turn.speakerMS { record(.speaker, ms) }
+        if let end = turn.speechEnd { record(.endpoint, MeetingMetrics.elapsed(end), warnAbove: 800) }
+        let same = tentative.map { $0 == MeetingTopic.detect(turn.text)?.rawValue }
+        metrics.event("Final transcript turn", [
+            "turn": number, "mic": turn.track == .microphone ? 1 : 0, "label": turn.speaker == nil ? 0 : 1,
+            "words": turn.text.split(whereSeparator: \.isWhitespace).count, "short_reply": short ? 1 : 0,
+            "overlap": turn.overlap ? 1 : 0, "forced_cut": turn.forced ? 1 : 0, "quiet_ms": turn.quietMS ?? -1,
+            "asr_ms": turn.recognitionMS ?? -1, "speaker_ms": turn.speakerMS ?? -1,
+            "draft_to_final_ms": lastDraft.map(MeetingMetrics.elapsed) ?? -1,
+            "from_speech_ms": turn.speechEnd.map(MeetingMetrics.elapsed) ?? -1, "topic_stable": same.map { $0 ? 1 : 0 } ?? -1
+        ], stage: .transcription)
+    }
+
     func cancelledReply() {
         cancelled += 1
         metrics.event("Stopped a pending coaching reply", ["cancelled": cancelled])
+    }
+
+    func lostPreview(_ error: URLError, request: Int) {
+        lostPreviews += 1
+        metrics.event("Lost a provisional HTTP lookup", ["request": request, "total": lostPreviews], stage: .completion, level: .warning, error: error)
     }
 
     func missed(_ count: Int) {

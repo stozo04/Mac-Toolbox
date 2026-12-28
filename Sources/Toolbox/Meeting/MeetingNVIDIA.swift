@@ -14,19 +14,22 @@ struct MeetingUtterance: Sendable {
     var quietMS: Int?
     var endOffset: Double?
     var revisesStart = false
+    var preview = false
 }
 
-/// Resolves the private bridge once, only from the running app. Model files never supply library paths.
+/// Resolve the private bridge from the app bundle. Model files never supply library paths.
 final class MeetingNVIDIABridge: @unchecked Sendable {
     typealias Open = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>?, UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer?
-    typealias Push = @convention(c) (UnsafeMutableRawPointer, Int32, UnsafePointer<Float>?, UnsafeMutablePointer<Int64>) -> UnsafePointer<CChar>?
+    typealias Push = @convention(c) (UnsafeMutableRawPointer, Int32, UnsafePointer<Float>?, UnsafeMutablePointer<Int64>, Int32) -> UnsafePointer<CChar>?
     typealias Close = @convention(c) (UnsafeMutableRawPointer) -> Void
     let open: Open
     let push: Push
     let close: Close
 
-    static let instance: MeetingNVIDIABridge? = {
-        guard let path = Bundle.main.privateFrameworksURL?.appendingPathComponent("MeetingSpeech.dylib").path,
+    static let instance = bundled(in: .main)
+
+    static func bundled(in bundle: Bundle) -> MeetingNVIDIABridge? {
+        guard let path = bundle.privateFrameworksURL?.appendingPathComponent("MeetingSpeech.dylib").path,
               let handle = dlopen(path, RTLD_LOCAL | RTLD_NOW | RTLD_FIRST) else { return nil }
         guard let initFn = dlsym(handle, "meeting_open"), let feedFn = dlsym(handle, "meeting_push"), let closeFn = dlsym(handle, "meeting_close") else {
             dlclose(handle)
@@ -34,7 +37,7 @@ final class MeetingNVIDIABridge: @unchecked Sendable {
         }
         return MeetingNVIDIABridge(open: unsafeBitCast(initFn, to: Open.self),
                                    push: unsafeBitCast(feedFn, to: Push.self), close: unsafeBitCast(closeFn, to: Close.self))
-    }()
+    }
 
     private init(open: @escaping Open, push: @escaping Push, close: @escaping Close) {
         self.open = open
@@ -56,8 +59,8 @@ actor MeetingNVIDIA {
     private var last = [MeetingTrack: Double]()
     private var speakerUS = 0
 
-    init(folder: URL, speakers: Bool) throws {
-        guard let library = MeetingNVIDIABridge.instance else {
+    init(folder: URL, speakers: Bool, bridge library: MeetingNVIDIABridge? = .instance) throws {
+        guard let library else {
             throw MeetingFailure("Open the packaged Toolbox app for NVIDIA speech. Apple Speech also works in a development build.")
         }
         let files = MeetingSpeechAsset.required
@@ -73,7 +76,7 @@ actor MeetingNVIDIA {
 
     deinit { bridge.close(handle) }
 
-    func consume(_ frame: MeetingAudioFrame, started: Double) throws -> MeetingUtterance? {
+    func consume(_ frame: MeetingAudioFrame, started: Double) throws -> MeetingSignal? {
         guard frame.samples.count == 320 else { throw MeetingFailure("Unexpected audio frame length.") }
         let track = frame.source
         if origin[track] == nil { origin[track] = max(0, frame.end - 20 - started) }
@@ -82,14 +85,24 @@ actor MeetingNVIDIA {
     }
 
     func drain() throws -> [MeetingUtterance] {
-        try [MeetingTrack.microphone, .system].filter { last[$0] != nil }.compactMap { try push(nil, track: $0) }
+        try [MeetingTrack.microphone, .system].filter { last[$0] != nil }.compactMap { track -> MeetingUtterance? in
+            guard case .text(let turn) = try push(nil, track: track) else { return nil }
+            return turn
+        }
     }
 
-    private func push(_ input: UnsafePointer<Float>?, track: MeetingTrack) throws -> MeetingUtterance? {
+    private func push(_ input: UnsafePointer<Float>?, track: MeetingTrack) throws -> MeetingSignal? {
         var stats = [Int64](repeating: 0, count: 8)
-        let response = bridge.push(handle, track == .microphone ? 0 : 1, input, &stats)
+        let canPreview = last[track].map { MeetingMetrics.elapsed($0) < 250 } ?? false
+        let response = bridge.push(handle, track == .microphone ? 0 : 1, input, &stats, canPreview ? 1 : 0)
         guard stats[0] >= 0 else { throw MeetingSpeechError(errorCode: Int(stats[0])) }
         speakerUS += Int(stats[6])
+        switch stats[0] {
+        case 3: return .speech(track, .continuing)
+        case 4: return .speech(track, .quiet)
+        case 6: return .previewFailed(Int(stats[5]))
+        default: break
+        }
         guard let response else { return nil }
         let text = String(cString: response).trimmingCharacters(in: .whitespacesAndNewlines)
         let offset = ((origin[track] ?? 0) + Double(stats[1]) / 16) / 1_000
@@ -97,10 +110,10 @@ actor MeetingNVIDIA {
         let final = stats[0] == 2 && stats[7] != 2
         let end = (last[track] ?? MeetingMetrics.now) - Double(quiet)
         defer { if final && track == .system { speakerUS = 0 } }
-        return MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: final ? end : nil,
+        return .text(MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: end,
                                 speaker: stats[3] > 0 ? Int(stats[3]) : nil, overlap: stats[4] != 0, forced: stats[7] != 0,
-                                recognitionMS: final ? Int(stats[5] / 1_000) : nil, speakerMS: final && track == .system && speakerUS > 0 ? speakerUS / 1_000 : nil,
-                                quietMS: final ? quiet : nil)
+                                recognitionMS: final || stats[0] == 5 ? Int(stats[5] / 1_000) : nil, speakerMS: final && track == .system && speakerUS > 0 ? speakerUS / 1_000 : nil,
+                                quietMS: final ? quiet : nil, preview: stats[0] == 5))
     }
 }
 

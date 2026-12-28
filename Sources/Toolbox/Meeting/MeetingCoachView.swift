@@ -56,10 +56,11 @@ struct MeetingCoachView: View {
     var small = false
     var compact = false
     @FocusState private var focused: Bool
+    private var together: Bool { compact && model.coach.cue != nil && model.coach.pin?.visible == true }
 
     var body: some View {
         @Bindable var coach = model.coach
-        VStack(alignment: .leading, spacing: small ? 7 : 10) {
+        VStack(alignment: .leading, spacing: together ? 4 : small ? 7 : 10) {
             HStack {
                 MeetingLabel(compact ? "Meeting Assistant" : "Practice", "sparkles", color: Theme.assistant)
                 Spacer()
@@ -137,14 +138,14 @@ struct MeetingCoachView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(small ? 12 : 16).cardBackground(corner: 17)
+        .padding(together ? 8 : small ? 12 : 16).cardBackground(corner: 17)
     }
 
     private var answers: some View {
         @Bindable var coach = model.coach
         @Bindable var model = model
-        return VStack(alignment: .leading, spacing: small ? 7 : 10) {
-            if coach.automatic && model.missingName {
+        return VStack(alignment: .leading, spacing: together ? 4 : small ? 7 : 10) {
+            if coach.automatic && model.missingName && !together {
                 Button {
                     model.tab = .settings
                     if compact { model.compact?.expand() }
@@ -153,6 +154,7 @@ struct MeetingCoachView: View {
                         .font(.callout).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }.buttonStyle(.borderless)
             }
+            if let cue = coach.cue { MeetingCoachingLine(cue: cue) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if let pin = coach.pin, !pin.visible {

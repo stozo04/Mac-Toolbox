@@ -205,4 +205,125 @@ final class MeetingAnswerPinTests: XCTestCase {
         await store.finish(failed: false)
         XCTAssertFalse(store.transcript.showAll)
     }
+
+    func testReassembledTurnPinsFirstRowAndUsesEndOfLastQualifier() throws {
+        var pieces = MeetingLiveTurns()
+        let start = turn("How would you measure retrieval", 4)
+        let qualifier = turn("without generation?", 28)
+        XCTAssertNil(pieces.accept(.init(turn: start, end: 28, role: .caller), forced: true).settled.first)
+        let pending = pieces.accept(.init(turn: qualifier, end: 32, role: .caller), forced: false)
+        let question = try XCTUnwrap(pending.settled.first)
+        XCTAssertEqual(question.segmentIDs, [start.id, qualifier.id])
+        var pin = MeetingAnswerPin(question.turn, questionEnd: question.end)
+        XCTAssertEqual(pin.id, start.id)
+        XCTAssertEqual(pin.question, "How would you measure retrieval without generation?")
+        XCTAssertFalse(pin.observe(turn("I can hear everything now.", 27, mic: true), end: 30, speaking: false))
+        XCTAssertEqual(pin.replyWords, 0)
+        XCTAssertFalse(pin.observe(turn("I would score the rankings.", 33, mic: true), end: 36, speaking: false))
+        XCTAssertTrue(pin.observe(turn("Thanks for sharing.", 38), end: 40, speaking: false))
+        XCTAssertFalse(pin.visible)
+    }
+
+    @MainActor func testOfflineRehearsalReassemblesTheQuestionAndNeverNeedsAnOnlineSession() async throws {
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = MeetingModel(files: try meetingFiles()) { _, _, _, _, _, output in MeetingFixture(feed, output: output) }
+        await model.open(registerQuit: false)
+        model.library.settings.system = true
+        model.start(assistant: true)
+        feed.continuation.yield(.ready(MeetingMetrics.now - 40_000))
+        try await waitUntil("rehearsal started") { model.phase == .live }
+        feed.continuation.yield(.text(.init(track: .system, text: "How would you merge", final: true, offset: 1, forced: true, endOffset: 25)))
+        feed.continuation.yield(.speech(.system, .continuing))
+        feed.continuation.yield(.text(.init(track: .system, text: "intervals?", final: true, offset: 25, endOffset: 28)))
+        try await waitUntil("full question pinned") { model.coach.pin?.question == "How would you merge intervals?" }
+        XCTAssertNil(model.coach.live)
+        XCTAssertNil(model.coach.online)
+        XCTAssertEqual(model.library.record?.segments.map(\.text), ["How would you merge", "intervals?"])
+        model.stop()
+        try await waitUntil("ended rehearsal") { model.finished }
+    }
+
+    func testPreviewMatchingPreservesTechnicalAndNumericDistinctions() {
+        func wording(_ text: String) -> String { MeetingSpokenTurn(turn: turn(text, 2), role: .caller).wording }
+        XCTAssertNotEqual(wording("Test .NET"), wording("Test NET"))
+        XCTAssertNotEqual(wording("Is it C++?"), wording("Is it C?"))
+        XCTAssertNotEqual(wording("Should we use -0.5?"), wording("Should we use 0.5?"))
+        XCTAssertNotEqual(wording("Up by 5.1%"), wording("Up by 51%"))
+        XCTAssertNotEqual(wording("Use .5"), wording("Use 5"))
+        XCTAssertEqual(wording("One step. Another."), wording("One step, another."))
+    }
+
+    func testDiscardingAnEarlierEchoPreservesOnlyTheRealReply() {
+        var pin = MeetingAnswerPin(turn("How would you approach the launch?", 1))
+        let echo = turn("The pilot is next week.", 3, mic: true)
+        XCTAssertFalse(pin.observe(echo, end: 4, speaking: false))
+        XCTAssertFalse(pin.observe(turn("Small trial.", 5, mic: true), end: 6, speaking: false))
+
+        pin.discardEcho(echo.id)
+        pin.discardEcho(echo.id)
+        XCTAssertEqual(pin.replyWords, 2)
+        XCTAssertFalse(pin.observe(turn("Thanks for sharing.", 7), end: 8, speaking: false))
+        XCTAssertTrue(pin.visible)
+        XCTAssertFalse(pin.observe(turn("Then expand.", 9, mic: true), end: 10, speaking: false))
+        XCTAssertTrue(pin.observe(turn("Let's move on.", 11), end: 12, speaking: false))
+    }
+
+    func testUndoingAnEchoReversesOnlyAnUnsupportedAutomaticHandoff() {
+        let question = turn("How would you approach the launch?", 1)
+        let echo = turn("The pilot is next week.", 3, mic: true)
+        let handoff = turn("Thanks for sharing.", 7)
+        var hidden = MeetingAnswerPin(question)
+        XCTAssertFalse(hidden.observe(echo, end: 4, speaking: false))
+        XCTAssertTrue(hidden.observe(handoff, end: 8, speaking: false))
+        XCTAssertFalse(hidden.visible)
+        hidden.discardEcho(echo.id)
+        XCTAssertTrue(hidden.visible)
+        XCTAssertEqual(hidden.replyWords, 0)
+        XCTAssertFalse(hidden.observe(turn("We start with volunteers.", 9, mic: true), end: 10, speaking: false))
+        XCTAssertTrue(hidden.observe(turn("Let's move on.", 11), end: 12, speaking: false))
+
+        var dismissed = MeetingAnswerPin(question)
+        XCTAssertFalse(dismissed.observe(echo, end: 4, speaking: false))
+        dismissed.dismiss()
+        dismissed.discardEcho(echo.id)
+        XCTAssertFalse(dismissed.visible)
+        dismissed.showAgain()
+        XCTAssertTrue(dismissed.visible)
+        XCTAssertEqual(dismissed.replyWords, 0)
+
+        var realReply = MeetingAnswerPin(question)
+        XCTAssertFalse(realReply.observe(echo, end: 4, speaking: false))
+        XCTAssertFalse(realReply.observe(turn("We start with volunteers.", 5, mic: true), end: 6, speaking: false))
+        XCTAssertTrue(realReply.observe(handoff, end: 8, speaking: false))
+        realReply.discardEcho(echo.id)
+        XCTAssertEqual(realReply.replyWords, 4)
+        XCTAssertFalse(realReply.visible)
+    }
+
+    func testLaterReplyAndHandoffStillCountAfterAnEchoWasRemoved() {
+        var pin = MeetingAnswerPin(turn("How would you approach the launch?", 1))
+        let echo = turn("The pilot is next week.", 3, mic: true)
+        XCTAssertFalse(pin.observe(echo, end: 4, speaking: false))
+        XCTAssertTrue(pin.observe(turn("Thanks for sharing.", 5), end: 6, speaking: false))
+        XCTAssertFalse(pin.observe(turn("Start with a small trial.", 7, mic: true), end: 8, speaking: false))
+        XCTAssertFalse(pin.observe(turn("Let's move on.", 9), end: 10, speaking: false))
+        pin.discardEcho(echo.id)
+        XCTAssertEqual(pin.replyWords, 5)
+        XCTAssertFalse(pin.visible)
+    }
+
+    func testFoldingOlderSpeechKeepsTheOriginalReplyWhenRecentAudioIsAnEcho() {
+        var pin = MeetingAnswerPin(turn("How would you approach the launch?", 1))
+        for index in 0..<(MeetingRecentSpeech.capacity + 1) {
+            let time = Double(2 + index)
+            XCTAssertFalse(pin.observe(turn("Continue.", time, mic: true), end: time + 0.5, speaking: false))
+        }
+        let time = Double(MeetingRecentSpeech.capacity + 4)
+        let echo = turn("The pilot is next week.", time, mic: true)
+        XCTAssertFalse(pin.observe(echo, end: time + 1, speaking: false))
+        pin.discardEcho(echo.id)
+        XCTAssertEqual(pin.replyWords, MeetingRecentSpeech.capacity + 1)
+        XCTAssertTrue(pin.observe(turn("Let's move on.", time + 2), end: time + 3, speaking: false))
+    }
 }

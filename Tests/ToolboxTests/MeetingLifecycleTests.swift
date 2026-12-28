@@ -4,6 +4,13 @@ import XCTest
 
 /// Drive the same model lifecycle as live audio, without a device, login or speech engine.
 actor MeetingFixture: MeetingRunning {
+    static let technicalQuestion = """
+    Imagine we are designing a retrieval system for a support team that searches policy documents and product manuals across many regions. \
+    Some questions depend on an exact identifier while others use wording that differs from the source. \
+    We have a small set of labeled queries and limited time before launch. \
+    How would you evaluate whether the retriever returns the right documents, separately from the quality of the generated answer?
+    """
+
     typealias Feed = AsyncStream<MeetingSignal>
     let stream: Feed
     let input: Feed.Continuation

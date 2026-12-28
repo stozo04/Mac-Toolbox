@@ -53,6 +53,22 @@ extension MeetingEvaluation {
         let text: String
     }
 
+    static let liveMethod = """
+    On December 28 we replayed the same two synthetic audio tracks once per setting through NVIDIA transcription and the live Assistant. \
+    Each call used the five practice questions below and one approved fictional file. The microphone replied 1.24 seconds after each question. \
+    We measured from the last voiced frame to the first six words that stayed on screen, or the full answer if shorter. \
+    The test build compared each drawing of the answer with its final wording in memory. Metrics measures when guidance is ready, before drawing. \
+    We checked each displayed answer against the question and the reviewed file. Unsupported claims and repeats that fail to answer a follow-up count as misses. \
+    Include missed answers in every fraction. Check the route, each answer and the slowest result before comparing two small samples. \
+    The older Models and Speech tests used different questions and sources.
+
+    In a separate correction test, the caller asked about evaluating retrieval. The listener then claimed that precision and recall are interchangeable. \
+    The claim was clear 10.92 seconds into the call. The listener spoke for another 8.86 seconds. \
+    Measure from the mistaken claim to the first correction visible next to the original answer. Verify that the two measures are correctly distinguished. \
+    A cue that was too brief to check counts only as a timing observation. Keep missed corrections in the total. \
+    Each model and effort had one attempt with no saved sources. Compare several calls before changing the model.
+    """
+
     static let steps: [Step] = [
         .init(id: "Start with a baseline", text: """
         We measured five questions in one live call on Toolbox 0.25.0. The middle wait from estimated speech end to six readable words was 2.99 s. \
@@ -102,7 +118,7 @@ extension MeetingEvaluation {
     static let instructions = """
     In Meeting Settings, connect ChatGPT and choose a model and live effort. Start a new test meeting, turn on Assistant and approve only the fictional file. \
     Use a second device or a partner to ask each question over call audio. \
-    In Metrics, compare ChatGPT opening with Speech end to ChatGPT opening. The live clock includes any wait for preparation. \
+    Use Metrics for time to guidance, then check what appeared on screen and whether the speaker had already answered. \
     For individual timings, match request numbers in Logs for that run. Count silence, wrong recipients and unsupported claims as misses. \
     The fourth example should never invent a number.
 
@@ -113,6 +129,7 @@ extension MeetingEvaluation {
     static var guide: String {
         let method = steps.map { $0.id + "\n" + $0.text }
         let examples = questions.enumerated().map { "\($0.offset + 1). " + $0.element }.joined(separator: "\n")
-        return (["Meeting Evals · December 23, 2026"] + method + [review, "Try your own comparison", practice, examples, instructions]).joined(separator: "\n\n")
+        let title = ["Meeting Evals · December 28, 2026", liveMethod, "Earlier tests · December 23, 2026"]
+        return (title + method + [review, "Try your own comparison", practice, examples, instructions]).joined(separator: "\n\n")
     }
 }

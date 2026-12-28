@@ -264,13 +264,16 @@ final class MeetingLibrary {
     func receive(_ turn: MeetingUtterance, spokenAt: Date? = nil) -> MeetingTurn? {
         guard let status = record?.status, ["listening", "stopping"].contains(status) else { return nil }
         transcriptRevision &+= 1
-        // NVIDIA and legacy Apple requests have a fixed start. Only SpeechAnalyzer revises its time range.
-        let existing = record?.segments.dropFirst(partStartIndex).lastIndex {
-            !$0.final && $0.track == turn.track && ($0.offset == turn.offset || (turn.revisesStart && abs($0.offset - turn.offset) < 0.6))
-        }
-        if let index = existing {
+        let existing = record?.segments.dropFirst(partStartIndex).lastIndex { transcript.matches($0, turn) }
+        var moved = false
+        if let index = existing, let row = record?.segments[index] {
+            moved = transcript.revise(row, with: turn)
             if turn.text.isEmpty { record?.segments.remove(at: index) }
             else {
+                if moved {
+                    record?.segments[index].offset = turn.offset
+                    record?.segments[index].spokenAt = spokenAt
+                }
                 record?.segments[index].text = turn.text
                 record?.segments[index].final = turn.final
                 record?.segments[index].speaker = turn.speaker
@@ -280,10 +283,11 @@ final class MeetingLibrary {
             let sequence = (record?.segments.last?.sequence ?? -1) + 1
             record?.segments.append(.init(text: turn.text, final: turn.final, offset: turn.offset, sequence: sequence,
                                            track: turn.track, speaker: turn.speaker, overlap: turn.overlap, spokenAt: spokenAt))
+            if let row = record?.segments.last { transcript.revise(row, with: turn) }
         }
         schedule(immediate: turn.final)
         guard let turns = record?.segments, let index = existing ?? (turn.text.isEmpty ? nil : turns.indices.last) else { return nil }
-        transcript.update(turns, at: index)
+        transcript.update(turns, at: index, moved: moved)
         return turn.text.isEmpty ? nil : turns[index]
     }
 
