@@ -106,11 +106,14 @@ struct MeetingSpokenTurn {
         return end >= max(turn.offset, other.turn.offset)
     }
 
-    /// Ignore ASR casing and terminal punctuation, but never equate "5" and
-    /// "-5", or discard a technical qualifier such as the "++" in C++.
+    /// NVIDIA can switch periods and commas between identical spoken
+    /// phrases during finalization. Preserve internal punctuation, signs,
+    /// leading decimals and technical qualifiers such as the ++ in C++.
     var wording: String {
-        turn.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet(charactersIn: ".?!"))
+        turn.text.lowercased().split(whereSeparator: \.isWhitespace).map { word in
+            guard word.count > 1, let last = word.last, ".,?!".contains(last) else { return word }
+            return word.dropLast()
+        }.joined(separator: " ")
     }
 
     func follows(_ previous: Self) -> Bool {

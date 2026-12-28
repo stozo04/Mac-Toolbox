@@ -325,4 +325,23 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         XCTAssertEqual(requests.sent.last?.recent.last?["text"], question)
         XCTAssertEqual(model.library.record?.segments.first?.offset, 5)
     }
+
+    func testNVIDIAChangingOnlySentenceBreaksAtTheCutReusesTheCompletedPreview() async throws {
+        let model = try await meeting()
+        let previewText = "We have labeled queries. Time is limited. How would you evaluate retrieval?"
+        let finalText = "We have labeled queries, time is limited, how would you evaluate retrieval?"
+        requests.respond = { [answer] _ in "IDEA|" + answer }
+        speak("We have labeled queries", at: 1, draft: true)
+        preview(previewText, at: 1)
+        try await waitUntil("preview processed") { model.performance.stats[.completion]?.count == 1 }
+        XCTAssertNil(model.coach.pin)
+        speak(finalText, at: 1, end: 25, cut: true)
+        feed.continuation.yield(.speech(.system, .quiet))
+        speak("Yeah.", at: 26)
+        try await waitUntil("confirmed answer drawn") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.library.record?.segments.map(\.text), [finalText, "Yeah."])
+        XCTAssertEqual(model.coach.pin?.question, finalText)
+        XCTAssertEqual(requests.sent.map(\.question), [previewText])
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }

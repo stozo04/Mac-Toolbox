@@ -17,7 +17,7 @@ struct MeetingUtterance: Sendable {
     var preview = false
 }
 
-/// Resolves the private bridge once, only from the running app. Model files never supply library paths.
+/// Resolve the private bridge from the app bundle. Model files never supply library paths.
 final class MeetingNVIDIABridge: @unchecked Sendable {
     typealias Open = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>?, UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer?
     typealias Push = @convention(c) (UnsafeMutableRawPointer, Int32, UnsafePointer<Float>?, UnsafeMutablePointer<Int64>, Int32) -> UnsafePointer<CChar>?
@@ -26,8 +26,10 @@ final class MeetingNVIDIABridge: @unchecked Sendable {
     let push: Push
     let close: Close
 
-    static let instance: MeetingNVIDIABridge? = {
-        guard let path = Bundle.main.privateFrameworksURL?.appendingPathComponent("MeetingSpeech.dylib").path,
+    static let instance = bundled(in: .main)
+
+    static func bundled(in bundle: Bundle) -> MeetingNVIDIABridge? {
+        guard let path = bundle.privateFrameworksURL?.appendingPathComponent("MeetingSpeech.dylib").path,
               let handle = dlopen(path, RTLD_LOCAL | RTLD_NOW | RTLD_FIRST) else { return nil }
         guard let initFn = dlsym(handle, "meeting_open"), let feedFn = dlsym(handle, "meeting_push"), let closeFn = dlsym(handle, "meeting_close") else {
             dlclose(handle)
@@ -35,7 +37,7 @@ final class MeetingNVIDIABridge: @unchecked Sendable {
         }
         return MeetingNVIDIABridge(open: unsafeBitCast(initFn, to: Open.self),
                                    push: unsafeBitCast(feedFn, to: Push.self), close: unsafeBitCast(closeFn, to: Close.self))
-    }()
+    }
 
     private init(open: @escaping Open, push: @escaping Push, close: @escaping Close) {
         self.open = open
@@ -57,8 +59,8 @@ actor MeetingNVIDIA {
     private var last = [MeetingTrack: Double]()
     private var speakerUS = 0
 
-    init(folder: URL, speakers: Bool) throws {
-        guard let library = MeetingNVIDIABridge.instance else {
+    init(folder: URL, speakers: Bool, bridge library: MeetingNVIDIABridge? = .instance) throws {
+        guard let library else {
             throw MeetingFailure("Open the packaged Toolbox app for NVIDIA speech. Apple Speech also works in a development build.")
         }
         let files = MeetingSpeechAsset.required

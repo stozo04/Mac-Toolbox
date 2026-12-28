@@ -12,12 +12,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
     private let idea = #"{"type":"response.output_text.delta","delta":"IDEA|Start with the motivation and explain the outcome."}"#
     private let followUp = #"{"type":"response.output_text.delta","delta":"ASK|Who owns the launch decision?"}"#
     private let silent = #"{"type":"response.output_text.delta","delta":"SKIP|"}"#
-    private let technicalQuestion = """
-    Imagine we are designing a retrieval system for a support team that searches policy documents and product manuals across many regions. \
-    Some questions depend on an exact identifier while others use wording that differs from the source. \
-    We have a small set of labeled queries and limited time before launch. \
-    How would you evaluate whether the retriever returns the right documents, separately from the quality of the generated answer?
-    """
+    private let technicalQuestion = MeetingFixture.technicalQuestion
     private let retrievalAnswer = "Measure Recall@K against labeled queries. Check answer grounding separately."
     private let request = "Great. Tell me about improving a release checklist."
     private let sample = "I spent time observing users at work."

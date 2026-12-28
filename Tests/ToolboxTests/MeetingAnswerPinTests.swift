@@ -243,4 +243,14 @@ final class MeetingAnswerPinTests: XCTestCase {
         model.stop()
         try await waitUntil("ended rehearsal") { model.finished }
     }
+
+    func testPreviewMatchingPreservesTechnicalAndNumericDistinctions() {
+        func wording(_ text: String) -> String { MeetingSpokenTurn(turn: turn(text, 2), role: .caller).wording }
+        XCTAssertNotEqual(wording("Test .NET"), wording("Test NET"))
+        XCTAssertNotEqual(wording("Is it C++?"), wording("Is it C?"))
+        XCTAssertNotEqual(wording("Should we use -0.5?"), wording("Should we use 0.5?"))
+        XCTAssertNotEqual(wording("Up by 5.1%"), wording("Up by 51%"))
+        XCTAssertNotEqual(wording("Use .5"), wording("Use 5"))
+        XCTAssertEqual(wording("One step. Another."), wording("One step, another."))
+    }
 }
