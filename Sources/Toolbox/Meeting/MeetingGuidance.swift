@@ -121,6 +121,7 @@ final class MeetingGuidance {
     private var serial = 0
     private var newestQuestion: MeetingTurn?
     private var awaitingHandoff: Request?
+    private var awaitingCallerWords = false
 
     private func newerSpeech(than speech: MeetingSpokenTurn) -> Bool {
         let later: (MeetingSpokenTurn) -> Bool = {
@@ -150,6 +151,7 @@ final class MeetingGuidance {
         shown.removeAll()
         newestQuestion = nil
         awaitingHandoff = nil
+        awaitingCallerWords = false
     }
 
     func dismissCue(_ id: Int) {
@@ -168,9 +170,17 @@ final class MeetingGuidance {
     // reply. A draft can still become an acknowledgment, so hold the answer
     // until confirmation without hiding a pin.
     private func waitForHandoff(_ request: Request) -> Bool {
-        guard !request.published, let draft = drafts[.system], draft.role == .caller,
-              request.speech.precedes(draft.turn), !draft.turn.isShortReply, draft.turn.overlap != true,
-              recent.pin(for: request.speech).hasReply(before: draft.turn.offset) else { return false }
+        guard !request.published, request.speech.role == .caller,
+              awaitingCallerWords || drafts[.system] != nil else { return false }
+        let pin = recent.pin(for: request.speech)
+        if awaitingCallerWords {
+            // Speech has started, but the recognizer has no timestamped row yet.
+            guard pin.hasReply(before: .infinity) else { return false }
+        } else {
+            guard let draft = drafts[.system], draft.role == .caller,
+                  request.speech.precedes(draft.turn), !draft.turn.isShortReply, draft.turn.overlap != true,
+                  pin.hasReply(before: draft.turn.offset) else { return false }
+        }
         awaitingHandoff = request
         return true
     }
@@ -182,6 +192,7 @@ final class MeetingGuidance {
     }
 
     func activity(_ activity: MeetingSignal.Activity, on track: MeetingTrack) {
+        if track == .system { awaitingCallerWords = activity == .continuing }
         if let pending = turns.activity(activity, on: track) { finish(pending) }
     }
 
@@ -198,6 +209,7 @@ final class MeetingGuidance {
             coach.pauseCloud("ChatGPT disconnected. Reconnect in Settings.")
             return
         }
+        if track == .system { awaitingCallerWords = false }
         let update = turns.accept(input, forced: forced, quietMS: quietMS) { [weak self] in self?.finish($0) }
         if let history = update.history {
             guard !isEcho(history, speaking: speaking) else { return }
@@ -354,6 +366,20 @@ final class MeetingGuidance {
         consider(request.speech, priority: request.priority)
     }
 
+    private func handleRedirect(_ incoming: MeetingSpokenTurn, _ audience: MeetingAudience) {
+        let turn = incoming.turn
+        guard incoming.role != .user, turn.overlap != true, !turn.isShortReply else { return }
+        let redirect = MeetingQuestion.handsOff(turn.text, normalized: incoming.key)
+        guard redirect || MeetingQuestion.recipient(turn.text, name: audience.name, others: audience.guests) == .other else { return }
+        // Even a very short question can pass the floor to another panelist.
+        // Retire an unseen answer after a reply without disturbing a visible pin.
+        invalidateRequests { speech in
+            guard speech.precedes(turn) else { return false }
+            return redirect || (coach?.pin?.id != speech.turn.id && recent.pin(for: speech).hasReply(before: turn.offset))
+        }
+        advance(to: incoming)
+    }
+
     private func settle(_ incoming: MeetingSpokenTurn, _ audience: MeetingAudience, speaking: Bool) {
         guard let track = incoming.turn.track else { return }
         defer { resolveHandoff(on: track) }
@@ -365,11 +391,7 @@ final class MeetingGuidance {
         guard let speech = audience.eligible(incoming) else {
             invalidateDraft(incoming.turn.id, track: track)
             if audience.contextOnly(incoming) { remember(incoming) }
-            if incoming.role != .user && incoming.turn.overlap != true && !incoming.turn.isShortReply
-                && MeetingQuestion.handsOff(incoming.turn.text, normalized: incoming.key) {
-                invalidateRequests { $0.precedes(incoming.turn) }
-                advance(to: incoming)
-            }
+            handleRedirect(incoming, audience)
             return
         }
         lastFinal[track] = speech

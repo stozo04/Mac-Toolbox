@@ -65,6 +65,7 @@ final class MeetingPerformance {
     private(set) var stats: [MeetingMetrics.Stage: MeetingMetrics.Distribution] = [:]
     private(set) var cancelled = 0
     private(set) var dropped = 0
+    private(set) var lostPreviews = 0
     private var lastWarning = [MeetingMetrics.Stage: Double]()
     private var lastSummary = MeetingMetrics.now
 
@@ -73,6 +74,7 @@ final class MeetingPerformance {
         stats = [:]
         cancelled = 0
         dropped = 0
+        lostPreviews = 0
         lastWarning = [:]
         lastSummary = MeetingMetrics.now
     }
@@ -105,6 +107,11 @@ final class MeetingPerformance {
     func cancelledReply() {
         cancelled += 1
         metrics.event("Stopped a pending coaching reply", ["cancelled": cancelled])
+    }
+
+    func lostPreview(_ error: URLError, request: Int) {
+        lostPreviews += 1
+        metrics.event("Lost a provisional HTTP lookup", ["request": request, "total": lostPreviews], stage: .completion, level: .warning, error: error)
     }
 
     func missed(_ count: Int) {

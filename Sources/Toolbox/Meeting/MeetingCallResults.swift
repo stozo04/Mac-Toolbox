@@ -126,17 +126,17 @@ struct MeetingCallResults: View {
 }
 
 private extension MeetingEvaluation.Column {
-    static let callOpening = Self("Median wait", "From the last spoken word until the first six stable words were visible, or the whole answer if shorter.",
+    static let callOpening = Self("Median wait", "From the last spoken word until six stable words of a useful answer were visible, or the whole answer if shorter.",
                                   "The replay observed the text as it was drawn. Metrics measures when the text is ready, before drawing.")
-    static let callTail = Self("P95", "The 95th percentile of the opening times, using the nearest rank.",
-                               "With five questions this is the slowest opening we saw. It does not tell you how long the next call will take.")
+    static let callTail = Self("P95", "The 95th percentile of useful opening times, using the nearest rank.",
+                               "With at most five answers this is the slowest useful opening. It does not tell you how long the next call will take.")
     static let callComplete = Self("Complete", "The middle wait from the last spoken word to the full useful answer on screen.",
                                    "You may see a useful opening while the rest is arriving.")
     static let callCount = Self("Useful", "How many answers addressed the question without inventing details. This is a manual review of the text, independent of speed.",
                                 "An answer that repeats a previous fact without addressing the follow-up does not count. Expand a row to see the delivered times.")
-    static let callFast = Self("Under 1 s", "How many openings arrived in less than one second.",
+    static let callFast = Self("Under 1 s", "How many useful openings arrived in less than one second.",
                                "An opening at exactly one second misses this target.")
-    static let callEarly = Self("Before reply", "How often the opening appeared before the user began speaking.",
+    static let callEarly = Self("Before reply", "How often a useful opening appeared before the user began speaking.",
                                 "The microphone track starts 1.24 seconds after each question. Expand a row to see when the next question had already begun.")
 
     static let callDetails: [Self] = [

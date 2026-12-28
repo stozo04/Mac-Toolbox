@@ -262,6 +262,9 @@ struct Engine {
                 check(nemo_speech_asr_streaming_recognize(draft, &options, &t.stream));
                 size = t.samples.size();
                 t.output.clear();
+                // Mark a possible handoff before recognition yields words.
+                // Only a confirmed turn can dismiss an answer.
+                stats[0] = continuation;
             }
             // Tell the consumer about real activity before waiting for the first
             // decoded word of the next pass. Keep these signals out of the transcript.
@@ -341,7 +344,7 @@ TOOLBOX_API void *meeting_open(const char *first, const char *second, const char
 }
 
 // One 320-sample, 16 kHz mono frame. A null input drains that track. Output lives until its next call.
-// Kinds: 1 draft, 2 segment, 3 continuation, 4 quiet after cut, 5 draft during quiet, 6 preview failure (ASR status in stats[5]).
+// Kinds: 1 draft, 2 segment, 3 speech onset or continuation, 4 quiet after cut, 5 draft during quiet, 6 preview failure (ASR status in stats[5]).
 // stats contains kind, start sample, trailing samples, speaker, overlap, ASR us, diarization us, forced cut.
 TOOLBOX_API const char *meeting_push(void *context, int32_t index, const float *frameData, int64_t *stats, int32_t allowPreview) noexcept {
     std::fill_n(stats, 8, 0);

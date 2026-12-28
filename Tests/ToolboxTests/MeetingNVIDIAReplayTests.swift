@@ -24,11 +24,18 @@ final class MeetingNVIDIAReplayTests: MeetingCoachingTestCase {
         let origin = MeetingMetrics.now
         var finals = [MeetingUtterance]()
         var attributedDraft = false
+        var detectedStart = false
+        var firstWord = true
         for frame in 0..<(audio.count / 320) {
             let index = frame * 320
             let chunk = MeetingAudioFrame(source: .system, samples: Array(audio[index..<(index + 320)]), end: origin + Double((frame + 1) * 20), number: frame + 1)
             guard let signal = try await engine.consume(chunk, started: origin) else { continue }
+            if case .speech(.system, .continuing) = signal, finals.isEmpty { detectedStart = true }
             if case .text(var turn) = signal {
+                if firstWord {
+                    XCTAssertTrue(detectedStart, "Speech onset must precede the first decoded word")
+                    firstWord = false
+                }
                 if let end = turn.speechEnd { turn.speechEnd = start + (end - origin) }
                 if turn.final { finals.append(turn) }
                 else if !turn.preview && turn.speaker == 1 && turn.text.split(separator: " ").count >= 8 {

@@ -246,11 +246,22 @@ final class MeetingLiveAssistant {
         try check(id)
         guard request.current else { throw CancellationError() }
         let start = MeetingMetrics.now
-        let count = try await plan.stream(input.request(token: token), headers: { [weak self] _ in
-            await self?.recordHeaders(since: start, generation: id)
-        }, update: update)
-        try check(id)
-        return count
+        do {
+            let count = try await plan.stream(input.request(token: token), headers: { [weak self] _ in
+                await self?.recordHeaders(since: start, generation: id)
+            }, update: update)
+            try check(id)
+            return count
+        } catch let error as URLError {
+            try check(id)
+            // A lost speculative HTTP lookup need not close a healthy socket.
+            // Never replay a partial result or suppress an account or usage error.
+            guard socket != nil, request.current, request.callerPrefix, !request.speech.turn.final, request.text.isEmpty,
+                  [.networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut, .notConnectedToInternet].contains(error.code) else { throw error }
+            request.current = false
+            performance.lostPreview(error, request: request.number)
+            return 0
+        }
     }
 
     private func recordHeaders(since start: Double, generation id: UUID) {

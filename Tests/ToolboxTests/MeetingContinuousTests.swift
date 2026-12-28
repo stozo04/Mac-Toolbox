@@ -522,7 +522,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
 
-    private func finishResponseDuringHandoff() async throws -> MeetingModel {
+    private func finishResponseDuringHandoff(beforeFirstWord: Bool = false) async throws -> MeetingModel {
         let model = try await meeting()
         let release = Locked(false)
         defer { release.set(true) }
@@ -535,8 +535,14 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         try await waitUntil("question sent") { self.requests.active == 1 }
         speak("I would use a set of labeled results.", at: 3, end: 5, mic: true)
         try await waitUntil("reply understood") { model.performance.stats[.completion]?.count == 1 }
-        speak("What would you do if another team", at: 6, end: 7, draft: true)
-        try await waitUntil("next question in progress") { model.library.record?.segments.count == 3 }
+        if beforeFirstWord {
+            feed.continuation.yield(.speech(.system, .continuing))
+            feed.continuation.yield(.levels(0, 0.4))
+            try await waitUntil("next speech began") { model.callLevel == 0.4 }
+        } else {
+            speak("What would you do if another team", at: 6, end: 7, draft: true)
+            try await waitUntil("next question in progress") { model.library.record?.segments.count == 3 }
+        }
         release.set(true)
         try await waitUntil("first decision complete") { model.performance.stats[.completion]?.count == 2 }
         XCTAssertNil(model.coach.pin)
@@ -558,6 +564,34 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         let model = try await finishResponseDuringHandoff()
         speak("Yeah.", at: 6, end: 7)
         try await waitUntil("original answer released") { model.coach.online?.text == self.answer }
+        XCTAssertEqual(model.coach.pin?.question, question)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertEqual(requests.sent.count, 2)
+    }
+
+    func testBriefQuestionForAnotherPanelistDiscardsHeldAnswer() async throws {
+        let model = try await finishResponseDuringHandoff()
+        model.invite = .init(id: "panel", title: "Review", start: .now, end: .now.addingTimeInterval(600), guests: ["Kai Park"])
+        speak("Kai, your thoughts?", at: 6, end: 7)
+        try await waitUntil("brief handoff confirmed") { model.library.record?.segments.last?.final == true }
+        XCTAssertNil(model.coach.pin)
+        XCTAssertNil(model.performance.stats[.opening])
+        XCTAssertEqual(requests.sent.count, 2)
+    }
+
+    func testCallActivityCanHoldALateAnswerUntilTheFirstWordIsKnown() async throws {
+        let model = try await finishResponseDuringHandoff(beforeFirstWord: true)
+        let next = "How should we segment the results?"
+        requests.respond = { _ in "IDEA|Compare by language, query type and region." }
+        speak(next, at: 6, end: 8)
+        try await waitUntil("second question answered") { model.coach.pin?.question == next }
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testEmptyCallNoiseReleasesALateAnswerWhenNoWordsWereDecoded() async throws {
+        let model = try await finishResponseDuringHandoff(beforeFirstWord: true)
+        speak("", at: 6, end: 7, cut: true, draft: true)
+        try await waitUntil("empty result released the answer") { model.coach.online?.text == self.answer }
         XCTAssertEqual(model.coach.pin?.question, question)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
         XCTAssertEqual(requests.sent.count, 2)

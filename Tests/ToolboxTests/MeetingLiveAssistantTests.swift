@@ -642,4 +642,57 @@ extension MeetingLiveAssistantTests {
         XCTAssertEqual(sent.value.count, 1)
         try await end(model)
     }
+
+    @MainActor func testLostHTTPPrefixLeavesFullQuestionOnHealthySocket() async throws {
+        let channel = Channel([ready, idea, completed])
+        let sent = Locked(0)
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed) { _, _, _ in
+            sent.update { $0 += 1 }
+            throw URLError(.networkConnectionLost)
+        }
+        try await start(model, feed)
+        let prefix = "How would you explain the trial to a"
+        for draft in [prefix, prefix + " new"] {
+            feed.continuation.yield(.text(.init(track: .system, text: draft, final: false, offset: 1, speaker: 1)))
+        }
+        try await waitUntil("rough prefix failed") { model.performance.lostPreviews == 1 || model.coach.live == nil }
+        let live = try XCTUnwrap(model.coach.live)
+        XCTAssertEqual(live.status, .ready)
+        let question = prefix + " new teammate?"
+        say(question, 1, to: feed)
+        try await waitUntil("new wording reached the socket") { model.coach.online?.pending == false }
+        XCTAssertEqual(try decision(channel, number: 1), question)
+        XCTAssertEqual(channel.closed.value, 0)
+        XCTAssertEqual(sent.value, 1)
+        try await end(model)
+    }
+
+    @MainActor func testRateLimitOrPartialHTTPPrefixStillPausesSharingWithoutReplay() async throws {
+        for status in [401, 429, 0] {
+            let channel = Channel([ready])
+            let sent = Locked(0)
+            let feed = MeetingFixture.Feed.makeStream()
+            defer { feed.continuation.finish() }
+            let model = try await model(channel, feed) { _, _, update in
+                sent.update { $0 += 1 }
+                if status > 0 { throw MeetingFailure("Unavailable", httpStatus: status) }
+                await update("IDEA|Try")
+                throw URLError(.networkConnectionLost)
+            }
+            try await start(model, feed)
+            let prefix = "How would you explain the trial to a"
+            for draft in [prefix, prefix + " new"] {
+                feed.continuation.yield(.text(.init(track: .system, text: draft, final: false, offset: 1, speaker: 1)))
+            }
+            try await waitUntil("stop before another request") { model.assistantIssue != nil && !model.assistantOn }
+            XCTAssertNil(model.coach.live)
+            XCTAssertNil(model.coach.pin)
+            XCTAssertEqual(model.performance.lostPreviews, 0)
+            XCTAssertEqual(channel.outgoing.value.count, 1)
+            XCTAssertEqual(sent.value, 1)
+            try await end(model)
+        }
+    }
 }
