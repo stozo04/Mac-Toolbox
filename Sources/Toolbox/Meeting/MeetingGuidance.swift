@@ -101,9 +101,9 @@ final class MeetingGuidance {
     private var lastFinal = [MeetingTrack: MeetingSpokenTurn]()
     private var latest = [MeetingTrack: Request]()
     private var running = [Int: Request]()
-    private var queued: Request?
+    private var queued = [MeetingTrack: Request]()
     private var serial = 0
-    private var newestQuestion = -Double.infinity
+    private var newestQuestion: MeetingTurn?
 
     private func newerSpeech(than speech: MeetingSpokenTurn) -> Bool {
         let later: (MeetingSpokenTurn) -> Bool = {
@@ -119,7 +119,7 @@ final class MeetingGuidance {
         }
         turns.reset()
         running.removeAll()
-        queued = nil
+        queued.removeAll()
         latest.removeAll()
         drafts.removeAll()
         lastFinal.removeAll()
@@ -130,7 +130,7 @@ final class MeetingGuidance {
         dismissed = nil
         lastCue = nil
         shown.removeAll()
-        newestQuestion = -.infinity
+        newestQuestion = nil
     }
 
     func dismissCue(_ id: Int) {
@@ -242,9 +242,12 @@ final class MeetingGuidance {
         if request.published, !request.finished { coach?.withdraw(request.speech.turn.id) }
     }
 
-    private func supersede(before offset: Double) {
-        for request in running.values where request.speech.through < offset { retire(request) }
-        if let queued, queued.speech.through < offset { retire(queued) }
+    private func invalidateRequests(where matches: (MeetingSpokenTurn) -> Bool) {
+        for request in running.values where matches(request.speech) { retire(request) }
+        for (track, request) in queued where matches(request.speech) {
+            retire(request)
+            queued[track] = nil
+        }
     }
 
     /// A new hypothesis can retract a pending request without changing
@@ -281,7 +284,9 @@ final class MeetingGuidance {
         memory.remove(id)
         shown.removeAll { $0.id == id }
         if lastFinal[track]?.turn.id == id { lastFinal[track] = nil }
-        if let request = latest[track], request.speech.turn.id == id { retire(request) }
+        invalidateRequests { $0.turn.id == id }
+        if latest[track]?.speech.turn.id == id { latest[track] = nil }
+        if newestQuestion?.id == id { newestQuestion = nil }
         if let cue, cue.turnID == id || cue.citedTurns.contains(id) {
             self.cue = nil
             lastCue = nil
@@ -296,7 +301,7 @@ final class MeetingGuidance {
         // already left without earlier speech, refresh that revision only
         // before the first delta. Never replay a partial response.
         guard let request = latest[.system], request.current, request.speech.turn.final,
-              request.speech.turn.offset > speech.turn.offset, request.text.isEmpty, !request.finished,
+              request.speech.turn.id != speech.turn.id, request.text.isEmpty, !request.finished,
               let sent = request.context, sent != context(for: request.speech) else { return }
         consider(request.speech, priority: request.priority)
     }
@@ -313,7 +318,7 @@ final class MeetingGuidance {
             if audience.contextOnly(incoming) { remember(incoming) }
             if incoming.role != .user && incoming.turn.overlap != true && !incoming.turn.isShortReply
                 && MeetingQuestion.handsOff(incoming.turn.text, normalized: incoming.key) {
-                supersede(before: incoming.turn.offset)
+                invalidateRequests { $0.precedes(incoming.turn) }
                 advance(to: incoming)
             }
             return
@@ -321,16 +326,16 @@ final class MeetingGuidance {
         lastFinal[track] = speech
         defer { remember(speech) }
         advance(to: speech)
-        if speech.through < newestQuestion {
+        if speech.precedes(newestQuestion) {
             invalidateDraft(speech.turn.id, track: track)
             return
         }
         reconcile(speech, on: track)
         let priority = audience.directed(speech)
         if priority {
-            newestQuestion = speech.turn.offset
-            supersede(before: newestQuestion)
-            if queued?.speech.turn.id == speech.turn.id { makeRoomForQuestion() }
+            newestQuestion = speech.turn
+            invalidateRequests { $0.precedes(speech.turn) }
+            if queued[track]?.speech.turn.id == speech.turn.id { makeRoomForQuestion() }
         }
         // A revised statement can become a directed question. Reassess
         // its intent and let it bypass a stalled background stream.
@@ -361,13 +366,16 @@ final class MeetingGuidance {
         if let previous, !previous.priority || previous.speech.turn.id == speech.turn.id { retire(previous) }
         serial += 1
         let request = Request(serial, speech: speech, priority: priority)
-        if !canLaunch(request) {
-            if let queued, queued.current, queued.priority && !priority { return }
-            queued?.current = false
-            queued = request
-            if priority { makeRoomForQuestion() }
-        } else { launch(request) }
+        // Coalesce per track. A late final from the other track contributes
+        // context when this request starts, without evicting the opportunity.
+        if let prior = queued[track], prior.current && prior.priority && !priority { return }
+        queued.removeValue(forKey: track)?.current = false
         latest[track] = request
+        if canLaunch(request) { launch(request) }
+        else {
+            queued[track] = request
+            if priority { makeRoomForQuestion() }
+        }
     }
 
     /// A directed question or the other track can use the free stream.
@@ -382,6 +390,17 @@ final class MeetingGuidance {
     private func makeRoomForQuestion() {
         guard running.count == 2, !running.values.contains(where: { $0.task?.isCancelled == true }) else { return }
         running.values.first { !$0.current && !$0.usingSocket }?.task?.cancel()
+    }
+
+    private func launchNext() {
+        let ready = queued.values.filter { $0.current && canLaunch($0) }
+        let next = ready.max { left, right in
+            if left.priority != right.priority { return right.priority }
+            return left.speech.through < right.speech.through
+        }
+        guard let next, let track = next.speech.turn.track else { return }
+        queued[track] = nil
+        launch(next)
     }
 
     private func launch(_ request: Request) {
@@ -399,10 +418,7 @@ final class MeetingGuidance {
         defer {
             request.task = nil
             running[request.number] = nil
-            if let queued, canLaunch(queued) {
-                self.queued = nil
-                if queued.current { launch(queued) }
-            }
+            launchNext()
         }
         guard request.current, let coach, let session = coach.live, session.guidance === self else { return }
         do {
@@ -438,7 +454,7 @@ final class MeetingGuidance {
     private func display(_ request: Request) {
         guard let coach, let live = coach.live, live.connected, live.guidance === self, request.current else { return }
         let speech = request.speech
-        guard speech.turn.final || speech.role == .user, speech.through >= newestQuestion, let context = request.context else { return }
+        guard speech.turn.final || speech.role == .user, !speech.precedes(newestQuestion), let context = request.context else { return }
         let decision = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if request.finished && decision == "HOLD|" { return }
         if request.finished && speech.turn.final && decision == "KEEP|" {

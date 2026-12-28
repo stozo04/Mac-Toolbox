@@ -97,6 +97,14 @@ struct MeetingSpokenTurn {
     /// explanation can still respond to an interruption after that start.
     var through: Double { max(turn.offset, end ?? turn.offset) }
 
+    /// A listener may keep speaking through an interruption. Other speakers'
+    /// requests belong to their own turns even when the endpoints touch.
+    func precedes(_ next: MeetingTurn?) -> Bool {
+        guard let next, turn.id != next.id else { return false }
+        if role == .user && through > next.offset { return false }
+        return (turn.offset, turn.sequence) < (next.offset, next.sequence)
+    }
+
     func repeatsAudio(of other: Self) -> Bool {
         guard abs(turn.offset - other.turn.offset) < 3, wording == other.wording else { return false }
         // A caller repeating a short statement as a follow-up after a gap

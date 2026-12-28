@@ -454,4 +454,98 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.coach.pin?.question, question)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testAdjacentQuestionsCannotRestoreTheOlderAnswerIfItArrivesLast() async throws {
+        let model = try await meeting()
+        let stalled = Locked(true)
+        defer { stalled.set(false) }
+        let followUp = "How would you measure latency?"
+        let response = "Track the time to first useful text."
+        requests.respond = { [question, answer] input in
+            if input.utterance == question {
+                try await waitUntil("finish the older response") { !stalled.value }
+                return "IDEA|" + answer
+            }
+            return "IDEA|" + response
+        }
+        speak(question, at: 1, end: 3)
+        try await waitUntil("first request active") { self.requests.active == 1 }
+        speak(followUp, at: 3, end: 5, speaker: 2)
+        try await waitUntil("next answer") { model.coach.online?.text == response }
+        stalled.set(false)
+        try await waitUntil("older answer arrived") { self.requests.active == 0 }
+        XCTAssertEqual(model.coach.pin?.question, followUp)
+        XCTAssertEqual(model.coach.online?.text, response)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testOutOfOrderMicrophoneFinalCannotEvictAQueuedCallerOpportunity() async throws {
+        let model = try await meeting()
+        let blocked = Locked(true)
+        defer { blocked.set(false) }
+        let statement = "We can ship Friday."
+        let note = "I reviewed the draft."
+        requests.respond = { input in
+            try await waitUntil("release both streams") { !blocked.value }
+            return input.utterance == statement ? "ASK|Who owns rollback?" : "SKIP|"
+        }
+        speak("The team is preparing a draft.", at: 1)
+        try await waitUntil("caller stream") { self.requests.active == 1 }
+        speak("I am here.", at: 2, mic: true)
+        try await waitUntil("both streams occupied") { self.requests.active == 2 }
+        speak(statement, at: 8, end: 9)
+        speak(note, at: 4, end: 6, mic: true)
+        try await waitUntil("both pending turns recorded") { model.library.record?.segments.count == 4 }
+        blocked.set(false)
+        try await waitUntil(timeout: .seconds(1), "caller opportunity was considered") { model.coach.cue?.text == "Who owns rollback?" }
+        try await waitUntil("streams drained") { self.requests.active == 0 }
+        let report = requests.sent.filter { $0.utterance == statement }
+        XCTAssertEqual(report.count, 1)
+        XCTAssertEqual(report.first?.recent.last?["text"], note)
+        XCTAssertEqual(requests.sent.filter { $0.utterance == note }.count, 1)
+        XCTAssertEqual(requests.peak, 2)
+    }
+
+    func testReclassifiedEchoRetiresAnOlderRequestAfterAnotherStatementArrives() async throws {
+        let model = try await meeting()
+        let stalled = Locked(true)
+        defer { stalled.set(false) }
+        requests.respond = { [question, answer] input in
+            guard input.speaker != "You", input.utterance == question else { return "SKIP|" }
+            try await waitUntil("remove mistaken attribution") { !stalled.value }
+            return "IDEA|" + answer
+        }
+        speak(question, at: 1.1, end: 3.1)
+        try await waitUntil("question left") { self.requests.active == 1 }
+        speak("The report is available.", at: 4, end: 5)
+        speak(question, at: 1, end: 3, mic: true)
+        try await waitUntil("earlier microphone confirmed") { model.library.record?.segments.count == 3 }
+        stalled.set(false)
+        try await waitUntil("latest statement processed") { self.requests.active == 0 && self.requests.sent.count > 1 }
+        XCTAssertNil(model.coach.pin)
+        XCTAssertNil(model.coach.online)
+        XCTAssertNil(model.performance.stats[.opening])
+    }
+
+    func testCorrectionDuringCallerSpeechRefreshesTheRequestBeforeItsFirstDelta() async throws {
+        let model = try await meeting()
+        let correction = "Actually the team chose local storage."
+        let updated = "Consider encryption for local storage."
+        let blocked = Locked(true)
+        defer { blocked.set(false) }
+        requests.respond = { input in
+            if input.speaker == "You" { return "SKIP|" }
+            if input.recent.contains(where: { $0["text"] == correction }) { return "IDEA|" + updated }
+            try await waitUntil("initial answer") { !blocked.value }
+            return "IDEA|Choose a hosting region."
+        }
+        speak("What matters for the storage decision?", at: 1, end: 15)
+        try await waitUntil("caller in flight") { self.requests.active == 1 }
+        speak(correction, at: 8, end: 12, mic: true)
+        try await waitUntil("microphone finalized") { model.library.record?.segments.count == 2 }
+        blocked.set(false)
+        try await waitUntil("question answered") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.coach.online?.text, updated)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }
