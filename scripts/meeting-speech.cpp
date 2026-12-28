@@ -276,6 +276,14 @@ struct Engine {
         if (!t.stream) return nullptr;
         stats[1] = t.received - static_cast<int64_t>(t.samples.size());
         stats[2] = t.received - t.lastVoice;
+        // Share the same speaker evidence on stable drafts, previews and
+        // finals. Two voices can be evident long before either pauses.
+        const auto identify = [&] {
+            if (index != 1 || !voices) return;
+            const auto before = Clock::now();
+            label(stats[1] / double(rate), t.lastVoice / double(rate), stats);
+            stats[6] += elapsedUS(before);
+        };
         if (!flush && t.samples.size() < utteranceLimit && stats[2] < trailingQuiet) {
             // After one 80 ms encoder frame of quiet, get a provisional
             // full-context reading. Keep the stream open and let the final
@@ -285,8 +293,8 @@ struct Engine {
                 try {
                     auto text = recognize(t, options);
                     if (!text.empty()) {
-                        if (index == 1 && voices) label(stats[1] / double(rate), t.lastVoice / double(rate), stats);
                         stats[5] = elapsedUS(before);
+                        identify();
                         stats[0] = previewText;
                         t.previewing = true;
                         t.output = std::move(text);
@@ -300,6 +308,7 @@ struct Engine {
             }
             if (stats[2] == 0) t.previewing = false;
             if (t.previewing || t.draft.empty() || t.draft == t.output) return nullptr;
+            identify();
             stats[0] = draftText;
             t.output = t.draft;
             return t.output.c_str();
@@ -309,11 +318,7 @@ struct Engine {
         t.collect();
         t.output = recognize(t, options);
         stats[5] = elapsedUS(start);
-        if (index == 1 && voices) {
-            const auto before = Clock::now();
-            label(stats[1] / double(rate), t.lastVoice / double(rate), stats);
-            stats[6] += elapsedUS(before);
-        }
+        identify();
         stats[0] = segment;
         stats[7] = t.output.empty() ? 2 : forced(t.samples.size(), stats[2]);
         if (t.output.empty()) t.output = t.draft;

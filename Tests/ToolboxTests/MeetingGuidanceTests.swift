@@ -603,4 +603,20 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.coach.cue?.text, initial)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testOverlappingDraftsNeverScheduleGuidanceOrBecomeFollowUpEvidence() async throws {
+        let model = try await meeting()
+        let mixed = "What is the current timeline for delivering the project"
+        speak(mixed, at: 1, speaker: nil, overlap: true, draft: true)
+        speak(mixed + " to customers", at: 1, speaker: nil, overlap: true, draft: true)
+        speak("What is the project?", at: 1, speaker: nil, overlap: true)
+        speak("Never mind, that is already settled.", at: 6)
+        speak(question, at: 10, speaker: 2)
+        try await waitUntil("question after overlap") { self.requests.sent.last?.utterance == self.question }
+        XCTAssertEqual(requests.sent.map(\.utterance), [question])
+        XCTAssertEqual(requests.sent.first?.recent.count, 0)
+        XCTAssertEqual(requests.sent.first?.speaker, "Speaker 2")
+        XCTAssertEqual(model.library.record?.segments.first?.overlap, true)
+        XCTAssertEqual(model.library.record?.segments.count, 3)
+    }
 }

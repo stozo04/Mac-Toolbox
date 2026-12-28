@@ -23,6 +23,7 @@ final class MeetingNVIDIAReplayTests: MeetingCoachingTestCase {
         // Accelerate the replay while preserving timestamps and speech order.
         let origin = MeetingMetrics.now
         var finals = [MeetingUtterance]()
+        var attributedDraft = false
         for frame in 0..<(audio.count / 320) {
             let index = frame * 320
             let chunk = MeetingAudioFrame(source: .system, samples: Array(audio[index..<(index + 320)]), end: origin + Double((frame + 1) * 20), number: frame + 1)
@@ -30,9 +31,13 @@ final class MeetingNVIDIAReplayTests: MeetingCoachingTestCase {
             if case .text(var turn) = signal {
                 if let end = turn.speechEnd { turn.speechEnd = start + (end - origin) }
                 if turn.final { finals.append(turn) }
+                else if !turn.preview && turn.speaker == 1 && turn.text.split(separator: " ").count >= 8 {
+                    attributedDraft = true
+                }
                 feed.continuation.yield(.text(turn))
             } else { feed.continuation.yield(signal) }
         }
+        XCTAssertTrue(attributedDraft, "Check the live speaker before sending a stable draft, even without a pause")
         XCTAssertEqual(finals.map(\.forced), [true, false])
         XCTAssertEqual(finals.map(\.speaker), [1, 1])
         XCTAssertEqual(finals.map { MeetingTopic.normalized($0.text) }, [expected, "yeah"])
