@@ -167,6 +167,8 @@ struct MeetingSuggestion: Equatable, Sendable {
     var failed = false
     var abstained = false
     var openingMS: Int?
+    /// Row IDs of cited speech, so a late echo can revoke its attribution.
+    var citedTurns = [String]()
 
     static func unverified(_ engine: String) -> Self {
         .init(text: "No verified detail for this question. Ask for clarification or add a source.", origin: engine, abstained: true)

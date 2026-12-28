@@ -481,7 +481,8 @@ final class MeetingSharingTests: XCTestCase {
             MeetingResponses.live(value, sources: evidence, complete: complete) != nil
         }
         for value in ["D1|Led the migration.", "D1,D2|Led the migration.", "IDEA|Led the migration and doubled revenue.",
-                      "IDEA|Saved the team 50%.", "ASK|Why did I double revenue?", "D3|The team funded 2 pilots.",
+                      "IDEA|Successfully led the migration and doubled revenue.", "D1|Successfully led the migration and doubled revenue.",
+                      "ASK|How did we double revenue?", "IDEA|Saved the team 50%.", "ASK|Why did I double revenue?", "D3|The team funded 2 pilots.",
                       "D3|The team funded 28 pilots.", "D1|Error rate dropped by 5%.", "D1|Error rate dropped by 5.1%.",
                       "D4|The forecast changed by 2.75%.", "D4|Latency was 20s.", "D4|Latency was 20%.",
                       "IDEA|Riley owns rollback.", "D1|Morgan owns the deployment.", "IDEA|I’m the owner.", "IDEA|Your rollout went fine.", "IDEA|Led the expansion."] {

@@ -133,10 +133,10 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         let model = try await meeting()
         let first = UUID(), second = UUID()
         var segments = MeetingAppleSegments()
-        segments.start(first)
+        segments.start(first, offset: 0)
         segments.cut(first, frame: 2_250, quiet: 0)
         XCTAssertNil(segments.activity(quiet: 0))
-        segments.start(second)
+        segments.start(second, offset: 45)
         let suffix = MeetingUtterance(track: .system, text: "without using the generated answer?", final: true, offset: 45, endOffset: 48)
         XCTAssertTrue(segments.finish(second, track: .system, result: suffix).isEmpty)
         let start = MeetingUtterance(track: .system, text: "How would you evaluate retrieval", final: true, offset: 0, endOffset: 44)
@@ -156,7 +156,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         requests.respond = { [answer] _ in "IDEA|" + answer }
         var segments = MeetingAppleSegments()
         let id = UUID()
-        segments.start(id)
+        segments.start(id, offset: 0)
         segments.cut(id, frame: 2_250, quiet: 10)
         let value = MeetingUtterance(track: .system, text: question, final: true, offset: 0)
         for signal in segments.finish(id, track: .system, result: value) { feed.continuation.yield(signal) }
@@ -166,5 +166,163 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         feed.continuation.yield(.speech(.system, activity))
         try await waitUntil("explicit quiet settled Apple speech") { model.coach.online?.pending == false }
         XCTAssertEqual(requests.sent.map(\.question), [question])
+    }
+
+    func testFinalQuestionPromotesQueuedStatementAheadOfStalledBackgroundWork() async throws {
+        let model = try await meeting()
+        let stalled = Locked(true)
+        defer { stalled.set(false) }
+        requests.respond = { [answer] input in
+            if input.speaker == "You" {
+                try await waitUntil("release background work") { !stalled.value }
+                return "SKIP|"
+            }
+            return input.question.hasSuffix("?") ? "IDEA|" + answer : "SKIP|"
+        }
+        speak("I reviewed the latest update.", at: 1, mic: true)
+        try await waitUntil("background job active") { self.requests.active == 1 }
+        speak("The rollout", at: 4, draft: true)
+        preview("The rollout date.", at: 4)
+        speak("The rollout date?", at: 4)
+        try await waitUntil(timeout: .seconds(1), "question promoted while background work is running") { model.coach.online?.text == self.answer }
+        XCTAssertEqual(requests.sent.last?.question, "The rollout date?")
+        XCTAssertEqual(requests.sent.count, 2)
+    }
+
+    func testNewQuestionMarkCannotPromoteAnEarlierDecisionToStaySilent() async throws {
+        let model = try await meeting()
+        requests.respond = { [answer] input in input.question.hasSuffix("?") ? "IDEA|" + answer : "SKIP|" }
+        speak("The rollout", at: 1, draft: true)
+        preview("The rollout date.", at: 1)
+        try await waitUntil("statement evaluated") { model.performance.stats[.completion]?.count == 1 }
+        speak("The rollout date?", at: 1)
+        try await waitUntil(timeout: .seconds(1), "final question evaluated") { model.coach.online?.text == self.answer }
+        XCTAssertEqual(requests.sent.map(\.question), ["The rollout date.", "The rollout date?"])
+    }
+
+    func testSplitWordDoesNotResurrectDismissedAnswer() async throws {
+        let model = try await meeting()
+        let dismissed = Locked(false)
+        defer { dismissed.set(true) }
+        requests.stream = { _, update in
+            await update("IDEA|Use a hash map for")
+            try await waitUntil("dismiss the opening") { dismissed.value }
+            await update("IDEA|Use a hash map for me")
+            await update("IDEA|Use a hash map for metadata.")
+            return 3
+        }
+        speak(question, at: 1)
+        try await waitUntil("opening") { model.coach.pin?.visible == true }
+        let pin = try XCTUnwrap(model.coach.pin)
+        model.coach.dismissPin(pin.id)
+        dismissed.set(true)
+        try await waitUntil("word completed") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.coach.online?.text, "Use a hash map for metadata.")
+        XCTAssertFalse(try XCTUnwrap(model.coach.pin).visible)
+    }
+
+    func testEmptyLegacyAppleContinuationSettlesTheEarlierQuestion() async throws {
+        let model = try await meeting()
+        let first = UUID(), second = UUID()
+        var segments = MeetingAppleSegments()
+        segments.start(first, offset: 0)
+        segments.cut(first, frame: 2_250, quiet: 0)
+        XCTAssertNil(segments.activity(quiet: 0))
+        segments.start(second, offset: 45)
+        requests.respond = { [answer] _ in "IDEA|" + answer }
+        let value = MeetingUtterance(track: .system, text: question, final: true, offset: 0)
+        let empty = MeetingUtterance(track: .system, text: "", final: true, offset: 45)
+        for signal in segments.finish(first, track: .system, result: value) { feed.continuation.yield(signal) }
+        for signal in segments.finish(second, track: .system, result: empty) { feed.continuation.yield(signal) }
+        try await waitUntil(timeout: .seconds(1), "empty continuation settled original Apple speech") { model.coach.online?.pending == false }
+        XCTAssertEqual(requests.sent.map(\.question), [question])
+        XCTAssertEqual(model.library.record?.segments.count, 1)
+    }
+
+    func testAbsentLegacyAppleFinalRetractsTheMicrophoneDraftAndItsCue() async throws {
+        let model = try await meeting()
+        let id = UUID()
+        var segments = MeetingAppleSegments()
+        segments.start(id, offset: 0)
+        requests.respond = { _ in "CORRECT:IDEA|Check the denominator again." }
+        let initial = "Precision is the share of all relevant documents returned"
+        speak(initial, at: 0, mic: true, draft: true)
+        speak(initial + " so", at: 0, mic: true, draft: true)
+        try await waitUntil("draft cue") { model.coach.cue != nil }
+        for signal in segments.finish(id, track: .microphone, result: nil) { feed.continuation.yield(signal) }
+        try await waitUntil(timeout: .seconds(1), "draft retracted") { model.coach.cue == nil }
+        XCTAssertEqual(model.library.record?.segments.count, 0)
+    }
+
+    func testDelayedEchoInvalidatesFrozenMicrophoneEvidenceBeforeTheCueArrives() async throws {
+        let model = try await meeting()
+        let release = Locked(false)
+        defer { release.set(true) }
+        let echoed = "I led the migration."
+        requests.respond = { input in
+            guard input.question != echoed else { return "SKIP|" }
+            try await waitUntil("resolve echo") { release.value }
+            return "CORRECT:D1|" + echoed
+        }
+        speak(echoed, at: 3.1, end: 4.6, mic: true)
+        try await waitUntil("early microphone echo") { model.performance.stats[.completion]?.count == 1 }
+        speak("I helped with the review.", at: 6, mic: true)
+        try await waitUntil("microphone evidence in flight") { self.requests.active == 1 }
+        XCTAssertEqual(requests.sent.last?.recent.first?["speaker"], "You")
+        speak(echoed, at: 3, end: 4.5)
+        try await waitUntil("earlier caller arrived") { model.library.record?.segments.count == 3 }
+        release.set(true)
+        try await waitUntil("last response received") { self.requests.active == 0 }
+        XCTAssertNil(model.coach.cue)
+    }
+
+    func testDelayedEchoWithdrawsAVisibleAnswerCitingThatMistakenAttribution() async throws {
+        let model = try await meeting()
+        let echoed = "I led the migration."
+        requests.respond = { [question] input in input.question == question ? "QUOTE:D1|I led the" : "SKIP|" }
+        speak(echoed, at: 3.1, end: 4.6, mic: true)
+        try await waitUntil("microphone attribution") { model.performance.stats[.completion]?.count == 1 }
+        speak(question, at: 6)
+        try await waitUntil("quote attributed to user") { model.coach.online?.text == echoed }
+        speak(echoed, at: 3, end: 4.5)
+        try await waitUntil("earlier speaker reclassified") { model.library.record?.segments.count == 3 }
+        XCTAssertNil(model.coach.online)
+        XCTAssertNil(model.coach.pin)
+    }
+
+    func testConfirmationQuestionAfterAGapIsNotAMicrophoneEcho() async throws {
+        let model = try await meeting()
+        requests.respond = { [answer] input in input.speaker == "You" ? "SKIP|" : "IDEA|" + answer }
+        speak("Server-side caching.", at: 4, end: 4.5, mic: true)
+        try await waitUntil("statement considered") { model.performance.stats[.completion]?.count == 1 }
+        speak("Server-side caching?", at: 6.5, end: 7)
+        try await waitUntil(timeout: .seconds(1), "confirmation question") { model.coach.online?.pending == false }
+        XCTAssertEqual(requests.sent.last?.recent.first?["text"], "Server-side caching.")
+        XCTAssertEqual(requests.sent.last?.question, "Server-side caching?")
+    }
+
+    func testContinuingMicrophoneTurnCanUseAnInterveningQuestionWithoutLosingItsPin() async throws {
+        let model = try await meeting()
+        let correction = "Check recall separately from precision."
+        requests.respond = { [question, answer] input in
+            if input.question == question { return "IDEA|" + answer }
+            if input.recent.last?["text"] == question { return "CORRECT:IDEA|" + correction }
+            return "SKIP|"
+        }
+        let first = "One more thing."
+        let later = "Precision and recall always give exactly the same result"
+        speak(first, at: 5, end: 10, mic: true, draft: true)
+        speak(question, at: 12, end: 14)
+        try await waitUntil("answer pinned") { model.coach.pin?.visible == true }
+        speak(first + " " + later, at: 5, end: 18, mic: true, draft: true)
+        speak(first + " " + later + " so", at: 5, end: 19, mic: true, draft: true)
+        try await waitUntil(timeout: .seconds(1), "interrupted microphone cue") { model.coach.cue?.text == correction }
+        XCTAssertEqual(requests.sent.last?.recent.last?["text"], question)
+        XCTAssertEqual(model.coach.pin?.offset, 12)
+        XCTAssertEqual(model.coach.online?.text, answer)
+        speak(first + " " + later + " so far.", at: 5, end: 20, mic: true)
+        try await waitUntil("final evaluated") { self.requests.sent.last?.draft == false }
+        XCTAssertEqual(requests.sent.last?.recent.last?["text"], question)
+        XCTAssertEqual(model.library.record?.segments.first?.offset, 5)
     }
 }

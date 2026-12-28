@@ -342,8 +342,8 @@ final class MeetingCoach {
     func discardEcho(_ id: String) {
         if latestReply?.turn.id == id { latestReply = nil }
         pin?.discardEcho(id)
-        previous[id] = nil
-        withdraw(id)
+        previous = previous.filter { $0.key != id && $0.value.online?.citedTurns.contains(id) != true }
+        if let anchor, anchor == id || online?.citedTurns.contains(id) == true { withdraw(anchor) }
     }
 
     func withdraw(_ id: String) {

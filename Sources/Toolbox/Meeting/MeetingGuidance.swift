@@ -54,6 +54,7 @@ final class MeetingGuidance {
         let kind: MeetingResponses.Intervention
         let label: String
         let text: String
+        let citedTurns: [String]
     }
 
     @MainActor final class Request {
@@ -98,7 +99,7 @@ final class MeetingGuidance {
 
     private func newerSpeech(than speech: MeetingSpokenTurn) -> Bool {
         let later: (MeetingSpokenTurn) -> Bool = {
-            $0.turn.id != speech.turn.id && $0.turn.offset > speech.turn.offset && !$0.turn.isShortReply && $0.turn.overlap != true
+            $0.turn.id != speech.turn.id && $0.turn.offset > speech.through && !$0.turn.isShortReply && $0.turn.overlap != true
         }
         return drafts.values.contains(where: later) || lastFinal.values.contains(where: later)
     }
@@ -234,8 +235,8 @@ final class MeetingGuidance {
     }
 
     private func supersede(before offset: Double) {
-        for request in running.values where request.speech.turn.offset < offset { retire(request) }
-        if let queued, queued.speech.turn.offset < offset { retire(queued) }
+        for request in running.values where request.speech.through < offset { retire(request) }
+        if let queued, queued.speech.through < offset { retire(queued) }
     }
 
     private func invalidateDraft(_ id: String, track: MeetingTrack) {
@@ -258,7 +259,10 @@ final class MeetingGuidance {
         memory.remove(id)
         if lastFinal[track]?.turn.id == id { lastFinal[track] = nil }
         if let request = latest[track], request.speech.turn.id == id { retire(request) }
-        if cue?.turnID == id { cue = nil; lastCue = nil }
+        if let cue, cue.turnID == id || cue.citedTurns.contains(id) {
+            self.cue = nil
+            lastCue = nil
+        }
         coach?.discardEcho(id)
         return false
     }
@@ -294,7 +298,7 @@ final class MeetingGuidance {
         lastFinal[track] = speech
         defer { remember(speech) }
         advance(to: speech)
-        if speech.turn.offset < newestQuestion {
+        if speech.through < newestQuestion {
             invalidateDraft(speech.turn.id, track: track)
             return
         }
@@ -304,7 +308,9 @@ final class MeetingGuidance {
             supersede(before: newestQuestion)
             if queued?.speech.turn.id == speech.turn.id { makeRoomForQuestion() }
         }
-        if let request = latest[track], request.current, request.speech.turn.id == speech.turn.id,
+        // A revised statement can become a directed question. Reassess
+        // its intent and let it bypass a stalled background stream.
+        if let request = latest[track], request.current, request.priority == priority, request.speech.turn.id == speech.turn.id,
            request.speech.wording == speech.wording, request.speech.turn.speaker == speech.turn.speaker,
            request.context == nil || request.context == context(for: speech) {
             // Promote the exact preview. Only a confirmed remote turn may put
@@ -405,12 +411,14 @@ final class MeetingGuidance {
     private func display(_ request: Request) {
         guard let coach, let live = coach.live, live.connected, live.guidance === self, request.current else { return }
         let speech = request.speech
-        guard speech.turn.final || speech.role == .user, speech.turn.offset >= newestQuestion, let context = request.context else { return }
+        guard speech.turn.final || speech.role == .user, speech.through >= newestQuestion, let context = request.context else { return }
         if request.finished && speech.turn.final && request.text.trimmingCharacters(in: .whitespacesAndNewlines) == "KEEP|" {
             memory.highlight(speech.turn.id)
         }
         guard let guidance = MeetingResponses.live(request.text, sources: live.brief.items + context, complete: request.finished) else {
-            if request.published { coach.withdraw(speech.turn.id) }
+            // A delta can end inside a word. Keep the last verified prefix
+            // and its dismissal state until the complete answer is known.
+            if request.finished && request.published { coach.withdraw(speech.turn.id) }
             if request.finished && speech.turn.final && cue?.turnID == speech.turn.id {
                 cue = nil
                 lastCue = nil
@@ -419,6 +427,9 @@ final class MeetingGuidance {
         }
         let elapsed = MeetingMetrics.elapsed(request.start)
         var answer = guidance.value
+        // A delayed system final can prove an earlier microphone excerpt
+        // was an echo, even after this request froze its evidence.
+        guard answer.citedTurns.allSatisfy(memory.contains) else { return }
         if guidance.kind == .answer {
             guard speech.role != .user else { return }
             answer.pending = !request.finished
@@ -434,7 +445,7 @@ final class MeetingGuidance {
             guard !newerSpeech(than: speech), speech.turn.id != dismissed, lastCue != key else { return }
             let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
             let id = sameCue ? cue?.id ?? request.number : request.number
-            cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label, text: answer.text)
+            cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label, text: answer.text, citedTurns: answer.citedTurns)
             lastCue = key
         }
         request.published = true

@@ -268,7 +268,7 @@ extension MeetingResponses {
         let short = body.count <= 200 && !body.contains(where: \.isNewline) && body.split(whereSeparator: \.isWhitespace).count <= 32
         if tag == "ASK" {
             let words = Set(MeetingTopic.normalized(body).split(separator: " "))
-            guard complete, short, words.isDisjoint(with: ["i", "my", "mine", "me"]), let value = clarification(text) else { return nil }
+            guard complete, short, words.isDisjoint(with: ["i", "my", "mine", "me", "we", "us", "our", "ours"]), let value = clarification(text) else { return nil }
             return Guidance(kind: .ask, value: value)
         }
         let fields = tag.split(separator: ":", omittingEmptySubsequences: false)
@@ -276,7 +276,7 @@ extension MeetingResponses {
         if fields.first == "QUOTE", fields.count == 2 {
             guard complete, let source = sources.enumerated().first(where: { "D\($0.offset + 1)" == evidence })?.element,
                   let sentence = source.quotation(startingWith: body) else { return nil }
-            let value = MeetingSuggestion(text: sentence, origin: "ChatGPT draft · " + source.label)
+            let value = MeetingSuggestion(text: sentence, origin: "ChatGPT draft · " + source.label, citedTurns: [source.speech?.segmentIDs.first].compactMap { $0 })
             return Guidance(kind: .answer, value: value, source: source.label)
         }
         let kind: Intervention
@@ -300,7 +300,7 @@ extension MeetingResponses {
         let ids = evidence.split(separator: ",", omittingEmptySubsequences: false)
         let citations = ids.compactMap { id in sources.enumerated().first { "D\($0.offset + 1)" == id }?.element }
         guard (1...4).contains(ids.count), citations.count == ids.count, citations.allSatisfy({ $0.kind != .practice }),
-              let value = parse(String(evidence) + "|" + body, facts: [], engine: "ChatGPT", drafts: sources), !value.abstained else { return nil }
+              var value = parse(String(evidence) + "|" + body, facts: [], engine: "ChatGPT", drafts: sources), !value.abstained else { return nil }
         let words = MeetingTopic.normalized(body)
         let personal = !Set(words.split(separator: " ")).isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your", "yours"])
         if (personal || unsupportedClaim(body, in: citations)) && !citations.contains(where: { $0.verifies(body) }) { return nil }
@@ -308,6 +308,7 @@ extension MeetingResponses {
             let cited = citations.map(\.evidenceText).joined(separator: " ")
             guard quantities(in: body).isSubset(of: quantities(in: cited)) else { return nil }
         }
+        value.citedTurns = citations.compactMap { $0.speech?.segmentIDs.first }
         return Guidance(kind: kind, value: value, source: citations.map(\.label).joined(separator: " · "))
     }
 
@@ -327,11 +328,16 @@ extension MeetingResponses {
         let range = body.startIndex..<body.endIndex
         tagger.setLanguage(.english, range: range)
         var unsupported = false
+        var sentence: String.Index?
+        var introductory = true
         tagger.enumerateTags(in: range, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace, .omitPunctuation]) { tag, word in
             let start = word.lowerBound
             guard let lemma = tagger.tag(at: start, unit: .word, scheme: .lemma).0?.rawValue else { return true }
             let token = body[word].lowercased()
-            if tag == .verb, tagger.tokenRange(at: start, unit: .sentence).lowerBound == start,
+            let beginning = tagger.tokenRange(at: start, unit: .sentence).lowerBound
+            if sentence != beginning { sentence = beginning; introductory = true }
+            defer { if tag != .adverb { introductory = false } }
+            if tag == .verb, introductory,
                !token.hasSuffix("ing"), lemma.lowercased() != token {
                 unsupported = true
             } else if lemma.first?.isUppercase == true {

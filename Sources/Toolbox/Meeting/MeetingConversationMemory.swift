@@ -5,14 +5,15 @@ import Foundation
 struct MeetingConversationMemory {
     private struct Entry {
         let id: String
-        let offset: Double
+        let through: Double
         let excerpt: MeetingExcerpt
         let terms: Set<String>
 
         init(_ speech: MeetingSpokenTurn) {
             let turn = speech.turn
             id = turn.id
-            offset = turn.offset
+            through = speech.through
+            let offset = turn.offset
             let label = speech.label + " · " + meetingClock(offset)
             // For very long explanations keep the conclusion as well as the
             // opening. Do not join the halves into a new claim.
@@ -35,7 +36,9 @@ struct MeetingConversationMemory {
         prepared = nil
     }
 
-    private var prepared: (id: String, offset: Double, terms: Set<String>, matches: [MeetingExcerpt])?
+    private var prepared: (id: String, through: Double, terms: Set<String>, matches: [MeetingExcerpt])?
+
+    func contains(_ id: String) -> Bool { entries.contains { $0.id == id } }
 
     mutating func remove(_ id: String) {
         if let index = entries.lastIndex(where: { $0.id == id }) {
@@ -48,7 +51,7 @@ struct MeetingConversationMemory {
         guard speech.turn.final, speech.turn.overlap != true, !speech.turn.isShortReply else { return }
         let item = Entry(speech)
         remove(item.id)
-        let index = entries.lastIndex { $0.offset <= item.offset }.map { $0 + 1 } ?? 0
+        let index = entries.lastIndex { $0.through <= item.through }.map { $0 + 1 } ?? 0
         entries.insert(item, at: index)
         if entries.count > 1_024, let oldest = entries.firstIndex(where: { !important.contains($0.id) }) {
             entries.remove(at: oldest)
@@ -61,8 +64,8 @@ struct MeetingConversationMemory {
     mutating func context(for speech: MeetingSpokenTurn) -> [MeetingExcerpt] {
         let turn = speech.turn
         let terms = MeetingLookup.terms(turn.text)
-        if let prepared, prepared.id == turn.id, prepared.offset == turn.offset, prepared.terms == terms { return prepared.matches }
-        let eligible = entries.indices.filter { entries[$0].offset <= turn.offset && entries[$0].id != turn.id }
+        if let prepared, prepared.id == turn.id, prepared.through == speech.through, prepared.terms == terms { return prepared.matches }
+        let eligible = entries.indices.filter { entries[$0].through <= speech.through && entries[$0].id != turn.id }
         let recent = eligible.suffix(8)
         var selected = Set(recent)
         for index in eligible where important.contains(entries[index].id) { selected.insert(index) }
@@ -82,7 +85,7 @@ struct MeetingConversationMemory {
             if let next = eligible.first(where: { $0 > index }) { selected.insert(next) }
         }
         let result = selected.sorted().map { entries[$0].excerpt }
-        prepared = (turn.id, turn.offset, terms, result)
+        prepared = (turn.id, speech.through, terms, result)
         return result
     }
 }

@@ -16,7 +16,7 @@ struct MeetingLiveInput: Sendable {
     Never cite practice as evidence. Never invent history, ownership, decisions or numbers. Prefer a framework or ask if support is missing.
     CORRECT:IDEA|correct a factual mistake. REFOCUS:IDEA|wrap up repetition or cover a missed point. Avoid personal pronouns.
     RECALL:D1|relevant prior decision and next step. Use IDs in place of IDEA for grounded cues. Keep numbers exact.
-    ASK|one short English question ending in ? about a real unresolved gap, no numbers or assumed personal history.
+    ASK|one short English question ending in ? about a real unresolved gap. No numbers, personal pronouns or assumed history.
     existingCue names the private cue already shown for this turn. Do not repeat or paraphrase it. It is never speech.
     For You almost always output SKIP|. Do not polish a reasonable answer or complete a thought. Intervene only for a clear error,
     a serious overlooked risk, obvious repetition or a missed part of a multi-part question. Never answer the listener's own question.

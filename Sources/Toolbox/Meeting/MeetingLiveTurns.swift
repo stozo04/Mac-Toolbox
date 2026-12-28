@@ -93,6 +93,19 @@ struct MeetingSpokenTurn {
     var segmentIDs: [String] { [turn.id] + followingIDs }
     var key: String { MeetingTopic.normalized(turn.text) }
 
+    /// The start is immutable for consent and attribution. A continuing
+    /// explanation can still respond to an interruption after that start.
+    var through: Double { max(turn.offset, end ?? turn.offset) }
+
+    func repeatsAudio(of other: Self) -> Bool {
+        guard abs(turn.offset - other.turn.offset) < 3, wording == other.wording else { return false }
+        // A caller repeating a short statement as a follow-up after a gap
+        // is a new turn. Only use the start tolerance when timing is missing.
+        let first = turn.offset <= other.turn.offset ? self : other
+        guard let end = first.end else { return true }
+        return end >= max(turn.offset, other.turn.offset)
+    }
+
     /// Ignore ASR casing and terminal punctuation, but never equate "5" and
     /// "-5", or discard a technical qualifier such as the "++" in C++.
     var wording: String {
@@ -141,8 +154,7 @@ struct MeetingLiveTurns {
         guard let track = input.turn.track else { return Update() }
         if let prior = last[track] {
             guard input.turn.id != prior.turn.id else { return Update() }
-            if input.turn.speaker == prior.turn.speaker, abs(input.turn.offset - prior.turn.offset) < 3,
-               input.wording == prior.wording { return Update() }
+            if input.turn.speaker == prior.turn.speaker, input.repeatsAudio(of: prior) { return Update() }
             if input.turn.offset < prior.turn.offset { return Update(history: input.turn.final ? input : nil) }
         }
         var update = Update()
@@ -226,8 +238,7 @@ struct MeetingRecentSpeech {
     private func match(_ speech: MeetingSpokenTurn) -> Observation? {
         recent.last {
             let prior = $0.speech
-            return prior.turn.track != speech.turn.track && abs(prior.turn.offset - speech.turn.offset) < 3
-                && prior.wording == speech.wording
+            return prior.turn.track != speech.turn.track && speech.repeatsAudio(of: prior)
         }
     }
 

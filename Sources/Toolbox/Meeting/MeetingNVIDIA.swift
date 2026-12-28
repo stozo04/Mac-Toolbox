@@ -108,7 +108,7 @@ actor MeetingNVIDIA {
         let final = stats[0] == 2 && stats[7] != 2
         let end = (last[track] ?? MeetingMetrics.now) - Double(quiet)
         defer { if final && track == .system { speakerUS = 0 } }
-        return .text(MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: final || stats[0] == 5 ? end : nil,
+        return .text(MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: end,
                                 speaker: stats[3] > 0 ? Int(stats[3]) : nil, overlap: stats[4] != 0, forced: stats[7] != 0,
                                 recognitionMS: final || stats[0] == 5 ? Int(stats[5] / 1_000) : nil, speakerMS: final && track == .system && speakerUS > 0 ? speakerUS / 1_000 : nil,
                                 quietMS: final ? quiet : nil, preview: stats[0] == 5))

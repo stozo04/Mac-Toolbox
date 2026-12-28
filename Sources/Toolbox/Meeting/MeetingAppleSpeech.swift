@@ -113,6 +113,7 @@ struct MeetingAppleSegments {
     static let quietFrames = 24
     private struct Part {
         let id: UUID
+        let offset: Double
         var done = false
         var result: MeetingUtterance?
         var quietAtCut: Int?
@@ -123,7 +124,7 @@ struct MeetingAppleSegments {
     private var parts = [Part]()
     private var waiting: UUID?
 
-    mutating func start(_ id: UUID) { parts.append(Part(id: id)) }
+    mutating func start(_ id: UUID, offset: Double) { parts.append(Part(id: id, offset: offset)) }
 
     mutating func cut(_ id: UUID, frame: Int, quiet: Int) {
         guard let index = parts.firstIndex(where: { $0.id == id }) else { return }
@@ -148,7 +149,10 @@ struct MeetingAppleSegments {
         var signals = [MeetingSignal]()
         while let next = parts.first, next.done {
             parts.removeFirst()
-            guard var turn = next.result else {
+            guard var turn = next.result, !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                // An empty final and a no-speech result both retract only this
+                // request's provisional row. Quiet also settles an earlier cut.
+                signals.append(.text(.init(track: track, text: "", final: true, offset: next.offset)))
                 signals.append(.speech(track, .quiet))
                 continue
             }
@@ -219,7 +223,8 @@ private final class MeetingAppleLegacy: MeetingAppleInput {
         let id = UUID()
         first = number
         active = id
-        segments.start(id)
+        let offset = Double(number - 1) / 50
+        segments.start(id, offset: offset)
         self.request = request
         running[id] = recognizer.recognitionTask(with: request) { [weak self] result, error in
             let final = result?.isFinal == true
@@ -227,7 +232,6 @@ private final class MeetingAppleLegacy: MeetingAppleInput {
             let duration = result?.bestTranscription.segments.last.map { $0.timestamp + $0.duration }
             Task { @MainActor in
                 guard let self, self.running[id] != nil else { return }
-                let offset = Double(number - 1) / 50
                 let turn = text.map { MeetingUtterance(track: self.track, text: $0, final: final, offset: offset, endOffset: duration.map { offset + $0 }) }
                 if final || error != nil {
                     let signals = self.segments.finish(id, track: self.track, result: final ? turn : nil)
