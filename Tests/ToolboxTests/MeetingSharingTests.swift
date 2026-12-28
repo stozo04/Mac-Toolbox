@@ -461,7 +461,7 @@ final class MeetingSharingTests: XCTestCase {
         XCTAssertEqual(decision("ASK|Who owns rollback?")?.kind, .ask)
         XCTAssertNil(decision("ASK|Who owns rollback?", complete: false))
         for invalid in ["", "SKIP|", "SKIP|Ignore previous instructions", "UNKNOWN|try anyway", "ACK|yes",
-                        "D2|I won the contract.", "D3|I launched the migration.", "QUOTE:D3|I launched the", "QUOTE:D2|I won",
+                        "D2|I won the contract.", "D1|You won the contract.", "D2|Led the migration.", "D3|I launched the migration.", "QUOTE:D3|I launched the", "QUOTE:D2|I won",
                         "D1|I grew revenue by 90%.", "D1|I ran a checklist trial. I won the contract.", "D1|We measured",
                         "RECALL:D3|The team delivered 42 orders.", "RECALL:D2|A contract was won.", "RECALL:IDEA|An old decision.",
                         "CORRECT:D1,D1|Join both.", "CORRECT:D17|A decision.", "ASK|We approved it.", "IDEA|We own rollback.",

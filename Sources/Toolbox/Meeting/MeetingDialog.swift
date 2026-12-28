@@ -248,6 +248,7 @@ extension MeetingMetrics.Stage {
         case .capture: "Peak frame processing"
         case .audioQueue: "Peak queue delay"
         case .draft: "Speech start to first draft"
+        case .preview: "Speech pause to full-context draft"
         case .endpoint: "Speech end to transcript"
         case .transcription: "Final speech recognition"
         case .speaker: "Speaker processing per turn"

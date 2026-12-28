@@ -223,4 +223,24 @@ final class MeetingAnswerPinTests: XCTestCase {
         XCTAssertTrue(pin.observe(turn("Thanks for sharing.", 38), end: 40, speaking: false))
         XCTAssertFalse(pin.visible)
     }
+
+    @MainActor func testOfflineRehearsalReassemblesTheQuestionAndNeverNeedsAnOnlineSession() async throws {
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = MeetingModel(files: try meetingFiles()) { _, _, _, _, _, output in MeetingFixture(feed, output: output) }
+        await model.open(registerQuit: false)
+        model.library.settings.system = true
+        model.start(assistant: true)
+        feed.continuation.yield(.ready(MeetingMetrics.now - 40_000))
+        try await waitUntil("rehearsal started") { model.phase == .live }
+        feed.continuation.yield(.text(.init(track: .system, text: "How would you merge", final: true, offset: 1, forced: true, endOffset: 25)))
+        feed.continuation.yield(.speech(.system, .continuing))
+        feed.continuation.yield(.text(.init(track: .system, text: "intervals?", final: true, offset: 25, endOffset: 28)))
+        try await waitUntil("full question pinned") { model.coach.pin?.question == "How would you merge intervals?" }
+        XCTAssertNil(model.coach.live)
+        XCTAssertNil(model.coach.online)
+        XCTAssertEqual(model.library.record?.segments.map(\.text), ["How would you merge", "intervals?"])
+        model.stop()
+        try await waitUntil("ended rehearsal") { model.finished }
+    }
 }

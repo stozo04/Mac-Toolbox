@@ -8,6 +8,7 @@ struct MeetingLiveInput: Sendable {
     prepare: READY. coach: choose the single most useful intervention NOW. Text only, no markdown. Start with the main point. 1–3 points, <25 words.
     You = listener. Call/Speaker = others. Unknown may be either. Follow actual speech. Prefer newer corrections over old plans.
     SKIP| by default. Stay silent on routine updates, redirections, resolved issues, uncertainty or filler. No praise.
+    KEEP| instead of SKIP| to silently retain an important decision, correction, owner, commitment or open issue. Do not summarize.
     For a clear request (including an implied one or a clear draft) from another speaker, respond immediately. Choose ONE:
     QUOTE:D1|first 3 words of a specific sentence in a fact or You. The app shows the entire original sentence. Prefer this for personal results.
     IDEA|concrete steps or explanation. Use imperatives without personal pronouns. For hypotheticals and general knowledge use this.
@@ -16,6 +17,7 @@ struct MeetingLiveInput: Sendable {
     CORRECT:IDEA|correct a factual mistake. REFOCUS:IDEA|wrap up repetition or cover a missed point. Avoid personal pronouns.
     RECALL:D1|relevant prior decision and next step. Use IDs in place of IDEA for grounded cues. Keep numbers exact.
     ASK|one short English question ending in ? about a real unresolved gap, no numbers.
+    existingCue names the private cue already shown for this turn. Do not repeat or paraphrase it. It is never speech.
     For You almost always output SKIP|. Do not polish a reasonable answer or complete a thought. Intervene only for a clear error,
     a serious overlooked risk, obvious repetition or a missed part of a multi-part question. Never answer the listener's own question.
     """
@@ -174,14 +176,21 @@ final class MeetingLiveAssistant {
         if case .failed(let message) = status { throw MeetingFailure(message) }
         guard status == .ready else { throw CancellationError() }
         guard request.current else { throw CancellationError() }
-        let context = request.context.enumerated().compactMap { index, excerpt -> [String: String]? in
+        // A prior speaker may have finalized while the connection was preparing.
+        // Freeze evidence only as we construct this request, then use exactly
+        // these same IDs to verify its response.
+        let recent = guidance.context(for: request.speech)
+        request.context = recent
+        let context = recent.enumerated().compactMap { index, excerpt -> [String: String]? in
             guard let source = excerpt.speech else { return nil }
             return ["id": "D\(brief.items.count + index + 1)", "kind": "conversation",
                     "speaker": source.speaker, "time": meetingClock(source.offset), "text": excerpt.text]
         }
         let speech = request.speech
-        let turn = try MeetingBrief.serialize(["task": "coach", "speaker": speech.label, "question": speech.turn.text,
-                                              "draft": !speech.turn.final, "recent": context] as [String: Any])
+        var decision: [String: Any] = ["task": "coach", "speaker": speech.label, "question": speech.turn.text,
+                                       "draft": !speech.turn.final, "recent": context]
+        decision["existingCue"] = request.existingCue?.rawValue
+        let turn = try MeetingBrief.serialize(decision)
         let input = MeetingLiveInput(model: model, prefix: prefix, parent: parent, turn: turn, effort: effort)
         let useSocket = !socketBusy && socket != nil
         performance.metrics.event("Requested guidance with meeting context", ["request": request.number, "wait_ms": MeetingMetrics.elapsed(waiting),
@@ -199,6 +208,15 @@ final class MeetingLiveAssistant {
             } catch let reason as MeetingResponseSocket.Connection {
                 try check(id)
                 fallback(reason)
+            } catch {
+                // A broken stream cannot be reused. A partial or usage failure
+                // never replays the same request on a second transport.
+                if id == generation {
+                    channel.close()
+                    socket = nil
+                    parent = nil
+                }
+                throw error
             }
         }
         guard request.current else { throw CancellationError() }

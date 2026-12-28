@@ -219,7 +219,7 @@ struct MeetingCoachingLine: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: cue.label).font(.caption.weight(.semibold)).lineLimit(1).help(cue.label)
                 Text(verbatim: cue.text).font(.system(size: 14)).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(4).help(cue.text).fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
             Button {
                 model.coach.live?.guidance.dismissCue(cue.id)

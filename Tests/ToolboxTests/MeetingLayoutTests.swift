@@ -347,10 +347,13 @@ final class MeetingLayoutTests: XCTestCase {
             "We made coverage easier to see and let coordinators resolve conflicts without switching tools. " +
             "I’d like to bring that mix of technical work and time with customers to this role."
         var primed = false
+        var responding = false
+        let reminder = "Explain why the customer work led to applying for this particular role."
         services.stream = { _, headers, update in
             await headers(1)
             if !primed { primed = true; await update("READY"); return 1 }
-            await update("D1|" + reply)
+            await update(responding ? "REFOCUS:IDEA|" + reminder : "D1|" + reply)
+            responding = true
             return 1
         }
         let feed = MeetingFixture.Feed.makeStream()
@@ -391,6 +394,19 @@ final class MeetingLayoutTests: XCTestCase {
         XCTAssertEqual(model.coach.pin?.visible, true)
         try render(model, dark: true, size: CGSize(width: 1_200, height: 760), name: "Pinned")
         try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Pinned")
+        feed.continuation.yield(.text(.init(track: .microphone, text: "I worked directly with the people handling schedule changes.", final: true, offset: 26)))
+        try await waitUntil("independent refocus line") { model.coach.cue?.text == reminder }
+        XCTAssertEqual(model.coach.pin?.id, pin.id)
+        XCTAssertEqual(model.coach.pin?.visible, true)
+        XCTAssertEqual(model.coach.online?.text, reply)
+        for dark in [true, false] {
+            let state: ControlActiveState = dark ? .key : .inactive
+            try render(model, dark: dark, size: CGSize(width: dark ? 1_200 : 900, height: dark ? 760 : 600), name: "Cue", state: state)
+            try render(model, dark: dark, size: CGSize(width: dark ? 425 : 370, height: dark ? 470 : 365), name: "Compact", state: state, compact: true)
+        }
+        model.coach.live?.guidance.dismissCue(try XCTUnwrap(model.coach.cue?.id))
+        XCTAssertNil(model.coach.cue)
+        XCTAssertEqual(model.coach.pin?.visible, true)
         model.coach.dismissPin(pin.id)
         model.library.transcript.showAll = true
         try render(model, dark: true, size: CGSize(width: 900, height: 600), name: "AllReplies")
@@ -468,14 +484,14 @@ final class MeetingLayoutTests: XCTestCase {
         }
     }
 
-    @MainActor private func render(_ model: MeetingModel, dark: Bool, size: CGSize, name: String? = nil) throws {
+    @MainActor private func render(_ model: MeetingModel, dark: Bool, size: CGSize, name: String? = nil, state active: ControlActiveState = .key, compact: Bool = false) throws {
         let state = AppState(arguments: ["--page", "Meeting"])
         state.isDark = dark
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let view = VStack(spacing: 0) {
             if !model.focused { TopBar() }
-            MeetingView()
+            if compact { MeetingCompactBody() } else { MeetingView() }
             if !model.focused {
                 HStack { Spacer(); VersionBadge() }.padding(.horizontal, 12).padding(.bottom, 6)
             }
@@ -483,7 +499,7 @@ final class MeetingLayoutTests: XCTestCase {
         .background(Theme.background)
         .environment(state).environment(model)
         .environment(\.colorScheme, dark ? .dark : .light)
-        .environment(\.controlActiveState, .key)
+        .environment(\.controlActiveState, active)
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: size)
         window.contentView = host

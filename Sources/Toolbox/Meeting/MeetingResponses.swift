@@ -59,7 +59,7 @@ struct MeetingStream {
             let response = event["response"] as? [String: Any]
             let reason = (response?["error"] ?? event["error"]) as? [String: Any]
             if let code = (reason?["code"] ?? event["code"]) as? String, code.hasPrefix("subscription_sharing_usage") {
-                throw MeetingFailure("ChatGPT plan usage is unavailable. Check Manage usage.")
+                throw MeetingFailure("ChatGPT plan usage is unavailable. Check Manage usage.", httpStatus: 429)
             }
             throw MeetingFailure("ChatGPT stopped before completing its answer.")
         default: break
@@ -263,9 +263,10 @@ extension MeetingResponses {
         guard parts.count == 2 else { return nil }
         let body = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
         let tag = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, body.split(whereSeparator: \.isWhitespace).count <= 70 else { return nil }
+        guard !body.isEmpty, body.count <= 600, body.split(whereSeparator: \.isWhitespace).count <= 70 else { return nil }
+        let short = body.count <= 200 && !body.contains(where: \.isNewline) && body.split(whereSeparator: \.isWhitespace).count <= 32
         if tag == "ASK" {
-            guard complete, let value = clarification(text) else { return nil }
+            guard complete, short, let value = clarification(text) else { return nil }
             return Guidance(kind: .ask, value: value)
         }
         let fields = tag.split(separator: ":", omittingEmptySubsequences: false)
@@ -284,7 +285,7 @@ extension MeetingResponses {
         case "RECALL": kind = .recall
         default: return nil
         }
-        guard kind == .answer || (complete && body.split(whereSeparator: \.isWhitespace).count <= 32) else { return nil }
+        guard kind == .answer || (complete && short) else { return nil }
         if evidence == "IDEA" {
             guard kind != .recall, let value = parse("IDEA|" + body, facts: [], engine: "ChatGPT"), !value.abstained else { return nil }
             return Guidance(kind: kind, value: value)
@@ -294,17 +295,31 @@ extension MeetingResponses {
         guard complete else { return nil }
         let ids = evidence.split(separator: ",", omittingEmptySubsequences: false)
         let citations = ids.compactMap { id in sources.enumerated().first { "D\($0.offset + 1)" == id }?.element }
-        guard (1...4).contains(ids.count), citations.count == ids.count,
+        guard (1...4).contains(ids.count), citations.count == ids.count, citations.contains(where: { $0.kind != .practice }),
               let value = parse(String(evidence) + "|" + body, facts: [], engine: "ChatGPT", drafts: sources), !value.abstained else { return nil }
         let words = MeetingTopic.normalized(body)
-        let personal = !Set(words.split(separator: " ")).isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours"])
+        let personal = !Set(words.split(separator: " ")).isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your", "yours"])
         if personal && !citations.contains(where: { $0.verifies(body) }) { return nil }
-        if kind == .recall && !citations.contains(where: { $0.kind != .practice }) { return nil }
+        // Dates in source headers and rehearsal text are not evidence for a metric.
+        let numbers = Set(body.split { !$0.isNumber })
+        if !numbers.isEmpty {
+            let cited = citations.filter { $0.kind != .practice }.map(\.evidenceText).joined(separator: " ")
+            guard numbers.isSubset(of: Set(cited.split { !$0.isNumber })) else { return nil }
+        }
         return Guidance(kind: kind, value: value, source: citations.map(\.label).joined(separator: " · "))
     }
 }
 
 private extension MeetingExcerpt {
+    var evidenceText: String {
+        switch kind {
+        case .notes, .summary, .transcript:
+            let lines = text.split(separator: "\n", maxSplits: 1)
+            return lines.count == 2 && lines.first?.count == 10 ? String(lines.last ?? "") : text
+        default: return text
+        }
+    }
+
     /// Only a reviewed fact or the listener's actual speech can support a
     /// personal claim. Match whole sentences, including negations and numbers.
     var verifiedSentences: [String] {

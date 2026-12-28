@@ -24,6 +24,12 @@ struct MeetingAnswerPin: Equatable {
     private(set) var replyWords = 0
     private var lastReplyEnd: Double?
     private var handoff: Double?
+    private struct Reply: Equatable {
+        let id: String
+        let priorWords: Int
+        let priorEnd: Double?
+    }
+    private var lastReply: Reply?
 
     init(_ turn: MeetingTurn, questionEnd: Double? = nil) {
         id = turn.id
@@ -36,10 +42,20 @@ struct MeetingAnswerPin: Equatable {
         visible = true
         replyWords = 0
         lastReplyEnd = nil
+        lastReply = nil
         handoff = nil
     }
 
     mutating func dismiss() { visible = false }
+
+    /// The call track can confirm a microphone echo after the microphone
+    /// finalized. Remove its contribution without undoing a dismissal.
+    mutating func discardEcho(_ id: String) {
+        guard let reply = lastReply, reply.id == id else { return }
+        replyWords = reply.priorWords
+        lastReplyEnd = reply.priorEnd
+        lastReply = nil
+    }
 
     /// Match the whole interjection. Any answer that follows it in the same turn still counts.
     private static func isThinking(_ words: [Substring]) -> Bool {
@@ -65,6 +81,7 @@ struct MeetingAnswerPin: Equatable {
             // The microphone can finalize before a long question, or deliver the same
             // earlier speech late. Check speech times in both callback orders.
             guard (end ?? turn.offset) > questionEnd, !meaningful.isEmpty, !Self.isThinking(meaningful) else { return false }
+            lastReply = Reply(id: turn.id, priorWords: replyWords, priorEnd: lastReplyEnd)
             replyWords += meaningful.count
             lastReplyEnd = max(lastReplyEnd ?? 0, max(turn.offset, end ?? 0))
         } else if turn.track == .system {

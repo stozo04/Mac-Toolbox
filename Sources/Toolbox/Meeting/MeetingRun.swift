@@ -5,6 +5,7 @@ enum MeetingSignal: Sendable {
     case ready(Double, microphoneID: String? = nil)
     case text(MeetingUtterance)
     case speech(MeetingTrack, Activity)
+    case previewFailed(Int)
     enum Activity { case continuing, quiet }
     case levels(Float, Float)
     case health(Health)

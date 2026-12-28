@@ -336,6 +336,13 @@ final class MeetingCoach {
         online = suggestion
     }
 
+    func discardEcho(_ id: String) {
+        if latestReply?.turn.id == id { latestReply = nil }
+        pin?.discardEcho(id)
+        previous[id] = nil
+        withdraw(id)
+    }
+
     func withdraw(_ id: String) {
         guard anchor == id else { return }
         anchor = nil

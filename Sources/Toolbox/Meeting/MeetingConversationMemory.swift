@@ -24,15 +24,35 @@ struct MeetingConversationMemory {
     }
 
     private var entries = [Entry]()
-    private var prepared: (id: String, terms: Set<String>, matches: [MeetingExcerpt])?
+    // A silent model decision can select an original turn for future recall.
+    // Keep only row IDs, never a generated summary or a predicted answer.
+    private var important = [String]()
+
+    mutating func highlight(_ id: String) {
+        important.removeAll { $0 == id }
+        important.append(id)
+        if important.count > 8 { important.removeFirst() }
+        prepared = nil
+    }
+
+    private var prepared: (id: String, offset: Double, terms: Set<String>, matches: [MeetingExcerpt])?
+
+    mutating func remove(_ id: String) {
+        if let index = entries.lastIndex(where: { $0.id == id }) {
+            entries.remove(at: index)
+            prepared = nil
+        }
+    }
 
     mutating func remember(_ speech: MeetingSpokenTurn) {
         guard speech.turn.final, speech.turn.overlap != true, !speech.turn.isShortReply else { return }
         let item = Entry(speech)
-        if let index = entries.lastIndex(where: { $0.id == item.id }) { entries.remove(at: index) }
+        remove(item.id)
         let index = entries.lastIndex { $0.offset <= item.offset }.map { $0 + 1 } ?? 0
         entries.insert(item, at: index)
-        if entries.count > 1_024 { entries.removeFirst() }
+        if entries.count > 1_024, let oldest = entries.firstIndex(where: { !important.contains($0.id) }) {
+            entries.remove(at: oldest)
+        }
         prepared = nil
     }
 
@@ -41,14 +61,17 @@ struct MeetingConversationMemory {
     mutating func context(for speech: MeetingSpokenTurn) -> [MeetingExcerpt] {
         let turn = speech.turn
         let terms = MeetingLookup.terms(turn.text)
-        if let prepared, prepared.id == turn.id, prepared.terms == terms { return prepared.matches }
+        if let prepared, prepared.id == turn.id, prepared.offset == turn.offset, prepared.terms == terms { return prepared.matches }
         let eligible = entries.indices.filter { entries[$0].offset <= turn.offset && entries[$0].id != turn.id }
         let recent = eligible.suffix(8)
         var selected = Set(recent)
+        for index in eligible where important.contains(entries[index].id) { selected.insert(index) }
         let topic = recent.suffix(2).reduce(terms) { $0.union(entries[$1].terms) }
         let matches = eligible.dropLast(recent.count).compactMap { index -> (index: Int, score: Int)? in
             let words = entries[index].terms
-            let score = words.intersection(terms).count * 2 + words.intersection(topic).count
+            let score = words.reduce(0) { total, word in
+                total + (terms.contains(word) ? 3 : topic.contains(word) ? 1 : 0)
+            }
             return score == 0 ? nil : (index, score)
         }.sorted { $0.score == $1.score ? $0.index > $1.index : $0.score > $1.score }
         // Also keep the most recent reference even if a now-superseded plan matched more terms.
@@ -56,10 +79,10 @@ struct MeetingConversationMemory {
         if let latest = matches.map(\.index).max() { evidence.insert(latest) }
         for index in evidence {
             selected.insert(index)
-            if eligible.contains(index + 1) { selected.insert(index + 1) }
+            if let next = eligible.first(where: { $0 > index }) { selected.insert(next) }
         }
         let result = selected.sorted().map { entries[$0].excerpt }
-        prepared = (turn.id, terms, result)
+        prepared = (turn.id, turn.offset, terms, result)
         return result
     }
 }

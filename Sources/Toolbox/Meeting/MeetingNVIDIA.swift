@@ -20,7 +20,7 @@ struct MeetingUtterance: Sendable {
 /// Resolves the private bridge once, only from the running app. Model files never supply library paths.
 final class MeetingNVIDIABridge: @unchecked Sendable {
     typealias Open = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>?, UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer?
-    typealias Push = @convention(c) (UnsafeMutableRawPointer, Int32, UnsafePointer<Float>?, UnsafeMutablePointer<Int64>) -> UnsafePointer<CChar>?
+    typealias Push = @convention(c) (UnsafeMutableRawPointer, Int32, UnsafePointer<Float>?, UnsafeMutablePointer<Int64>, Int32) -> UnsafePointer<CChar>?
     typealias Close = @convention(c) (UnsafeMutableRawPointer) -> Void
     let open: Open
     let push: Push
@@ -91,12 +91,14 @@ actor MeetingNVIDIA {
 
     private func push(_ input: UnsafePointer<Float>?, track: MeetingTrack) throws -> MeetingSignal? {
         var stats = [Int64](repeating: 0, count: 8)
-        let response = bridge.push(handle, track == .microphone ? 0 : 1, input, &stats)
+        let canPreview = last[track].map { MeetingMetrics.elapsed($0) < 250 } ?? false
+        let response = bridge.push(handle, track == .microphone ? 0 : 1, input, &stats, canPreview ? 1 : 0)
         guard stats[0] >= 0 else { throw MeetingSpeechError(errorCode: Int(stats[0])) }
         speakerUS += Int(stats[6])
         switch stats[0] {
         case 3: return .speech(track, .continuing)
         case 4: return .speech(track, .quiet)
+        case 6: return .previewFailed(Int(stats[5]))
         default: break
         }
         guard let response else { return nil }
@@ -108,7 +110,7 @@ actor MeetingNVIDIA {
         defer { if final && track == .system { speakerUS = 0 } }
         return .text(MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: final || stats[0] == 5 ? end : nil,
                                 speaker: stats[3] > 0 ? Int(stats[3]) : nil, overlap: stats[4] != 0, forced: stats[7] != 0,
-                                recognitionMS: final ? Int(stats[5] / 1_000) : nil, speakerMS: final && track == .system && speakerUS > 0 ? speakerUS / 1_000 : nil,
+                                recognitionMS: final || stats[0] == 5 ? Int(stats[5] / 1_000) : nil, speakerMS: final && track == .system && speakerUS > 0 ? speakerUS / 1_000 : nil,
                                 quietMS: final ? quiet : nil, preview: stats[0] == 5))
     }
 }

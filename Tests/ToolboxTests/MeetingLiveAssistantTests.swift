@@ -12,6 +12,13 @@ final class MeetingLiveAssistantTests: XCTestCase {
     private let idea = #"{"type":"response.output_text.delta","delta":"IDEA|Start with the motivation and explain the outcome."}"#
     private let followUp = #"{"type":"response.output_text.delta","delta":"ASK|Who owns the launch decision?"}"#
     private let silent = #"{"type":"response.output_text.delta","delta":"SKIP|"}"#
+    private let technicalQuestion = """
+    Imagine we are designing a retrieval system for a support team that searches policy documents and product manuals across many regions. \
+    Some questions depend on an exact identifier while others use wording that differs from the source. \
+    We have a small set of labeled queries and limited time before launch. \
+    How would you evaluate whether the retriever returns the right documents, separately from the quality of the generated answer?
+    """
+    private let retrievalAnswer = "Measure Recall@K against labeled queries. Check answer grounding separately."
     private let request = "Great. Tell me about improving a release checklist."
     private let sample = "I spent time observing users at work."
     private let group = MeetingContext(.interview, "Acorn")
@@ -20,13 +27,18 @@ final class MeetingLiveAssistantTests: XCTestCase {
         let outgoing = Locked([String]())
         let closed = Locked(0)
         let incoming: Locked<[String]>
-        init(_ messages: [String]) { incoming = Locked(messages) }
+        let onRead: @Sendable (String) async throws -> Void
+        init(_ messages: [String], onRead: @escaping @Sendable (String) async throws -> Void = { _ in }) {
+            incoming = Locked(messages)
+            self.onRead = onRead
+        }
 
         var socket: MeetingResponseSocket {
-            .init(send: { [outgoing] text in outgoing.update { $0.append(text) } }, read: { [incoming] in
+            .init(send: { [outgoing] text in outgoing.update { $0.append(text) } }, read: { [incoming, onRead] in
                 var output: String?
                 incoming.update { if !$0.isEmpty { output = $0.removeFirst() } }
                 guard let output else { throw URLError(.networkConnectionLost) }
+                try await onRead(output)
                 return Data(output.utf8)
             }, close: { [closed] in closed.update { $0 += 1 } })
         }
@@ -86,15 +98,83 @@ final class MeetingLiveAssistantTests: XCTestCase {
                                             offset: offset, speaker: microphone ? nil : 1)))
     }
 
+    private func decision(_ channel: Channel, number: Int) throws -> String {
+        let input = try XCTUnwrap(channel.payload(number)["input"] as? [[String: String]])
+        let text = try XCTUnwrap(input.last?["content"])
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        return try XCTUnwrap(fields["question"] as? String)
+    }
+
+    @MainActor func testSame69WordsOnSilenceBeforeLimitAndWithoutALaterFinal() async throws {
+        let reply = #"{"type":"response.output_text.delta","delta":"IDEA|\#(retrievalAnswer)"}"#
+        let channel = Channel([ready, reply, completed, reply, completed, reply, completed])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed)
+        try await start(model, feed)
+        for (index, duration) in [20.0, 23.98, 24.0].enumerated() {
+            let offset = Double(1 + index * 30)
+            let cut = duration == 24
+            let quiet = cut ? 0 : 600
+            let end = offset + duration - Double(quiet) / 1_000
+            feed.continuation.yield(.text(.init(track: .system, text: technicalQuestion, final: true, offset: offset, speaker: 1,
+                                                forced: cut, quietMS: quiet, endOffset: end)))
+            try await waitUntil("one complete answer at \(duration) seconds") {
+                model.coach.pin?.offset == offset && model.coach.online?.pending == false
+            }
+            XCTAssertEqual(channel.outgoing.value.count, index + 2)
+            XCTAssertEqual(try decision(channel, number: index + 1), technicalQuestion)
+            XCTAssertEqual(model.coach.online?.text, retrievalAnswer)
+            XCTAssertEqual(model.coach.pin?.visible, true)
+            XCTAssertEqual(model.performance.stats[.opening]?.count, index + 1)
+        }
+        XCTAssertEqual(model.library.record?.segments.map(\.text), Array(repeating: technicalQuestion, count: 3))
+        XCTAssertEqual(model.library.record?.segments.map(\.speaker), [1, 1, 1])
+        XCTAssertEqual(model.library.record?.segments.map(\.offset), [1, 31, 61])
+        try await end(model)
+    }
+
+    @MainActor func testDirectedQuestionBypassesBusySocketAndTheNextTurnReusesIt() async throws {
+        let release = Locked(false)
+        let channel = Channel([ready, silent, completed, idea, completed]) { [silent] message in
+            if message == silent { try await waitUntil("let superseded socket drain") { release.value } }
+        }
+        let sent = Locked([String]())
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed) { request, _, update in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(String(data: body, encoding: .utf8))
+            sent.update { $0.append(json) }
+            await update("IDEA|Check labeled queries first.")
+            return 1
+        }
+        try await start(model, feed)
+        say("The agenda is open.", 1, to: feed, microphone: true)
+        try await waitUntil("background socket occupied") { channel.outgoing.value.count == 2 }
+        say("How would you evaluate retrieval?", 5, to: feed)
+        try await waitUntil("independent HTTP opening") { model.coach.online?.text == "Check labeled queries first." }
+        let body = try XCTUnwrap(sent.value.first)
+        XCTAssertTrue(body.contains(sample))
+        XCTAssertTrue(body.contains("The agenda is open."))
+        XCTAssertFalse(body.contains("previous_response_id"))
+        XCTAssertEqual(channel.closed.value, 0)
+        release.set(true)
+        try await waitUntil("superseded response drained") { channel.incoming.value.count == 2 }
+        say("Why that approach?", 10, to: feed)
+        try await waitUntil("next answer used the warm socket") { model.coach.pin?.offset == 10 }
+        XCTAssertEqual(sent.value.count, 1)
+        XCTAssertEqual(try decision(channel, number: 2), "Why that approach?")
+        XCTAssertNil(try channel.payload(2)["previous_response_id"])
+        XCTAssertFalse(try channel.outgoing.value.element(at: 2).contains("Check labeled queries first."))
+        XCTAssertEqual(channel.closed.value, 0)
+        try await end(model)
+    }
+
     @MainActor func testForcedCutKeepsComplete69WordQuestionBeforeYeah() async throws {
-        let question = """
-        Imagine we are designing a retrieval system for a support team that searches policy documents and product manuals across many regions. \
-        Some questions depend on an exact identifier while others use wording that differs from the source. \
-        We have a small set of labeled queries and limited time before launch. \
-        How would you evaluate whether the retriever returns the right documents, separately from the quality of the generated answer?
-        """
+        let question = technicalQuestion
         XCTAssertEqual(question.split(separator: " ").count, 69)
-        let answer = "Measure Recall@K against labeled queries. Check answer grounding separately."
+        let answer = retrievalAnswer
         let reply = #"{"type":"response.output_text.delta","delta":"IDEA|\#(answer)"}"#
         let channel = Channel([ready, reply, completed])
         let feed = MeetingFixture.Feed.makeStream()
@@ -109,6 +189,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         XCTAssertEqual(model.library.record?.segments.map(\.text), [question, "Yeah."])
         XCTAssertEqual(model.library.record?.segments.map(\.speaker), [1, 1])
         XCTAssertEqual(channel.outgoing.value.count - 1, 1, "One guidance request after preparation")
+        XCTAssertEqual(try decision(channel, number: 1), question)
         XCTAssertEqual(model.coach.pin?.question, question)
         XCTAssertEqual(model.coach.pin?.visible, true)
         XCTAssertEqual(model.coach.online?.text, answer)
