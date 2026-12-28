@@ -57,6 +57,8 @@ extension MeetingEvaluation {
     On December 28 we replayed the same two synthetic audio tracks once per setting through NVIDIA transcription and the live Assistant. \
     Each call used the five practice questions below and one approved fictional file. The microphone replied 1.24 seconds after each question. \
     We measured from the last voiced frame to the first six words that stayed on screen, or the full answer if shorter. \
+    The test build compared each drawing of the answer with its final wording in memory. Metrics measures when guidance is ready, before drawing. \
+    We checked each displayed answer against the question and the reviewed file. Unsupported claims and repeats that fail to answer a follow-up count as misses. \
     Include missed answers in every fraction. Check the route, each answer and the slowest result before comparing two small samples. \
     The older Models and Speech tests used different questions and sources.
     """

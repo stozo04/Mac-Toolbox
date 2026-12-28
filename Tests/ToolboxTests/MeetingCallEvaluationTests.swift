@@ -24,16 +24,23 @@ final class MeetingCallEvaluationTests: XCTestCase {
             }
         }
         let max = try XCTUnwrap(calls.first { $0.model == .astra && $0.effort == .max })
-        XCTAssertEqual(max.median(\.opening), 6_550)
-        XCTAssertEqual(max.p95, 7_208)
-        XCTAssertEqual(max.late, 2)
+        XCTAssertEqual(max.samples.compactMap(\.opening), [2_429, 5_736, 5_830, 3_166, 3_655])
+        XCTAssertEqual(max.median(\.opening), 3_655)
+        XCTAssertEqual(max.p95, 5_830)
+        XCTAssertEqual(max.late, 1)
         XCTAssertEqual(max.beforeReply, 0)
-        let fastest = try XCTUnwrap(calls.first { $0.model == .luna && $0.effort == .off })
-        XCTAssertEqual(fastest.median(\.opening), 917)
-        XCTAssertEqual(fastest.underSecond, 4)
-        XCTAssertEqual(fastest.beforeReply, 4)
-        XCTAssertEqual(fastest.delivered, 5)
-        XCTAssertEqual(fastest.samples.filter { $0.socket == false }.map(\.id), [.b])
+        let light = try XCTUnwrap(calls.first { $0.model == .luna && $0.effort == .low })
+        XCTAssertEqual(light.median(\.opening), 1_093.5)
+        XCTAssertEqual(light.underSecond, 2)
+        XCTAssertEqual(light.beforeReply, 2)
+        XCTAssertEqual(light.delivered, 4)
+        XCTAssertEqual(light.samples.filter { $0.opening == nil }.map(\.id), [.d])
+        let repeated = try XCTUnwrap(calls.first { $0.model == .luna && $0.effort == .max })
+        XCTAssertEqual(repeated.delivered, 5)
+        XCTAssertEqual(repeated.useful, 4)
+        XCTAssertEqual(repeated.median(\.opening), 3_193.5)
+        XCTAssertEqual(repeated.samples.filter { $0.issue != nil }.map(\.id), [.b])
+        XCTAssertEqual(repeated.samples.filter { $0.socket == false }.map(\.id), [.e])
     }
 
     func testMissesAndLateArrivalsRemainInTheDenominator() {
@@ -57,18 +64,32 @@ final class MeetingCallEvaluationTests: XCTestCase {
         XCTAssertNil(empty.p95)
     }
 
+    func testDeliveredButUnhelpfulTextCannotImproveSummaryTimings() {
+        let call = Study.CallSeries(model: .luna, effort: .max, checks: 2, samples: [
+            .init(.a, 110, 750, 900, 6, true, issue: "Repeats earlier guidance."),
+            .init(.b, 120, 1_500, 2_000, 11, true)
+        ])
+        XCTAssertEqual(call.delivered, 2)
+        XCTAssertEqual(call.useful, 1)
+        XCTAssertEqual(call.underSecond, 0)
+        XCTAssertEqual(call.beforeReply, 0)
+        XCTAssertEqual(call.median(\.opening), 1_500)
+        XCTAssertEqual(call.median(\.complete), 2_000)
+        XCTAssertEqual(call.samples.first?.status, "Incomplete")
+    }
+
     func testLiveExportIncludesEveryCaseWithoutConversationText() throws {
         let rows = MeetingEvalsView.Page.calls.export.split(separator: "\n").dropFirst()
         XCTAssertEqual(rows.count, 55)
         for row in rows {
             let fields = row.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
-            XCTAssertEqual(fields.count, 13)
+            XCTAssertEqual(fields.count, 14)
             XCTAssertNotNil(Study.Model(rawValue: try fields.element(at: 0)))
             XCTAssertNotNil(MeetingEffort(rawValue: try fields.element(at: 1)))
             XCTAssertNotNil(Study.Question(rawValue: try fields.element(at: 2)))
             XCTAssertTrue(["", "WebSocket", "HTTP"].contains(try fields.element(at: 7)))
             XCTAssertTrue(fields.dropFirst(3).prefix(4).allSatisfy { $0.isEmpty || Int($0) != nil })
-            XCTAssertTrue(fields.suffix(5).allSatisfy { Int($0) != nil })
+            XCTAssertTrue(fields.suffix(6).allSatisfy { Int($0) != nil })
         }
         XCTAssertTrue(Study.guide.contains(Study.liveMethod))
     }

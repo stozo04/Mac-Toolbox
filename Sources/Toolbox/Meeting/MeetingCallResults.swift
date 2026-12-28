@@ -24,12 +24,12 @@ struct MeetingCallResults: View {
                         }
                     }
                 }.monospacedDigit()
-                Text("Choose a row for all five cases. Times include recognition. Only delivered answers have a wait time. Misses count against every fraction.").meetingHint()
+                Text("Choose a row for all five cases. Summary times include recognition and use only helpful answers. Misses count against every fraction.").meetingHint()
             }
             MeetingPanel {
                 MeetingLabel("Reading the results", "info.circle")
-                Text("The opening is the first six stable words visible in the answer, or the entire answer if shorter. A response can arrive too late to use even when the model answers correctly.")
-                Text("Luna None and Light each beat the reply four times. Light took at most 1.33 s. Neither Max setting beat the reply in this interview.")
+                Text("The opening is the first six stable words visible in the answer, or the entire answer if shorter. We checked that each answer addressed the question and stayed grounded.")
+                Text("Luna None had the fastest median at 0.93 s and beat the reply four times. Neither Max setting beat the reply in this interview.")
                 Text("One replay per setting on one Mac with NVIDIA transcription. Network load, sources and pace can change the result. Models shows an earlier study.").meetingHint()
             }
         }
@@ -50,7 +50,9 @@ struct MeetingCallResults: View {
 
     private func duration(_ ms: Double?, precise: Bool = false) -> String {
         guard let ms else { return "—" }
-        return String(format: precise ? "%.3f s" : "%.2f s", ms / 1_000)
+        // Round in milliseconds first so 3,655 ms reads 3.66 s in both tables.
+        let seconds = precise ? ms / 1_000 : (ms / 10).rounded() / 100
+        return String(format: precise ? "%.3f s" : "%.2f s", seconds)
     }
 
     private func row(_ group: Study.CallSeries) -> some View {
@@ -74,7 +76,7 @@ struct MeetingCallResults: View {
                 Text(duration(median)).fontWeight(.semibold).frame(width: 62, alignment: .trailing)
                 Text(duration(group.p95.map(Double.init))).frame(width: 65, alignment: .trailing)
                 Text(duration(group.median(\.complete))).frame(width: 80, alignment: .trailing)
-                Text("\(group.delivered)/\(count)").foregroundStyle(group.delivered < count ? Theme.caution : Theme.info).frame(width: 83, alignment: .trailing)
+                Text("\(group.useful)/\(count)").foregroundStyle(group.useful < count ? Theme.caution : Theme.info).frame(width: 83, alignment: .trailing)
                 Text("\(group.underSecond)/\(count)").frame(width: 81, alignment: .trailing)
                 Text("\(group.beforeReply)/\(count)").foregroundStyle(Theme.info).frame(width: 102, alignment: .trailing)
             }
@@ -83,7 +85,10 @@ struct MeetingCallResults: View {
         .buttonStyle(.plain)
         .background(Theme.selection.opacity(open ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 7))
         .accessibilityLabel(group.label)
-        .accessibilityValue("Median \(duration(median)). \(group.delivered) delivered out of \(count), \(group.underSecond) under one second, \(group.beforeReply) before the reply.")
+        .accessibilityValue("""
+        Median opening \(duration(median)), 95th percentile \(duration(group.p95.map(Double.init))), median completion \(duration(group.median(\.complete))). \
+        \(group.useful) useful out of \(count), \(group.delivered) delivered, \(group.underSecond) under one second, \(group.beforeReply) before the reply.
+        """)
         .accessibilityHint(open ? "Collapse results" : "Show timings for each question")
     }
 
@@ -104,26 +109,31 @@ struct MeetingCallResults: View {
                         Text(sample.words.map(String.init) ?? "—")
                         Text(sample.socket.map { $0 ? "WebSocket" : "HTTP" } ?? "—")
                         Text(sample.status)
-                            .foregroundStyle(sample.late || sample.opening == nil ? Theme.caution : Color.primary)
+                            .foregroundStyle(sample.late || !sample.useful ? Theme.caution : Color.primary)
                             .gridColumnAlignment(.leading)
                     }
                 }
             }.frame(maxWidth: .infinity)
             Divider()
-            Text("\(group.checks) checks across both speakers. Cases A–E follow the five questions in How to test.").meetingHint()
+            Text("\(group.delivered) delivered · \(group.checks) checks across both speakers. Cases A–E follow the questions in How to test.").meetingHint()
+            ForEach(group.samples) { sample in
+                if let issue = sample.issue {
+                    Text("Case \(sample.id.rawValue) · \(issue)").meetingHint(Theme.caution)
+                }
+            }
         }.font(.callout)
     }
 }
 
 private extension MeetingEvaluation.Column {
     static let callOpening = Self("Median wait", "From the last spoken word until the first six stable words were visible, or the whole answer if shorter.",
-                                  "We include recognition, preparation and drawing the answer. A shorter bar means a faster opening.")
+                                  "The replay observed the text as it was drawn. Metrics measures when the text is ready, before drawing.")
     static let callTail = Self("P95", "The 95th percentile of the opening times, using the nearest rank.",
                                "With five questions this is the slowest opening we saw. It does not tell you how long the next call will take.")
-    static let callComplete = Self("Complete", "The middle wait from the last spoken word to the full answer on screen.",
+    static let callComplete = Self("Complete", "The middle wait from the last spoken word to the full useful answer on screen.",
                                    "You may see a useful opening while the rest is arriving.")
-    static let callCount = Self("Delivered", "How many of the five questions received an answer on screen, even if it was late.",
-                                "A missed answer has no time. Delivery alone does not measure quality.")
+    static let callCount = Self("Useful", "How many answers addressed the question without inventing details. This is a manual review of the text, independent of speed.",
+                                "An answer that repeats a previous fact without addressing the follow-up does not count. Expand a row to see the delivered times.")
     static let callFast = Self("Under 1 s", "How many openings arrived in less than one second.",
                                "An opening at exactly one second misses this target.")
     static let callEarly = Self("Before reply", "How often the opening appeared before the user began speaking.",
