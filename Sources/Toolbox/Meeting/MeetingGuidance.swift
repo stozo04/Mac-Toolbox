@@ -73,6 +73,7 @@ final class MeetingGuidance {
         let start = MeetingMetrics.now
         var context: [MeetingExcerpt]?
         let priority: Bool
+        let callerPrefix: Bool
         var existingCue: (kind: MeetingResponses.Intervention, words: Int)?
         var speech: MeetingSpokenTurn
         var current = true
@@ -85,10 +86,11 @@ final class MeetingGuidance {
         var published = false
         var ready = false
 
-        init(_ number: Int, speech: MeetingSpokenTurn, priority: Bool) {
+        init(_ number: Int, speech: MeetingSpokenTurn, priority: Bool, callerPrefix: Bool) {
             self.number = number
             self.speech = speech
             self.priority = priority
+            self.callerPrefix = callerPrefix
         }
     }
 
@@ -118,6 +120,7 @@ final class MeetingGuidance {
     private var queued = [MeetingTrack: Request]()
     private var serial = 0
     private var newestQuestion: MeetingTurn?
+    private var awaitingHandoff: Request?
 
     private func newerSpeech(than speech: MeetingSpokenTurn) -> Bool {
         let later: (MeetingSpokenTurn) -> Bool = {
@@ -146,6 +149,7 @@ final class MeetingGuidance {
         lastCue = nil
         shown.removeAll()
         newestQuestion = nil
+        awaitingHandoff = nil
     }
 
     func dismissCue(_ id: Int) {
@@ -157,6 +161,24 @@ final class MeetingGuidance {
     func retract(_ track: MeetingTrack) {
         if let draft = drafts.removeValue(forKey: track) { invalidateDraft(draft.turn.id, track: track) }
         activity(.quiet, on: track)
+        resolveHandoff(on: track)
+    }
+
+    // Never flash a late answer as the caller moves on after a substantive
+    // reply. A draft can still become an acknowledgment, so hold the answer
+    // until confirmation without hiding a pin.
+    private func waitForHandoff(_ request: Request) -> Bool {
+        guard !request.published, let draft = drafts[.system], draft.role == .caller,
+              request.speech.precedes(draft.turn), !draft.turn.isShortReply, draft.turn.overlap != true,
+              recent.pin(for: request.speech).hasReply(before: draft.turn.offset) else { return false }
+        awaitingHandoff = request
+        return true
+    }
+
+    private func resolveHandoff(on track: MeetingTrack) {
+        guard track == .system, let request = awaitingHandoff else { return }
+        awaitingHandoff = nil
+        display(request)
     }
 
     func activity(_ activity: MeetingSignal.Activity, on track: MeetingTrack) {
@@ -258,15 +280,17 @@ final class MeetingGuidance {
         // background work. No provisional remote answer is visible.
         let priority = audience.directed(speech)
         if same, let request, request.current && !request.finished, !quiet || !priority { return }
-        consider(speech, priority: priority)
+        consider(speech, priority: priority, callerPrefix: !quiet && speech.role == .caller)
     }
 
     private func retire(_ request: Request) {
         request.current = false
+        if awaitingHandoff === request { awaitingHandoff = nil }
         if request.published, !request.finished { coach?.withdraw(request.speech.turn.id) }
     }
 
     private func invalidateRequests(where matches: (MeetingSpokenTurn) -> Bool) {
+        if let held = awaitingHandoff, matches(held.speech) { retire(held) }
         for request in running.values where matches(request.speech) { retire(request) }
         for (track, request) in queued where matches(request.speech) {
             retire(request)
@@ -332,6 +356,7 @@ final class MeetingGuidance {
 
     private func settle(_ incoming: MeetingSpokenTurn, _ audience: MeetingAudience, speaking: Bool) {
         guard let track = incoming.turn.track else { return }
+        defer { resolveHandoff(on: track) }
         guard !isEcho(incoming, speaking: speaking) else {
             invalidateDraft(incoming.turn.id, track: track)
             return
@@ -384,12 +409,12 @@ final class MeetingGuidance {
         return context
     }
 
-    private func consider(_ speech: MeetingSpokenTurn, priority: Bool) {
+    private func consider(_ speech: MeetingSpokenTurn, priority: Bool, callerPrefix: Bool = false) {
         guard let track = speech.turn.track else { return }
         let previous = latest[track]
         if let previous, !previous.priority || previous.speech.turn.id == speech.turn.id { retire(previous) }
         serial += 1
-        let request = Request(serial, speech: speech, priority: priority)
+        let request = Request(serial, speech: speech, priority: priority, callerPrefix: callerPrefix)
         // Coalesce per track. A late final from the other track contributes
         // context when this request starts, without evicting the opportunity.
         if let prior = queued[track], prior.current && prior.priority && !priority { return }
@@ -530,6 +555,7 @@ final class MeetingGuidance {
         guard answer.citedTurns.allSatisfy(memory.contains) else { return }
         if guidance.kind == .answer {
             guard speech.role != .user else { return }
+            if waitForHandoff(request) { return }
             answer.pending = !request.finished
             answer.firstMS = request.first ?? elapsed
             answer.elapsedMS = elapsed
@@ -540,6 +566,11 @@ final class MeetingGuidance {
         } else {
             guard showCue(guidance, for: request) else { return }
         }
+        record(request, guidance: guidance, elapsed: elapsed, coach: coach)
+    }
+
+    private func record(_ request: Request, guidance: MeetingResponses.Guidance, elapsed: Int, coach: MeetingCoach) {
+        let speech = request.speech
         if !request.published {
             if guidance.kind == .answer { lastCue = nil }
             shown.removeAll { $0.id == speech.turn.id }
@@ -560,7 +591,7 @@ final class MeetingGuidance {
             request.first = elapsed
             coach.performance.record(.firstText, elapsed, warnAbove: 1_000)
         }
-        if request.opening == nil && (answer.text.split(whereSeparator: \.isWhitespace).count >= 6 || request.finished) {
+        if request.opening == nil && (guidance.value.text.split(whereSeparator: \.isWhitespace).count >= 6 || request.finished) {
             request.opening = elapsed
             let total = speech.speechEnd.map(MeetingMetrics.elapsed)
             coach.performance.record(.opening, elapsed, warnAbove: 1_000)

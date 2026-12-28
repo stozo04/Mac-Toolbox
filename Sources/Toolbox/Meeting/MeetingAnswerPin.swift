@@ -68,6 +68,11 @@ struct MeetingAnswerPin: Equatable {
         }
     }
 
+    func hasReply(before time: Double) -> Bool {
+        guard let lastReplyEnd else { return false }
+        return replyWords >= 4 && time >= lastReplyEnd
+    }
+
     /// Compare the start of the caller's turn with the end of the reply on the microphone.
     /// The tracks can finalize in either order. Never depend on the order callbacks arrive in.
     mutating func observe(_ turn: MeetingTurn, end: Double?, speaking: Bool) -> Bool {
@@ -91,7 +96,7 @@ struct MeetingAnswerPin: Equatable {
             guard transition || meaningful.count >= 6 else { return false }
             handoff = max(handoff ?? 0, turn.offset)
         }
-        guard !speaking, replyWords >= 4, let lastReplyEnd, let handoff, handoff >= lastReplyEnd else { return false }
+        guard !speaking, let handoff, hasReply(before: handoff) else { return false }
         visible = false
         return true
     }

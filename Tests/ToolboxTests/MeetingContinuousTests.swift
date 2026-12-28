@@ -521,4 +521,45 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         XCTAssertEqual(requests.sent.map(\.utterance), [beginning, complete])
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    private func finishResponseDuringHandoff() async throws -> MeetingModel {
+        let model = try await meeting()
+        let release = Locked(false)
+        defer { release.set(true) }
+        requests.respond = { [answer, question] input in
+            guard input.utterance == question else { return "SKIP|" }
+            try await waitUntil("release slow answer") { release.value }
+            return "IDEA|" + answer
+        }
+        speak(question, at: 1, end: 2)
+        try await waitUntil("question sent") { self.requests.active == 1 }
+        speak("I would use a set of labeled results.", at: 3, end: 5, mic: true)
+        try await waitUntil("reply understood") { model.performance.stats[.completion]?.count == 1 }
+        speak("What would you do if another team", at: 6, end: 7, draft: true)
+        try await waitUntil("next question in progress") { model.library.record?.segments.count == 3 }
+        release.set(true)
+        try await waitUntil("first decision complete") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertNil(model.coach.pin)
+        XCTAssertNil(model.performance.stats[.opening])
+        return model
+    }
+
+    func testSlowAnswerCannotFirstAppearDuringTheNextQuestionAfterAReply() async throws {
+        let model = try await finishResponseDuringHandoff()
+        let next = "What would you do if another team objected?"
+        requests.respond = { _ in "IDEA|Ask the team to explain its concerns." }
+        speak(next, at: 6, end: 8)
+        try await waitUntil("new question answered") { model.coach.pin?.question == next }
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertEqual(requests.sent.map(\.utterance), [question, "I would use a set of labeled results.", next])
+    }
+
+    func testMistakenHandoffRevisedToAcknowledgmentReleasesTheHeldAnswer() async throws {
+        let model = try await finishResponseDuringHandoff()
+        speak("Yeah.", at: 6, end: 7)
+        try await waitUntil("original answer released") { model.coach.online?.text == self.answer }
+        XCTAssertEqual(model.coach.pin?.question, question)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertEqual(requests.sent.count, 2)
+    }
 }

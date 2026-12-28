@@ -207,7 +207,10 @@ final class MeetingLiveAssistant {
         }
         let turn = try MeetingBrief.serialize(decision)
         let input = MeetingLiveInput(model: model, prefix: prefix, parent: parent, turn: turn, effort: effort)
-        let useSocket = !socketBusy && socket != nil
+        // An evolving caller prefix cannot be shown until confirmed. Check it
+        // independently so the next full preview can use the warm connection.
+        // A prefix confirmed while queued has already become a final turn.
+        let useSocket = !socketBusy && socket != nil && (!request.callerPrefix || speech.turn.final)
         performance.metrics.event("Requested guidance with meeting context", ["request": request.number, "wait_ms": MeetingMetrics.elapsed(waiting),
             "sources": brief.items.count, "recent": context.count, "draft": speech.turn.final ? 0 : 1, "socket": useSocket ? 1 : 0], stage: .matching)
         if useSocket, let channel = socket {

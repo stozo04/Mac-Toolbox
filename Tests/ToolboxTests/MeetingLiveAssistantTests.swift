@@ -595,3 +595,51 @@ final class MeetingLiveAssistantTests: XCTestCase {
         XCTAssertNotNil(MeetingResponses.clarification("ASK|Who owns this?"))
     }
 }
+
+extension MeetingLiveAssistantTests {
+    @MainActor func testRoughCallerPrefixLeavesThePreparedSocketForTheFullQuestion() async throws {
+        let channel = Channel([ready, idea, completed])
+        let sent = Locked([String]())
+        let released = Locked(false)
+        let feed = MeetingFixture.Feed.makeStream()
+        defer {
+            released.set(true)
+            feed.continuation.finish()
+        }
+        let model = try await model(channel, feed) { request, _, update in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(String(data: body, encoding: .utf8))
+            sent.update { $0.append(json) }
+            try await waitUntil("release superseded prefix") { released.value }
+            await update("IDEA|Use a separate test.")
+            return 1
+        }
+        try await start(model, feed)
+        let prefix = "How would you explain the trial to a"
+        let question = prefix + " new teammate?"
+        func draft(_ text: String, preview: Bool = false) {
+            feed.continuation.yield(.text(.init(track: .system, text: text, final: false, offset: 1, speaker: 1, preview: preview)))
+        }
+        draft(prefix)
+        draft(prefix + " new")
+        try await waitUntil("first stable prefix") { !sent.value.isEmpty || channel.outgoing.value.count > 1 }
+        XCTAssertEqual(sent.value.count, 1)
+        XCTAssertEqual(channel.outgoing.value.count, 1)
+        XCTAssertNil(model.coach.online)
+        let body = try XCTUnwrap(sent.value.first)
+        XCTAssertTrue(body.contains(prefix))
+        XCTAssertTrue(body.contains(sample))
+        XCTAssertFalse(body.contains("previous_response_id"))
+        draft(question, preview: true)
+        try await waitUntil("complete preview over socket") { channel.outgoing.value.count == 2 }
+        XCTAssertNil(model.coach.online)
+        say(question, 1, to: feed)
+        try await waitUntil("confirmed full answer") { model.coach.online?.text == "Start with the motivation and explain the outcome." }
+        released.set(true)
+        XCTAssertEqual(try decision(channel, number: 1), question)
+        XCTAssertEqual(try channel.payload(1)["previous_response_id"] as? String, "base")
+        XCTAssertEqual(channel.closed.value, 0)
+        XCTAssertEqual(sent.value.count, 1)
+        try await end(model)
+    }
+}
