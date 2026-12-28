@@ -184,7 +184,7 @@ struct MeetingSourceSelection: View {
         let included = model.shareSources && review.count > 0
         let start = included ? "ChatGPT receives the selected text and may receive it again." : "No saved sources will be shared."
         return start + " Throughout the call, ChatGPT can receive text from both sides, including statements, stable drafts and earlier remarks. " +
-            "This can increase plan usage. Audio stays on this Mac."
+            "It can see if you were addressed. This can increase plan usage. Audio stays on this Mac."
     }
 
     private func choose(_ selection: MeetingContext) {

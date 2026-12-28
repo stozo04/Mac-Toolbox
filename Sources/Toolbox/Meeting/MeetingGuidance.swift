@@ -22,6 +22,15 @@ struct MeetingAudience {
         let text = MeetingQuestion.substantivePart(turn.text, name: name)
         guard !text.isEmpty else { return nil }
         var result = speech
+        // Keep calendar details and local speaker names out of the request.
+        // An unaddressed panel question can still be a clear follow-up.
+        if speech.role == .caller {
+            if !name.isEmpty && MeetingQuestion.recipientAllows(turn.text, name: name, others: [], requireName: true) {
+                result.recipient = .listener
+            } else if guests.count > 1 {
+                result.recipient = .unconfirmed
+            }
+        }
         result.turn.text = text
         if let ask = MeetingReferenceIndex.afterIntroduction(text, name: name),
            text.dropLast(ask.count).trimmingCharacters(in: .whitespaces).hasSuffix(".") {
@@ -345,7 +354,7 @@ final class MeetingGuidance {
         // A revised statement can become a directed question. Reassess
         // its intent and let it bypass a stalled background stream.
         if let request = latest[track], request.current, request.priority == priority, request.speech.turn.id == speech.turn.id,
-           request.speech.wording == speech.wording, request.speech.turn.speaker == speech.turn.speaker,
+           request.speech.wording == speech.wording, request.speech.turn.speaker == speech.turn.speaker, request.speech.recipient == speech.recipient,
            request.context == nil || request.context == context(for: speech) {
             // Promote the exact preview. Only a confirmed remote turn may put
             // its answer on screen. A revised qualifier gets a fresh decision.
@@ -456,6 +465,23 @@ final class MeetingGuidance {
         display(request)
     }
 
+    private func showCue(_ guidance: MeetingResponses.Guidance, for speech: MeetingSpokenTurn, number: Int) -> Bool {
+        let answer = guidance.value
+        let sameCue = cue?.turnID == speech.turn.id && cue?.kind == guidance.kind
+        // Keep a wrap-up still while it is being read. A revised premise,
+        // resolution or different issue can retract or replace it.
+        // Corrections can evolve in place.
+        if sameCue && guidance.kind == .refocus { return false }
+        let key = answer.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !newerSpeech(than: speech), speech.turn.id != dismissed, lastCue != key else { return false }
+        let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
+        let id = sameCue ? cue?.id ?? number : number
+        cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label,
+                  text: answer.text, citedTurns: answer.citedTurns, evidence: speech.wording)
+        lastCue = key
+        return true
+    }
+
     private func display(_ request: Request) {
         guard let coach, let live = coach.live, live.connected, live.guidance === self, request.current else { return }
         let speech = request.speech
@@ -490,14 +516,7 @@ final class MeetingGuidance {
                 return
             }
         } else {
-            let sameCue = cue?.turnID == speech.turn.id && cue?.kind == guidance.kind
-            let key = answer.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            guard !newerSpeech(than: speech), speech.turn.id != dismissed, lastCue != key else { return }
-            let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
-            let id = sameCue ? cue?.id ?? request.number : request.number
-            cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label,
-                      text: answer.text, citedTurns: answer.citedTurns, evidence: speech.wording)
-            lastCue = key
+            guard showCue(guidance, for: speech, number: request.number) else { return }
         }
         if !request.published {
             if guidance.kind == .answer { lastCue = nil }

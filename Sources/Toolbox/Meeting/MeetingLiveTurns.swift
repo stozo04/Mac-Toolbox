@@ -88,6 +88,8 @@ struct MeetingSpokenTurn {
     var end: Double?
     var role: Role
     var followingIDs = [String]()
+    var recipient: Recipient?
+    enum Recipient: String { case listener, unconfirmed }
     enum Role: String { case user, caller, unknown }
 
     var segmentIDs: [String] { [turn.id] + followingIDs }

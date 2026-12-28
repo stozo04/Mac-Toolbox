@@ -10,6 +10,7 @@ class MeetingCoachingTestCase: XCTestCase {
             let speaker: String
             let draft: Bool
             let recent: [[String: String]]
+            let recipient: String?
             let handled: [String: String]?
             let existingCue: String?
             let throughWords: Int?

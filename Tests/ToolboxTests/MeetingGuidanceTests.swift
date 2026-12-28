@@ -88,6 +88,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         let recent = try XCTUnwrap(requests.sent.last).recent
         XCTAssertEqual(recent.compactMap { $0["speaker"] }, ["Speaker 1"])
         XCTAssertFalse(requests.sent.contains { $0.speaker == "You" })
+        XCTAssertEqual(model.library.record?.segments.map(\.text), [spoken, spoken, "What about latency?"])
     }
 
     func testSameKindOfCorrectionCanChangeWhenTheUserAddsAQualifier() async throws {
@@ -563,6 +564,43 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak(complete, at: 1)
         try await waitUntil("confirmed answer") { model.coach.online?.pending == false }
         XCTAssertEqual(requests.sent.map(\.utterance), [complete])
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testPanelSignalsTheListenerWithoutAttachingGuestOrProfileNames() async throws {
+        let model = try await meeting()
+        model.library.settings.name = "Robin Example"
+        model.invite = .init(id: "panel", title: "Private presentation", start: .now, end: .now.addingTimeInterval(600),
+                             guests: ["Kai Park", "Ana Fox"])
+        let directed = "Robin, walk us through how to check a release and how to handle failures."
+        speak("Kai, could you explain the rollout plan?", at: 1)
+        speak("How do the checks work?", at: 6)
+        try await waitUntil("unnamed question") { self.requests.sent.last?.utterance == "How do the checks work?" }
+        speak(directed, at: 10)
+        try await waitUntil("addressed question") { self.requests.sent.last?.utterance == directed }
+        speak("That depends on the deployment.", at: 15, mic: true)
+        try await waitUntil("microphone reply") { self.requests.sent.last?.speaker == "You" }
+        XCTAssertEqual(requests.sent.map(\.recipient), ["unconfirmed", "listener", nil])
+        let shared = requests.prefixes + requests.sent.flatMap { [$0.utterance] + $0.recent.flatMap(\.values) }
+        for name in ["Example", "Kai", "Ana", "Private presentation"] {
+            XCTAssertFalse(shared.contains { $0.contains(name) })
+        }
+        XCTAssertEqual(model.library.record?.segments.count, 4)
+    }
+
+    func testOngoingTurnDoesNotRewriteAnExistingWrapUpCue() async throws {
+        let model = try await meeting()
+        let initial = "Cover the rollback plan and finish."
+        let revision = "Finish with how to roll back a failed deployment."
+        let start = "Monitor error rates and then watch the error rate again"
+        requests.respond = { input in "REFOCUS:IDEA|" + (input.draft ? initial : revision) }
+        speak(start, at: 4, mic: true, draft: true)
+        speak(start + " and", at: 4, mic: true, draft: true)
+        try await waitUntil("first wrap up") { model.coach.cue?.text == initial }
+        speak(start + " and keep watching that same rate.", at: 4, mic: true)
+        try await waitUntil("final considered") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(requests.sent.last?.existingCue, "Wrap up")
+        XCTAssertEqual(model.coach.cue?.text, initial)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
 }
