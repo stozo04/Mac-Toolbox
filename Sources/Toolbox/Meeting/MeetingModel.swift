@@ -696,8 +696,9 @@ extension MeetingModel {
     private func accept(_ input: MeetingUtterance) {
         guard !checking, session.start > 0, phase == .live || phase == .pausing || phase == .stopping else { return }
         let before = MeetingMetrics.now
-        let turn = session.adjusted(input)
+        var turn = session.adjusted(input)
         let started = session.start - session.offset * 1_000
+        if turn.speechEnd == nil, let end = turn.endOffset { turn.speechEnd = started + end * 1_000 }
         let completed = library.receive(turn, spokenAt: session.wallStart.addingTimeInterval(input.offset))
         let speaking = lastDraft[.microphone] != nil || micLevel >= MeetingAudioLevels.threshold
         if phase == .live { speechWindow.receive(turn, segment: completed, session: session, model: self, speaking: speaking) }

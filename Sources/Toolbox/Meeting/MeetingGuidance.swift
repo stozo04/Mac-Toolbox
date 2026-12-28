@@ -223,8 +223,9 @@ final class MeetingGuidance {
         let sent = same ? request?.speech.turn.text.split(whereSeparator: \.isWhitespace).count ?? 0 : 0
         var candidate = draft
         if !quiet {
-            // Batch new evidence into phrases instead of issuing a request per token.
-            guard draft.role == .user, stable - sent >= 8 else { return }
+            // Appending a new segment repeats the preceding text by
+            // construction. Wait for two hypotheses of the same audio.
+            guard old.followingIDs == draft.followingIDs, stable - sent >= 8 else { return }
             candidate.turn.text = words.prefix(stable).joined(separator: " ")
         }
         guard !recent.echoesEarlier(candidate), let speech = audience.eligible(candidate),
@@ -232,8 +233,8 @@ final class MeetingGuidance {
         // A brief pause can be a request, a statement or a change of
         // direction. Let the model decide. A likely question may bypass
         // background work. No provisional remote answer is visible.
-        let priority = quiet && audience.directed(speech)
-        if !priority, same, let request, request.current && !request.finished { return }
+        let priority = audience.directed(speech)
+        if same, let request, request.current && !request.finished, !quiet || !priority { return }
         consider(speech, priority: priority)
     }
 

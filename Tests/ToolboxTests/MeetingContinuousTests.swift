@@ -477,4 +477,48 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.coach.online?.text, "Cache hits avoid repeated work.")
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testAppleTrimsLeadingSilenceWithoutLeavingDuplicateDraftsOrChangingAttribution() async throws {
+        let model = try await meeting()
+        requests.respond = { [answer] input in input.speaker == "You" ? "SKIP|" : "IDEA|" + answer }
+        let reply = "A labeled query set."
+        speak(question, at: 0, end: 4.92, speaker: nil, draft: true, revised: true)
+        speak(reply, at: 0, end: 7.8, mic: true, draft: true, revised: true)
+        try await waitUntil("drafts on both tracks") { model.library.record?.segments.count == 2 }
+        let ids = model.library.displayedTurns.map(\.id)
+        speak(question, at: 1.92, end: 4.32, speaker: nil, revised: true)
+        try await waitUntil("question confirmed") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.library.displayedTurns.first?.track, .microphone, "The first draft still starts at zero")
+        speak(reply, at: 5.16, end: 7.8, mic: true, revised: true)
+        try await waitUntil("reply confirmed") { self.requests.sent.last?.utterance == reply }
+        XCTAssertEqual(model.library.displayedTurns.map(\.id), ids)
+        XCTAssertEqual(model.library.displayedTurns.map(\.offset), [1.92, 5.16])
+        XCTAssertEqual(model.library.displayedTurns.map(\.text), [question, reply])
+        XCTAssertEqual(model.coach.pin?.offset, 1.92)
+        XCTAssertEqual(requests.sent.map(\.utterance), [question, reply])
+        model.stop()
+        try await waitUntil("Apple session saved") { model.finished }
+        XCTAssertEqual(model.library.record?.status, "complete")
+        XCTAssertEqual(model.library.record?.segments.map(\.id), ids)
+    }
+
+    func testStableCallerSpeechGetsConsideredBeforeAPauseButOnlyFinalWordingCanBeShown() async throws {
+        let model = try await meeting()
+        let beginning = "How should we evaluate retrieval with a labeled dataset"
+        let complete = beginning + " if half the documents have no labels?"
+        requests.respond = { [answer] input in input.draft ? "IDEA|Use the full dataset." : "IDEA|" + answer }
+        speak(beginning, at: 1, end: 5, draft: true)
+        speak(beginning + " if", at: 1, end: 6, draft: true)
+        try await waitUntil(timeout: .seconds(1), "stable words while speech continues") { model.performance.stats[.completion]?.count == 1 }
+        XCTAssertEqual(requests.sent.map(\.utterance), [beginning])
+        XCTAssertEqual(requests.sent.first?.draft, true)
+        XCTAssertNil(model.coach.pin)
+        XCTAssertNil(model.coach.cue)
+        speak(complete, at: 1, end: 10)
+        try await waitUntil("the actual final answer") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertEqual(model.coach.pin?.question, complete)
+        XCTAssertEqual(requests.sent.map(\.utterance), [beginning, complete])
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }

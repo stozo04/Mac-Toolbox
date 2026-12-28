@@ -53,7 +53,7 @@ private final class MeetingAppleAnalyzer: MeetingAppleInput {
 
     init(locale: Locale, track: MeetingTrack, sink: @escaping MeetingSpeechSink,
          failed: @escaping @Sendable (Error) -> Void) async throws {
-        let transcriber = Speech.SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        let transcriber = Speech.SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
               format.sampleRate == 16_000, format.channelCount == 1, format.commonFormat == .pcmFormatInt16 else {
             throw MeetingFailure("The English Apple Speech model is unavailable. Choose another speech engine.")
@@ -72,7 +72,10 @@ private final class MeetingAppleAnalyzer: MeetingAppleInput {
                     let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
                     let offset = result.range.start.seconds
                     guard offset.isFinite else { continue }
-                    let end = result.range.end.seconds
+                    // Apple may finalize an entire quiet interval at the next
+                    // utterance. Only the spoken words belong to this answer.
+                    let lastWord = result.isFinal ? result.text.runs.compactMap(\.audioTimeRange).last?.end.seconds : nil
+                    let end = lastWord.flatMap { $0.isFinite && $0 >= offset ? $0 : nil } ?? result.range.end.seconds
                     await sink(.text(.init(track: track, text: text, final: result.isFinal, offset: max(0, offset),
                                            endOffset: end.isFinite ? end : nil, revisesStart: true)))
                 }

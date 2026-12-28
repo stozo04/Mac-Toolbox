@@ -1,7 +1,7 @@
 import Foundation
 
-/// Keep the earliest time ever attached to a transcript row, even while Assistant
-/// is off. Only the copy used for live decisions gets this conservative start.
+/// Check consent at the earliest time ever attached to a transcript row,
+/// even while Assistant is off. Use the confirmed time for the conversation.
 @MainActor
 struct MeetingSpeechWindow {
     private let rehearsal = MeetingTurnBuffer()
@@ -43,7 +43,7 @@ struct MeetingSpeechWindow {
         if input.forced && !input.final { retract(input.track, model: model); return }
         // SpeechAnalyzer can move the start behind a mid-call approval.
         guard input.final || !input.revisesStart || coach.enabledAt <= session.start else { return }
-        turn.offset = earliest
+        if turn.offset != input.offset || !input.final { turn.offset = earliest }
         let both = model.usingCall && !model.practice && model.library.settings.microphone
         let role: MeetingSpokenTurn.Role = both ? (input.track == .system ? .caller : .user) : .unknown
         let speech = MeetingSpokenTurn(turn: turn, speechEnd: end, end: end.map { ($0 - started) / 1_000 }, role: role)

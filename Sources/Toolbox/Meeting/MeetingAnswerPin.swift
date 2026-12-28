@@ -101,19 +101,44 @@ struct MeetingAnswerPin: Equatable {
 /// Store only positions in the source record. References, recovery, exports and notes still see every word.
 struct MeetingLiveTranscript {
     private var order: [Int] = []
+    private var provisionalEnds = [String: Double]()
     private var short: Set<Int> = []
     private(set) var reordered = 0
     var showAll = false
 
     var shortCount: Int { short.count }
 
-    mutating func update(_ turns: [MeetingTurn], at index: Int) {
+    /// SpeechAnalyzer includes leading silence while drafting. It can trim
+    /// several seconds from the same audio range as words become final.
+    /// NVIDIA and older Apple requests always keep their original start.
+    func matches(_ row: MeetingTurn, _ input: MeetingUtterance) -> Bool {
+        guard !row.final, row.track == input.track else { return false }
+        if row.offset == input.offset { return true }
+        guard input.revisesStart else { return false }
+        if let priorEnd = provisionalEnds[row.id], let end = input.endOffset {
+            return row.offset < end && input.offset < priorEnd
+        }
+        return abs(row.offset - input.offset) < 0.6
+    }
+
+    /// Move the displayed timestamp only when both ranges are known.
+    /// Older callbacks with just a start retain their original row time.
+    @discardableResult
+    mutating func revise(_ row: MeetingTurn, with input: MeetingUtterance) -> Bool {
+        guard input.revisesStart else { return false }
+        let priorEnd = provisionalEnds[row.id]
+        provisionalEnds[row.id] = input.final || input.text.isEmpty ? nil : input.endOffset
+        return input.final && priorEnd != nil && input.endOffset != nil && row.offset != input.offset
+    }
+
+    mutating func update(_ turns: [MeetingTurn], at index: Int, moved: Bool = false) {
         if turns.count < order.count {
             // Retraction of a provisional line shifts the source indices above it.
             order = order.compactMap { $0 == index ? nil : ($0 > index ? $0 - 1 : $0) }
             short = Set(short.compactMap { $0 == index ? nil : ($0 > index ? $0 - 1 : $0) })
             return
         }
+        if moved { order.removeAll { $0 == index } }
         if order.count < turns.count {
             let position = order.lastIndex { turns[$0].offset <= turns[index].offset }.map { $0 + 1 } ?? 0
             if position != order.endIndex { reordered += 1 }
