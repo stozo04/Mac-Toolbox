@@ -110,7 +110,7 @@ In exploratory trials, question two on Astra Light went from 4,593 to 3,029 ms a
 
 ### Updated comparison in Meeting → Evals
 
-The [Live calls tab](../../images/Meeting/Live-calls.png) shows the repeat with the two follow-up changes. This time we alternated Astra and Luna at Max, Light, High, Medium and X-High, then ran Luna None. Same fixtures, disclosure, sources and timing rules. All times are in milliseconds. Open a setting to see the route, words and timings, including the attempts that missed. **Copy CSV** exports all 55 cases with separate delivery and usefulness fields.
+The [Live calls tab](../../images/Meeting/Live-calls.png) shows the repeat at [3932d51](https://github.com/stozo04/Mac-Toolbox/commit/3932d51) with the two follow-up changes. This time we alternated Astra and Luna at Max, Light, High, Medium and X-High, then ran Luna None. Same fixtures, disclosure, sources and timing rules. All times are in milliseconds. Open a setting to see the route, words and timings, including the attempts that missed. **Copy CSV** exports all 55 cases with separate delivery and usefulness fields.
 
 For the review we required the trial detail in A, a clear explanation in B, an actionable response to an objection in C, acknowledgment of the missing measurement in D and future metrics in E. A delivered response that did not help is excluded from time summaries but counts against the five-question success fractions. Late is based on actual onset of the next caller utterance, even if recognition had not yet produced a word. Usefulness here scores the text separately from timing.
 
@@ -165,7 +165,7 @@ The two labeled factual corrections opened at 2,763 and 2,939 ms, median 2,851 m
 
 ### Corrections across all eleven settings
 
-After the interview study, a replay showed a correction being rewritten while the listener was reading. Another corrected an accurate definition. [The revised contract](https://github.com/stozo04/Mac-Toolbox/commit/2c89102) requires the response to identify the mistaken words in the current utterance. It rejects a verbatim restatement. New help must target words beyond the existing cue. A silent decision keeps a valid cue visible. Explicit resolution, a changed premise, dismissal or a new turn can clear it. A microphone statement confirmed as a question gets a fresh decision. These checks require no extra model call.
+After the interview study, a replay showed a correction being rewritten while the listener was reading. Another corrected an accurate definition. [The revised contract](https://github.com/stozo04/Mac-Toolbox/commit/2c89102) requires the response to identify the mistaken words in the current utterance. It rejects a verbatim restatement. A new correction must target words beyond the existing cue. A silent decision keeps a valid cue visible. Explicit resolution, a changed premise, dismissal or a new turn can clear it. A microphone statement confirmed as a question gets a fresh decision. These checks require no extra model call.
 
 The [Corrections tab](../../images/Meeting/Corrections.png) reports a separate 32.46-second replay per setting on that revision, with no saved sources. The synthetic caller asks about evaluating retrieval. The listener starts speaking at 8.76 s and claims precision and recall are interchangeable at 10.92 s. We timed the answer from the end of the question and the cue from that claim. Speech ends at 19.78 s. The final column counts checks on both tracks. All times in the table are milliseconds.
 
@@ -186,6 +186,8 @@ The [Corrections tab](../../images/Meeting/Corrections.png) reports a separate 3
 Nine settings showed a verified distinction beside the original answer before speech ended. The median of those nine was 3,854 ms, p95 7,561 ms. None met the one-second goal. A tenth cue, on Luna Light, appeared with 32 ms left. Its wording was not manually verified. Counting all ten draws gives 4,087.5 ms median and 8,828 ms p95. Luna None answered the opening question but missed the mistake. All eleven settings are included in the table and the separate CSV.
 
 The first dispatch after the mistake took 623 ms median, 628 ms maximum. All eleven answers and ten cues used the socket. There were 66 checks (58 socket, eight HTTP, 11.09 checks/minute), 33 final rows, no dropped frames, no identical requests, no second cue and no intervention after closing thanks. A follow-up on Luna None missed a different false claim about stack ordering. It stayed silent on an accurate definition, uncertainty and a self-correction. An earlier trial on the same exercise gave one correct cue. These single-run results do not establish a reliable ranking.
+
+A separate experiment shortened the instructions for microphone speech only. Luna None then corrected the first error in 1,933 ms, although the earlier caller question received a cue instead of the expected pinned answer. A second control gave the right stack correction but displayed a second, unwanted cue while the listener was correcting themselves. We discarded the experiment. The table retains the missed correction.
 
 ### Additional review and verification
 
