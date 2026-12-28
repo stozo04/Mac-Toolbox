@@ -534,6 +534,16 @@ final class MeetingGuidance {
         display(request)
     }
 
+    private func canShowCue(for speech: MeetingSpokenTurn) -> Bool {
+        if speech.turn.final { return !newerSpeech(than: speech) }
+        // Reconciliation retires a request if the microphone revises its
+        // claim. While the words still hold, the live draft determines who
+        // spoke last. Only the submitted prefix can justify the correction.
+        guard let draft = drafts[.microphone], draft.turn.id == speech.turn.id,
+              draft.turn.overlap != true else { return false }
+        return !newerSpeech(than: draft)
+    }
+
     private func showCue(_ guidance: MeetingResponses.Guidance, for request: Request) -> Bool {
         let speech = request.speech
         let answer = guidance.value
@@ -549,7 +559,7 @@ final class MeetingGuidance {
         // A correction is grounded in a specific claim on this turn. The
         // same fix can apply again later. Other cues lack that new evidence.
         let repeated = lastCue?.text == key && (guidance.kind != .correction || lastCue?.turnID == speech.turn.id)
-        guard !newerSpeech(than: speech), speech.turn.id != dismissed, !repeated else { return false }
+        guard canShowCue(for: speech), speech.turn.id != dismissed, !repeated else { return false }
         let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
         let id = sameCue ? cue?.id ?? request.number : request.number
         cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label,

@@ -322,4 +322,62 @@ final class MeetingCueTests: MeetingCoachingTestCase {
         XCTAssertNil(model.coach.cue)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testContinuingMicrophoneDraftUsesTheLatestSpeechButOnlyTheReviewedWords() async throws {
+        let model = try await meeting()
+        let mistake = "A stack always removes the oldest item first"
+        let fix = "A stack removes the newest item first."
+        let hold = Locked(true)
+        defer { hold.set(false) }
+        requests.respond = { input in
+            if input.utterance == mistake {
+                try await waitUntil("release the draft response") { !hold.value }
+                return "CORRECT:IDEA|" + mistake + "|" + fix
+            }
+            return "SKIP|"
+        }
+        speak(mistake, at: 1, end: 4, mic: true, draft: true)
+        speak(mistake + " in", at: 1, end: 5, mic: true, draft: true)
+        try await waitUntil("original eight words sent") { self.requests.sent.first?.utterance == mistake }
+        speak("I am taking notes.", at: 4, end: 6)
+        try await waitUntil("interjection considered") { model.performance.stats[.completion]?.count == 1 }
+        let continuation = mistake + " in the following example"
+        speak(continuation, at: 1, end: 8, mic: true, draft: true)
+        try await waitUntil("same answer continuing") { model.library.record?.segments.first?.text == continuation }
+        hold.set(false)
+        try await waitUntil("draft response completed") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(model.coach.cue?.text, fix)
+        XCTAssertEqual(model.coach.cue?.evidence, MeetingSpokenTurn.wording(mistake))
+        XCTAssertEqual(requests.sent.count, 2)
+        speak(continuation + ".", at: 1, end: 9, mic: true)
+        try await waitUntil("final considered") { model.performance.stats[.completion]?.count == 3 }
+        XCTAssertEqual(requests.sent.last?.throughWords, 8)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testInterruptionAndRevisedClaimDiscardTheInFlightMicrophoneCorrection() async throws {
+        let model = try await meeting()
+        let mistake = "A stack always removes the oldest item first"
+        let hold = Locked(true)
+        defer { hold.set(false) }
+        requests.respond = { input in
+            if input.utterance == mistake {
+                try await waitUntil("release obsolete correction") { !hold.value }
+                return "CORRECT:IDEA|" + mistake + "|A stack removes the newest item first."
+            }
+            return "SKIP|"
+        }
+        speak(mistake, at: 1, end: 4, mic: true, draft: true)
+        speak(mistake + " in", at: 1, end: 5, mic: true, draft: true)
+        try await waitUntil("initial claim considered") { self.requests.sent.first?.utterance == mistake }
+        speak("I am taking notes.", at: 4, end: 6)
+        try await waitUntil("interruption processed") { model.performance.stats[.completion]?.count == 1 }
+        let revised = "A stack always removes the newest item first in this example"
+        speak(revised, at: 1, end: 8, mic: true, draft: true)
+        try await waitUntil("revised draft") { model.library.record?.segments.first?.text == revised }
+        hold.set(false)
+        try await waitUntil("old claim drained") { self.requests.active == 0 }
+        XCTAssertNil(model.coach.cue)
+        XCTAssertNil(model.performance.stats[.opening])
+    }
 }
