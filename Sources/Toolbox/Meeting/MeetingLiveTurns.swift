@@ -242,6 +242,7 @@ final class MeetingTurnBuffer {
 /// delayed microphone echo must not become a first-person source. Keep enough
 /// recent observations to replay the handoff if the answer is still in flight.
 struct MeetingRecentSpeech {
+    static let capacity = 24
     private struct Observation {
         let speech: MeetingSpokenTurn
         let speaking: Bool
@@ -269,7 +270,7 @@ struct MeetingRecentSpeech {
             recent.removeAll { $0.speech.turn.id == other.turn.id }
         }
         recent.append(Observation(speech: speech, speaking: speaking))
-        if recent.count > 24 { recent.removeFirst() }
+        if recent.count > Self.capacity { recent.removeFirst() }
         return other
     }
 

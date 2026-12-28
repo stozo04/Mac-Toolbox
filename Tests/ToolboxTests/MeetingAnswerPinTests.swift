@@ -253,4 +253,77 @@ final class MeetingAnswerPinTests: XCTestCase {
         XCTAssertNotEqual(wording("Use .5"), wording("Use 5"))
         XCTAssertEqual(wording("One step. Another."), wording("One step, another."))
     }
+
+    func testDiscardingAnEarlierEchoPreservesOnlyTheRealReply() {
+        var pin = MeetingAnswerPin(turn("How would you approach the launch?", 1))
+        let echo = turn("The pilot is next week.", 3, mic: true)
+        XCTAssertFalse(pin.observe(echo, end: 4, speaking: false))
+        XCTAssertFalse(pin.observe(turn("Small trial.", 5, mic: true), end: 6, speaking: false))
+
+        pin.discardEcho(echo.id)
+        pin.discardEcho(echo.id)
+        XCTAssertEqual(pin.replyWords, 2)
+        XCTAssertFalse(pin.observe(turn("Thanks for sharing.", 7), end: 8, speaking: false))
+        XCTAssertTrue(pin.visible)
+        XCTAssertFalse(pin.observe(turn("Then expand.", 9, mic: true), end: 10, speaking: false))
+        XCTAssertTrue(pin.observe(turn("Let's move on.", 11), end: 12, speaking: false))
+    }
+
+    func testUndoingAnEchoReversesOnlyAnUnsupportedAutomaticHandoff() {
+        let question = turn("How would you approach the launch?", 1)
+        let echo = turn("The pilot is next week.", 3, mic: true)
+        let handoff = turn("Thanks for sharing.", 7)
+        var hidden = MeetingAnswerPin(question)
+        XCTAssertFalse(hidden.observe(echo, end: 4, speaking: false))
+        XCTAssertTrue(hidden.observe(handoff, end: 8, speaking: false))
+        XCTAssertFalse(hidden.visible)
+        hidden.discardEcho(echo.id)
+        XCTAssertTrue(hidden.visible)
+        XCTAssertEqual(hidden.replyWords, 0)
+        XCTAssertFalse(hidden.observe(turn("We start with volunteers.", 9, mic: true), end: 10, speaking: false))
+        XCTAssertTrue(hidden.observe(turn("Let's move on.", 11), end: 12, speaking: false))
+
+        var dismissed = MeetingAnswerPin(question)
+        XCTAssertFalse(dismissed.observe(echo, end: 4, speaking: false))
+        dismissed.dismiss()
+        dismissed.discardEcho(echo.id)
+        XCTAssertFalse(dismissed.visible)
+        dismissed.showAgain()
+        XCTAssertTrue(dismissed.visible)
+        XCTAssertEqual(dismissed.replyWords, 0)
+
+        var realReply = MeetingAnswerPin(question)
+        XCTAssertFalse(realReply.observe(echo, end: 4, speaking: false))
+        XCTAssertFalse(realReply.observe(turn("We start with volunteers.", 5, mic: true), end: 6, speaking: false))
+        XCTAssertTrue(realReply.observe(handoff, end: 8, speaking: false))
+        realReply.discardEcho(echo.id)
+        XCTAssertEqual(realReply.replyWords, 4)
+        XCTAssertFalse(realReply.visible)
+    }
+
+    func testLaterReplyAndHandoffStillCountAfterAnEchoWasRemoved() {
+        var pin = MeetingAnswerPin(turn("How would you approach the launch?", 1))
+        let echo = turn("The pilot is next week.", 3, mic: true)
+        XCTAssertFalse(pin.observe(echo, end: 4, speaking: false))
+        XCTAssertTrue(pin.observe(turn("Thanks for sharing.", 5), end: 6, speaking: false))
+        XCTAssertFalse(pin.observe(turn("Start with a small trial.", 7, mic: true), end: 8, speaking: false))
+        XCTAssertFalse(pin.observe(turn("Let's move on.", 9), end: 10, speaking: false))
+        pin.discardEcho(echo.id)
+        XCTAssertEqual(pin.replyWords, 5)
+        XCTAssertFalse(pin.visible)
+    }
+
+    func testFoldingOlderSpeechKeepsTheOriginalReplyWhenRecentAudioIsAnEcho() {
+        var pin = MeetingAnswerPin(turn("How would you approach the launch?", 1))
+        for index in 0..<(MeetingRecentSpeech.capacity + 1) {
+            let time = Double(2 + index)
+            XCTAssertFalse(pin.observe(turn("Continue.", time, mic: true), end: time + 0.5, speaking: false))
+        }
+        let time = Double(MeetingRecentSpeech.capacity + 4)
+        let echo = turn("The pilot is next week.", time, mic: true)
+        XCTAssertFalse(pin.observe(echo, end: time + 1, speaking: false))
+        pin.discardEcho(echo.id)
+        XCTAssertEqual(pin.replyWords, MeetingRecentSpeech.capacity + 1)
+        XCTAssertTrue(pin.observe(turn("Let's move on.", time + 2), end: time + 3, speaking: false))
+    }
 }

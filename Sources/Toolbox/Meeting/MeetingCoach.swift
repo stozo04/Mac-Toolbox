@@ -102,7 +102,6 @@ final class MeetingCoach {
             if latestReply?.turn.offset ?? -1 < turn.offset { latestReply = (turn, end) }
         } else if let reply = latestReply?.turn, abs(turn.offset - reply.offset) < 3,
                   MeetingTopic.normalized(turn.text) == MeetingTopic.normalized(reply.text) { return }
-        guard pin?.visible == true else { return }
         if pin?.observe(turn, end: end, speaking: speaking) == true {
             performance.metrics.event("Released answer after speaker handoff", [
                 "sequence": turn.sequence, "reply_words": pin?.replyWords ?? 0

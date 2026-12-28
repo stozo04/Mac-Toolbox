@@ -597,3 +597,25 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         XCTAssertEqual(requests.sent.count, 2)
     }
 }
+
+extension MeetingContinuousTests {
+    func testLateCallerFinalCorrectsTheHiddenPinAfterAnInterveningMicrophoneReply() async throws {
+        let model = try await meeting()
+        requests.respond = { [answer, question] input in input.utterance == question ? "IDEA|" + answer : "SKIP|" }
+        speak(question, at: 1, end: 2)
+        try await waitUntil("initial answer") { model.coach.online?.pending == false }
+        let id = try XCTUnwrap(model.coach.pin?.id)
+        let echo = "The pilot is next week."
+        speak(echo, at: 3.1, end: 4.1, mic: true)
+        speak("Small trial.", at: 5, end: 6, mic: true)
+        speak("Thanks for sharing.", at: 7, end: 8, speaker: 2)
+        try await waitUntil("apparent handoff") { model.coach.pin?.visible == false }
+        speak(echo, at: 3, end: 4)
+        try await waitUntil("earlier caller audio corrected the handoff") { model.coach.pin?.visible == true }
+        XCTAssertEqual(model.coach.pin?.id, id)
+        XCTAssertEqual(model.coach.pin?.replyWords, 2)
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertEqual(model.library.record?.segments.filter { $0.text == echo }.count, 2)
+    }
+}

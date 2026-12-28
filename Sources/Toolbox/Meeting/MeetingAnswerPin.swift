@@ -20,16 +20,45 @@ struct MeetingAnswerPin: Equatable {
     let question: String
     let offset: Double
     private let questionEnd: Double
-    private(set) var visible = true
-    private(set) var replyWords = 0
-    private var lastReplyEnd: Double?
-    private var handoff: Double?
-    private struct Reply: Equatable {
+    var visible: Bool { !dismissed && !evidence.released }
+    var replyWords: Int { evidence.words }
+    private var dismissed = false
+
+    /// Keep only the counts and times that can still be reattributed. An echo
+    /// can arrive after another reply or even after the pin has been hidden.
+    private struct Observation: Equatable {
         let id: String
-        let priorWords: Int
-        let priorEnd: Double?
+        let time: Double
+        let replyWords: Int? // nil for a caller handoff
+        let speaking: Bool
     }
-    private var lastReply: Reply?
+
+    private struct Evidence: Equatable {
+        var words = 0
+        var replyEnd: Double?
+        var handoff: Double?
+        var released = false
+
+        func hasReply(before time: Double) -> Bool {
+            guard let replyEnd else { return false }
+            return words >= 4 && time >= replyEnd
+        }
+
+        mutating func add(_ observation: Observation) {
+            guard !released else { return }
+            if let count = observation.replyWords {
+                words += count
+                replyEnd = max(replyEnd ?? 0, observation.time)
+            } else {
+                handoff = max(handoff ?? 0, observation.time)
+            }
+            if !observation.speaking, let handoff { released = hasReply(before: handoff) }
+        }
+    }
+
+    private var earlier = Evidence()
+    private var recent = [Observation]()
+    private var evidence = Evidence()
 
     init(_ turn: MeetingTurn, questionEnd: Double? = nil) {
         id = turn.id
@@ -39,22 +68,19 @@ struct MeetingAnswerPin: Equatable {
     }
 
     mutating func showAgain() {
-        visible = true
-        replyWords = 0
-        lastReplyEnd = nil
-        lastReply = nil
-        handoff = nil
+        dismissed = false
+        earlier = Evidence()
+        recent.removeAll()
+        evidence = Evidence()
     }
 
-    mutating func dismiss() { visible = false }
+    mutating func dismiss() { dismissed = true }
 
-    /// The call track can confirm a microphone echo after the microphone
-    /// finalized. Remove its contribution without undoing a dismissal.
     mutating func discardEcho(_ id: String) {
-        guard let reply = lastReply, reply.id == id else { return }
-        replyWords = reply.priorWords
-        lastReplyEnd = reply.priorEnd
-        lastReply = nil
+        guard let index = recent.firstIndex(where: { $0.id == id }) else { return }
+        recent.remove(at: index)
+        evidence = earlier
+        for observation in recent { evidence.add(observation) }
     }
 
     /// Match the whole interjection. Any answer that follows it in the same turn still counts.
@@ -69,36 +95,36 @@ struct MeetingAnswerPin: Equatable {
     }
 
     func hasReply(before time: Double) -> Bool {
-        guard let lastReplyEnd else { return false }
-        return replyWords >= 4 && time >= lastReplyEnd
+        evidence.hasReply(before: time)
     }
 
     /// Compare the start of the caller's turn with the end of the reply on the microphone.
     /// The tracks can finalize in either order. Never depend on the order callbacks arrive in.
     mutating func observe(_ turn: MeetingTurn, end: Double?, speaking: Bool) -> Bool {
-        guard visible, turn.final, turn.id != id, turn.offset > offset, turn.overlap != true, !turn.isShortReply else { return false }
+        guard !dismissed, !earlier.released, turn.final, turn.id != id, turn.offset > offset, turn.overlap != true, !turn.isShortReply else { return false }
         let text = MeetingTopic.normalized(turn.text)
         guard turn.offset - offset >= 3 || text != MeetingTopic.normalized(question) else { return false }
         let words = text.split(separator: " ")
         let fillers: Set<Substring> = ["uh", "um", "hmm", "mhm", "mm", "right", "ok", "okay", "yeah", "yep", "well", "so"]
         let meaningful = words.filter { !fillers.contains($0) }
+        let observation: Observation
         if turn.track == .microphone {
             // The microphone can finalize before a long question, or deliver the same
             // earlier speech late. Check speech times in both callback orders.
             guard (end ?? turn.offset) > questionEnd, !meaningful.isEmpty, !Self.isThinking(meaningful) else { return false }
-            lastReply = Reply(id: turn.id, priorWords: replyWords, priorEnd: lastReplyEnd)
-            replyWords += meaningful.count
-            lastReplyEnd = max(lastReplyEnd ?? 0, max(turn.offset, end ?? 0))
+            observation = Observation(id: turn.id, time: max(turn.offset, end ?? 0), replyWords: meaningful.count, speaking: speaking)
         } else if turn.track == .system {
             let phrase = meaningful.joined(separator: " ")
             let transition = ["let s move on", "let us move on", "on to the next", "thanks for sharing", "thank you for sharing",
                               "next question", "the next question", "moving on to"].contains { phrase == $0 || phrase.hasPrefix($0 + " ") }
             guard transition || meaningful.count >= 6 else { return false }
-            handoff = max(handoff ?? 0, turn.offset)
-        }
-        guard !speaking, let handoff, hasReply(before: handoff) else { return false }
-        visible = false
-        return true
+            observation = Observation(id: turn.id, time: turn.offset, replyWords: nil, speaking: speaking)
+        } else { return false }
+        let wasVisible = visible
+        recent.append(observation)
+        if recent.count > MeetingRecentSpeech.capacity { earlier.add(recent.removeFirst()) }
+        evidence.add(observation)
+        return wasVisible && !visible
     }
 }
 
