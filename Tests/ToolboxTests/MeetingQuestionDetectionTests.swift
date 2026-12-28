@@ -269,4 +269,21 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         let request = "Can you describe a solution for C++ without external dependencies?"
         XCTAssertEqual(normal.eligible(speech(request))?.turn.text, request)
     }
+
+    func testFullNamesDisambiguateGuestsWhoShareTheListenersFirstName() {
+        let guests = ["speaker1": "Robin Park", "speaker2": "Alex Stone"]
+        func eligible(_ text: String, strict: Bool = true) -> MeetingSpokenTurn? {
+            let audience = MeetingAudience(name: "Robin Example", invite: nil, names: guests, requireName: strict)
+            let row = MeetingTurn(text: text, final: true, offset: 8, sequence: 1, track: .system)
+            return audience.eligible(MeetingSpokenTurn(turn: row, role: .caller))
+        }
+        XCTAssertNil(eligible("Robin Park, could you explain the release?"))
+        XCTAssertNil(eligible("Could you explain the release Robin Park?", strict: false))
+        XCTAssertNil(eligible("Robin, could you explain the release?"))
+        XCTAssertNil(eligible("Could you explain the release, Robin?", strict: false))
+        XCTAssertEqual(eligible("Robin Example, could you explain the release?")?.recipient, .listener)
+        XCTAssertEqual(eligible("Could you explain the release Robin Example?")?.recipient, .listener)
+        XCTAssertNotNil(eligible("What did we hear from Robin Park?", strict: false))
+        XCTAssertNotNil(eligible("How will we test the deployment?", strict: false))
+    }
 }

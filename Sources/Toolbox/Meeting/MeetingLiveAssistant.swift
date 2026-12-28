@@ -22,7 +22,8 @@ struct MeetingLiveInput: Sendable {
     RECALL:D1|relevant prior decision and next step. Use IDs in place of IDEA for grounded cues. Keep numbers exact.
     ASK|one short English question ending in ? about a real unresolved gap. No numbers, personal pronouns or assumed history.
     existingCue is private UI state, never speech. It covers the first throughWords words of this turn.
-    HOLD| if that cue still applies. SKIP| if resolved. Only replace it for a distinct new issue. Never repeat or paraphrase it.
+    HOLD| if that cue still applies. SKIP| if resolved. Never repeat or paraphrase it.
+    REPLACE:IDEA|a new wrap-up only when the listener has covered the earlier point and gone off track on a different one.
     For You almost always output SKIP|. Do not polish a reasonable answer or complete a thought. Intervene only for a clear error,
     a serious overlooked risk, obvious repetition or a missed part of a multi-part question. Never answer the listener's own question.
     Starting with one part is normal. During a draft, refocus only after actual drift or repetition. Correct clear errors immediately.

@@ -17,7 +17,8 @@ struct MeetingAudience {
         let turn = speech.turn
         guard turn.overlap != true, !turn.isShortReply else { return nil }
         if speech.role == .user { return speech }
-        guard MeetingQuestion.recipientAllows(turn.text, name: name, others: guests, requireName: requireName),
+        let recipient = MeetingQuestion.recipient(turn.text, name: name, others: guests)
+        guard recipient.allows(requireName: requireName),
               !MeetingQuestion.handsOff(turn.text, normalized: speech.key) else { return nil }
         let text = MeetingQuestion.substantivePart(turn.text, name: name)
         guard !text.isEmpty else { return nil }
@@ -25,7 +26,7 @@ struct MeetingAudience {
         // Keep calendar details and local speaker names out of the request.
         // An unaddressed panel question can still be a clear follow-up.
         if speech.role == .caller {
-            if !name.isEmpty && MeetingQuestion.recipientAllows(turn.text, name: name, others: [], requireName: true) {
+            if recipient == .listener {
                 result.recipient = .listener
             } else if guests.count > 1 {
                 result.recipient = .unconfirmed
@@ -44,7 +45,7 @@ struct MeetingAudience {
     func contextOnly(_ speech: MeetingSpokenTurn) -> Bool {
         let text = speech.turn.text
         return requireName && speech.role != .user && speech.turn.overlap != true && !speech.turn.isShortReply
-            && MeetingQuestion.recipientAllows(text, name: name, others: guests, requireName: false)
+            && MeetingQuestion.recipient(text, name: name, others: guests) != .other
             && !MeetingQuestion.handsOff(text, normalized: speech.key)
             && MeetingQuestion.route(text, name: name, others: guests, group: false, remote: true, overlap: false) == .skip
     }
@@ -239,6 +240,9 @@ final class MeetingGuidance {
             // Appending a new segment repeats the preceding text by
             // construction. Wait for two hypotheses of the same audio.
             guard old.followingIDs == draft.followingIDs, stable - sent >= 8 else { return }
+            // The unstable suffix can already name a different recipient
+            // or redirect the conversation. Check it before truncating.
+            guard audience.eligible(draft) != nil else { return }
             candidate.turn.text = words.prefix(stable).joined(separator: " ")
         }
         guard !recent.echoesEarlier(candidate), let speech = audience.eligible(candidate),
@@ -465,17 +469,22 @@ final class MeetingGuidance {
         display(request)
     }
 
-    private func showCue(_ guidance: MeetingResponses.Guidance, for speech: MeetingSpokenTurn, number: Int) -> Bool {
+    private func showCue(_ guidance: MeetingResponses.Guidance, for request: Request) -> Bool {
+        let speech = request.speech
         let answer = guidance.value
         let sameCue = cue?.turnID == speech.turn.id && cue?.kind == guidance.kind
         // Keep a wrap-up still while it is being read. A revised premise,
         // resolution or different issue can retract or replace it.
         // Corrections can evolve in place.
-        if sameCue && guidance.kind == .refocus { return false }
+        if guidance.replacesWrapUp {
+            guard sameCue, request.existingCue?.kind == .refocus, cue?.evidence != speech.wording else { return false }
+        } else if sameCue && guidance.kind == .refocus {
+            return false
+        }
         let key = answer.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !newerSpeech(than: speech), speech.turn.id != dismissed, lastCue != key else { return false }
         let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
-        let id = sameCue ? cue?.id ?? number : number
+        let id = sameCue ? cue?.id ?? request.number : request.number
         cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label,
                   text: answer.text, citedTurns: answer.citedTurns, evidence: speech.wording)
         lastCue = key
@@ -516,7 +525,7 @@ final class MeetingGuidance {
                 return
             }
         } else {
-            guard showCue(guidance, for: speech, number: request.number) else { return }
+            guard showCue(guidance, for: request) else { return }
         }
         if !request.published {
             if guidance.kind == .answer { lastCue = nil }

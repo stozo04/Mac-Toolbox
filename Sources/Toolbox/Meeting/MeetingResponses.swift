@@ -255,6 +255,7 @@ extension MeetingResponses {
         let kind: Intervention
         let value: MeetingSuggestion
         var source: String?
+        var replacesWrapUp = false
     }
 
     /// Interpret the decision and its evidence in one pass. Never display a tag,
@@ -283,7 +284,7 @@ extension MeetingResponses {
         switch fields.count == 1 ? "ANSWER" : fields[0] {
         case "ANSWER": kind = .answer
         case "CORRECT": kind = .correction
-        case "REFOCUS": kind = .refocus
+        case "REFOCUS", "REPLACE": kind = .refocus
         case "RECALL": kind = .recall
         default: return nil
         }
@@ -292,7 +293,7 @@ extension MeetingResponses {
             guard kind != .recall, complete || body.contains(where: \.isWhitespace),
                   let value = parse("IDEA|" + body, facts: [], engine: "ChatGPT"), !value.abstained,
                   !body.contains(where: { "%‰$£€¥".contains($0) }), !unsupportedClaim(body, in: []) else { return nil }
-            return Guidance(kind: kind, value: value)
+            return Guidance(kind: kind, value: value, replacesWrapUp: fields.first == "REPLACE")
         }
         // Never paint a partial attribution. A later digit, negation or
         // personal claim could invalidate the entire sourced sentence.
@@ -309,7 +310,7 @@ extension MeetingResponses {
             guard quantities(in: body).isSubset(of: quantities(in: cited)) else { return nil }
         }
         value.citedTurns = citations.compactMap { $0.speech?.segmentIDs.first }
-        return Guidance(kind: kind, value: value, source: citations.map(\.label).joined(separator: " · "))
+        return Guidance(kind: kind, value: value, source: citations.map(\.label).joined(separator: " · "), replacesWrapUp: fields.first == "REPLACE")
     }
 
     /// Keep the sign, decimal and attached unit together. A date or a

@@ -9,7 +9,7 @@ extension MeetingQuestion {
         let short = ["why", "how", "when", "where", "who"].contains(text) && question.contains("?")
         guard words.count >= 2 || short, !isRedirected(question, normalized: text) else { return .skip }
         let me = MeetingTopic.normalized(name).split(separator: " ").first.map(String.init)
-        guard recipientAllows(question, name: name, others: others, requireName: group) else { return .skip }
+        guard recipient(question, name: name, others: others).allows(requireName: group) else { return .skip }
         let spoken = substantivePart(question, name: name)
         guard !spoken.isEmpty else { return .skip }
         let prompt = MeetingTopic.normalized(spoken)
@@ -25,26 +25,37 @@ extension MeetingQuestion {
         return .skip
     }
 
-    static func recipientAllows(_ question: String, name: String, others: [String], requireName: Bool) -> Bool {
-        let me = MeetingTopic.normalized(name).split(separator: " ").first.map(String.init)
-        let guests = others.map { MeetingTopic.normalized($0).split(separator: " ").map(String.init) }.filter { !$0.isEmpty && $0.first != me }
-        guard requireName || !guests.isEmpty else { return true }
-        let words = MeetingTopic.normalized(question).split(separator: " ").map(String.init)
-        let prompt = MeetingTopic.normalized(substantivePart(question, name: name)).split(separator: " ").map(String.init)
+    enum Recipient {
+        case listener, other, unnamed
+        func allows(requireName: Bool) -> Bool { self == .listener || (!requireName && self == .unnamed) }
+    }
+
+    static func recipient(_ question: String, name: String, others: [String]) -> Recipient {
+        func parts(_ value: String) -> [String] { MeetingTopic.normalized(value).split(separator: " ").map(String.init) }
+        let listener = parts(name)
+        let guests = others.map(parts).filter { !$0.isEmpty }
+        guard !listener.isEmpty || !guests.isEmpty else { return .unnamed }
+        let words = parts(question)
+        let lead = parts(substantivePart(question, name: name)).drop { leadIns.contains($0) }
         let addresses = question.components(separatedBy: CharacterSet(charactersIn: ",.!?")).map { MeetingTopic.normalized($0) }
-        let lead = prompt.drop { leadIns.contains($0) }.first
         func mentions(_ name: [String]) -> Bool {
-            guard let first = name.first else { return false }
-            if first == lead || first == words.first || addresses.contains(first) || addresses.contains(name.joined(separator: " ")) { return true }
+            guard !name.isEmpty else { return false }
+            if words.starts(with: name) || lead.starts(with: name) || addresses.contains(name.joined(separator: " ")) { return true }
             // Dictation can omit punctuation. A name at the end may be a vocative,
             // but “what did you hear from Alex?” usually refers to Alex.
-            let length = words.last == first ? 1 : name.count
-            guard length == 1 ? words.last == first : words.suffix(length).elementsEqual(name) else { return false }
-            let before = words.dropLast(length).last ?? ""
+            guard words.suffix(name.count).elementsEqual(name) else { return false }
+            let before = words.dropLast(name.count).last ?? ""
             return !["about", "from", "for", "of", "to", "by", "with", "is"].contains(before)
         }
-        guard !guests.contains(where: mentions) else { return false }
-        return !requireName || mentions(MeetingTopic.normalized(name).split(separator: " ").map(String.init))
+        // Prefer a full name when two participants share a first name.
+        // A shared first name alone cannot confirm the listener.
+        for guest in guests {
+            if guest.count > 1 && mentions(guest) { return .other }
+            if let first = guest.first, first != listener.first && mentions([first]) { return .other }
+        }
+        if listener.count > 1 && mentions(listener) { return .listener }
+        guard let first = listener.first, mentions([first]) else { return .unnamed }
+        return guests.contains { $0.first == first } ? .other : .listener
     }
 
     private static let thirdParties = [" other person ", " someone else ", " anyone else "]

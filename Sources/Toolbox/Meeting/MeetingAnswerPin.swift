@@ -101,7 +101,7 @@ struct MeetingAnswerPin: Equatable {
 /// Store only positions in the source record. References, recovery, exports and notes still see every word.
 struct MeetingLiveTranscript {
     private var order: [Int] = []
-    private var provisionalEnds = [String: Double]()
+    private var provisionalRanges = [String: (start: Double, end: Double)]()
     private var short: Set<Int> = []
     private(set) var reordered = 0
     var showAll = false
@@ -113,10 +113,12 @@ struct MeetingLiveTranscript {
     /// NVIDIA and older Apple requests always keep their original start.
     func matches(_ row: MeetingTurn, _ input: MeetingUtterance) -> Bool {
         guard !row.final, row.track == input.track else { return false }
-        if row.offset == input.offset { return true }
-        guard input.revisesStart else { return false }
-        if let priorEnd = provisionalEnds[row.id], let end = input.endOffset {
-            return row.offset < end && input.offset < priorEnd
+        guard input.revisesStart else { return row.offset == input.offset }
+        // A draft may shift in either direction more than once. Match
+        // its latest range independently of display and consent times.
+        if let prior = provisionalRanges[row.id] {
+            if prior.start == input.offset { return true } // Includes a zero-length retraction.
+            if let end = input.endOffset { return prior.start < end && input.offset < prior.end }
         }
         return abs(row.offset - input.offset) < 0.6
     }
@@ -126,9 +128,9 @@ struct MeetingLiveTranscript {
     @discardableResult
     mutating func revise(_ row: MeetingTurn, with input: MeetingUtterance) -> Bool {
         guard input.revisesStart else { return false }
-        let priorEnd = provisionalEnds[row.id]
-        provisionalEnds[row.id] = input.final || input.text.isEmpty ? nil : input.endOffset
-        return input.final && priorEnd != nil && input.endOffset != nil && row.offset != input.offset
+        let prior = provisionalRanges[row.id]
+        provisionalRanges[row.id] = input.final || input.text.isEmpty ? nil : input.endOffset.map { (input.offset, $0) }
+        return input.final && prior != nil && input.endOffset != nil && row.offset != input.offset
     }
 
     mutating func update(_ turns: [MeetingTurn], at index: Int, moved: Bool = false) {
