@@ -205,4 +205,22 @@ final class MeetingAnswerPinTests: XCTestCase {
         await store.finish(failed: false)
         XCTAssertFalse(store.transcript.showAll)
     }
+
+    func testReassembledTurnPinsFirstRowAndUsesEndOfLastQualifier() throws {
+        var pieces = MeetingLiveTurns()
+        let start = turn("How would you measure retrieval", 4)
+        let qualifier = turn("without generation?", 28)
+        XCTAssertNil(pieces.accept(.init(turn: start, end: 28, role: .caller), forced: true).settled.first)
+        let pending = pieces.accept(.init(turn: qualifier, end: 32, role: .caller), forced: false)
+        let question = try XCTUnwrap(pending.settled.first)
+        XCTAssertEqual(question.segmentIDs, [start.id, qualifier.id])
+        var pin = MeetingAnswerPin(question.turn, questionEnd: question.end)
+        XCTAssertEqual(pin.id, start.id)
+        XCTAssertEqual(pin.question, "How would you measure retrieval without generation?")
+        XCTAssertFalse(pin.observe(turn("I can hear everything now.", 27, mic: true), end: 30, speaking: false))
+        XCTAssertEqual(pin.replyWords, 0)
+        XCTAssertFalse(pin.observe(turn("I would score the rankings.", 33, mic: true), end: 36, speaking: false))
+        XCTAssertTrue(pin.observe(turn("Thanks for sharing.", 38), end: 40, speaking: false))
+        XCTAssertFalse(pin.visible)
+    }
 }

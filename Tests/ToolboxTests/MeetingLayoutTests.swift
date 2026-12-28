@@ -363,6 +363,7 @@ final class MeetingLayoutTests: XCTestCase {
             "They needed to see who was available and resolve conflicts in one place. " +
             "We kept the first version simple and watched people use it during a shift change. " +
             "I still try to spend time with the people doing the work before I decide what to put on a screen."
+        model.sources.save(.init(topic: "Verified background", fact: reply, origin: "Reviewed"))
         model.references.save(.init(title: "Background", question: "Tell me about yourself.", text: reference, source: "Interview practice"))
         model.library.settings.system = true
         model.library.draft.title = "Product Engineering Interview"

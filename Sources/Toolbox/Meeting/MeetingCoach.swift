@@ -48,6 +48,7 @@ final class MeetingCoach {
         pausedCloud = nil
         let session = MeetingLiveAssistant(brief: brief, plan: plan, performance: performance)
         live = session
+        session.guidance.coach = self
         session.onFailure = { [weak self, weak session] reason in
             guard let self, let session, self.live === session else { return }
             self.pauseCloud(reason)
@@ -219,6 +220,7 @@ final class MeetingCoach {
     }
 
     func cancel() {
+        live?.guidance.reset()
         previousQuestion = nil
         serial += 1
         if localTask != nil || onlineTask != nil { performance.cancelledReply() }
@@ -241,12 +243,16 @@ final class MeetingCoach {
         if !keepingCount { withheld = 0 }
     }
 
+    func withhold() {
+        withheld += 1
+        performance.metrics.event("Skipped speech from before coaching consent", stage: .matching)
+    }
+
     func autoSuggest(_ turn: MeetingTurn, name: String, invite: MeetingInvite?, profile: [MeetingFact],
                      speechEnd: Double?, started: Double, group: Bool = false, microphoneOnly: Bool = false, speakerNames: [String: String] = [:]) {
         guard turn.final, turn.track == (microphoneOnly ? .microphone : .system), automatic else { return }
         guard started + turn.offset * 1_000 >= enabledAt else {
-            withheld += 1
-            performance.metrics.event("Skipped speech from before coaching consent", stage: .matching)
+            withhold()
             return
         }
         if let pin, turn.offset < pin.offset || (turn.offset - pin.offset < 3 && MeetingTopic.normalized(turn.text) == MeetingTopic.normalized(pin.question)) {
@@ -259,8 +265,8 @@ final class MeetingCoach {
         let route = MeetingQuestion.route(turn.text, name: recipient, others: attendees, group: multi, remote: true, overlap: turn.overlap == true)
         let questionEnd = speechEnd.map { ($0 - started) / 1_000 }
         if let live {
-            let eligible = route != .skip || MeetingQuestion.recipientAllows(turn.text, name: recipient, others: attendees, requireName: group)
-            guide(turn, route: route, session: live, name: recipient, speechEnd: speechEnd, questionEnd: questionEnd, eligible: eligible)
+            let audience = MeetingAudience(name: name, invite: invite, names: speakerNames, requireName: group)
+            live.guidance.hear(.init(turn: turn, speechEnd: speechEnd, end: questionEnd, role: .unknown), audience: audience)
             return
         }
         // In an offline rehearsal a short “why” prompt is ambiguous without a unique practice card.
@@ -313,44 +319,28 @@ final class MeetingCoach {
         pin = next
     }
 
-    private func guide(_ turn: MeetingTurn, route: MeetingQuestion.Route, session: MeetingLiveAssistant, name: String,
-                       speechEnd: Double?, questionEnd: Double?, eligible: Bool) {
-        guard pausedCloud == nil, session.status == .preparing || session.status == .ready else { return }
-        guard session.connected else {
-            pauseCloud("ChatGPT disconnected. Reconnect in Settings.")
-            return
-        }
-        let text = MeetingQuestion.substantivePart(turn.text, name: name)
-        guard !text.isEmpty, eligible else {
-            withheld += 1
-            performance.metrics.event("Skipped greeting or question for someone else", ["sequence": turn.sequence, "total": withheld], stage: .matching)
-            return
-        }
-        let wording = MeetingTopic.normalized(text)
-        let invited = route != .skip && ["any questions for me", "any questions for us", "what questions do you have"].contains(where: wording.contains)
-        let clarify = route == .skip || invited
-        let prompt = MeetingReferenceIndex.afterIntroduction(text, name: name) ?? text
-        var spoken = turn
-        spoken.text = prompt
-        defer { session.remember(spoken) }
-        if clarify && !invited {
-            guard turn.track == .system, turn.overlap != true, pin?.visible != true, onlineTask == nil,
-                  MeetingQuestion.hasOpenIssue(text), session.mayClarify(at: turn.offset) else {
-                withheld += 1
-                performance.metrics.event("Listening without guidance", ["sequence": turn.sequence, "total": withheld], stage: .matching)
-                return
+    var cue: MeetingGuidance.Cue? { live?.guidance.cue }
+
+    /// Keep private answers in view state only. A background check, including a
+    /// decision to stay silent, never clears the pin or puts up a waiting card.
+    func publish(_ suggestion: MeetingSuggestion, for speech: MeetingSpokenTurn) {
+        let turn = speech.turn
+        guard automatic, live != nil else { return }
+        if anchor != turn.id {
+            if let anchor, let online, !online.pending {
+                previous[anchor] = Previous(local: nil, online: online, referenceID: nil, revision: referenceRevision)
             }
+            anchor = turn.id
+            pinAnswer(for: turn, questionEnd: speech.end)
         }
-        beginAnswer(under: turn.id)
-        sequence += 1
-        let ticket = Ticket(id: serial, number: sequence, start: MeetingMetrics.now, speechEnd: speechEnd, previous: nil, automatic: true,
-                            conversation: session.context(before: turn), clarify: clarify)
-        let question = MeetingQuestion(prompt, prep: .none, profile: [])
-        performance.metrics.event("Recognized a live guidance opportunity", ["request": sequence, "sequence": turn.sequence,
-            "clarify": clarify ? 1 : 0, "sources": session.brief.items.count], stage: .matching)
-        pinAnswer(for: turn, questionEnd: questionEnd)
-        online = .init(text: "", origin: "ChatGPT", pending: true)
-        onlineTask = Task { await self.generate(question, ticket: ticket, cloud: true) }
+        online = suggestion
+    }
+
+    func withdraw(_ id: String) {
+        guard anchor == id else { return }
+        anchor = nil
+        pin = nil
+        online = nil
     }
 
     private func practiceMatch(_ text: String, name: String, linked: MeetingFollowUp? = nil) -> UUID? {
@@ -426,8 +416,6 @@ final class MeetingCoach {
         let speechEnd: Double?
         let previous: String?
         let automatic: Bool
-        var conversation: [MeetingExcerpt] = []
-        var clarify = false
     }
 
     func cloudInput(_ question: MeetingQuestion, previous: String? = nil, automatic: Bool = false) async -> MeetingCloudInput {
@@ -461,9 +449,8 @@ final class MeetingCoach {
             return
         }
         guard cloud || mode.localEnabled else { return }
-        let session = ticket.automatic && cloud ? live : nil
-        let input = cloud && session == nil ? await cloudInput(question, previous: ticket.previous, automatic: ticket.automatic) : MeetingCloudInput(question, sharing: [])
-        let drafts = session.map { $0.brief.items + ticket.conversation } ?? input.drafts
+        let input = cloud ? await cloudInput(question, previous: ticket.previous, automatic: ticket.automatic) : MeetingCloudInput(question, sharing: [])
+        let drafts = input.drafts
         guard serial == ticket.id, !Task.isCancelled else { return }
         let facts = cloud ? input.facts : question.facts
         let update: @Sendable (String) async -> Void = { [weak self] text in
@@ -471,11 +458,7 @@ final class MeetingCoach {
         }
         do {
             let deltas: Int
-            if let session {
-                deltas = try await session.respond(question: question.text, conversation: ticket.conversation, clarify: ticket.clarify, headers: { [weak self] ms in
-                    await self?.headers(ms, ticket: ticket)
-                }, update: update)
-            } else if cloud {
+            if cloud {
                 let auth = MeetingMetrics.now
                 let token = try await plan.token()
                 try Task.checkCancellation()
@@ -507,12 +490,6 @@ final class MeetingCoach {
 
     private func complete(_ ticket: Ticket, cloud: Bool, engine: String, deltas: Int) {
         guard var answer = cloud ? online : local else { return }
-        if ticket.clarify && answer.text.isEmpty {
-            online = nil
-            pin = nil
-            performance.metrics.event("No clarification needed", ["request": ticket.number], stage: .matching)
-            return
-        }
         if answer.text.isEmpty {
             // Generation completed but there is no safe answer to display. Keep this
             // separate from transport failures, which pause automatic cloud requests.
@@ -541,7 +518,7 @@ final class MeetingCoach {
     private func receive(_ text: String, ticket: Ticket, cloud: Bool, engine: String, facts: [MeetingFact], drafts: [MeetingExcerpt]) {
         guard serial == ticket.id, !Task.isCancelled else { return }
         let old = cloud ? online : local
-        let suggestion = ticket.clarify ? MeetingResponses.clarification(text) : MeetingResponses.parse(text, facts: facts, engine: engine, drafts: drafts)
+        let suggestion = MeetingResponses.parse(text, facts: facts, engine: engine, drafts: drafts)
         guard var answer = suggestion else {
             if old?.text.isEmpty == false {
                 let pending = MeetingSuggestion(text: "", origin: engine, pending: true)

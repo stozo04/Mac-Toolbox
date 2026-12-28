@@ -49,7 +49,7 @@ extension MeetingQuestion {
 
     private static let thirdParties = [" other person ", " someone else ", " anyone else "]
 
-    private static func isRedirected(_ question: String, normalized: String) -> Bool {
+    static func isRedirected(_ question: String, normalized: String) -> Bool {
         let padded = " " + normalized + " "
         if thirdParties.contains(where: padded.contains), invitesAnotherSpeaker(question) { return true }
         return ["everyone else", "everybody", "the whole team", "never mind",

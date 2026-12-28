@@ -4,6 +4,8 @@ enum MeetingSignal: Sendable {
     case waitingForAudio
     case ready(Double, microphoneID: String? = nil)
     case text(MeetingUtterance)
+    case speech(MeetingTrack, Activity)
+    enum Activity { case continuing, quiet }
     case levels(Float, Float)
     case health(Health)
     case waitForModel(Int)
@@ -168,7 +170,7 @@ actor MeetingRun: MeetingRunning {
             lastLevel = now
         }
         if let nvidia {
-            if let turn = try await nvidia.consume(frame, started: started) { await output(.text(turn)) }
+            if let signal = try await nvidia.consume(frame, started: started) { await output(signal) }
         } else if let reader = apple[frame.source] { try await reader.push(frame) }
         health.peakProcessing = max(health.peakProcessing, MeetingMetrics.elapsed(now))
         if now - lastHealth >= 10_000 {

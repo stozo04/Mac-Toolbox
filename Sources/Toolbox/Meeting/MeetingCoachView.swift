@@ -155,6 +155,7 @@ struct MeetingCoachView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    if let cue = coach.cue { MeetingCoachingLine(cue: cue) }
                     if let pin = coach.pin, !pin.visible {
                         Button { coach.restorePin(pin.id) } label: { Label("Show answer", systemImage: "pin") }
                             .buttonStyle(.plain).foregroundStyle(Theme.assistantText)

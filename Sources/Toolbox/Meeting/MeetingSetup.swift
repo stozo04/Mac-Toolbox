@@ -67,7 +67,7 @@ struct MeetingAssistantChoice: View {
         VStack(alignment: .leading, spacing: 11) {
             Text("Meeting · " + model.library.title).font(.callout).foregroundStyle(Theme.info).lineLimit(1)
             Text("Use Meeting Assistant?").font(.title2.bold()).padding(.bottom, 4)
-            option(true, title: "Yes", message: model.serviceAvailable ? "Choose sources for live guidance from ChatGPT." : model.serviceMessage)
+            option(true, title: "Yes", message: model.serviceAvailable ? "Review live coaching and sources before sharing with ChatGPT." : model.serviceMessage)
             option(false, title: "No", message: "Transcribe and save on this Mac.")
             if !model.serviceAvailable && model.login == nil {
                 Button("Open Settings") { model.sheet = nil; model.tab = .settings }
@@ -182,9 +182,9 @@ struct MeetingSourceSelection: View {
 
     private var disclosure: String {
         let included = model.shareSources && review.count > 0
-        let start = included ? "ChatGPT receives selected text when you start and can receive it again with each request." :
-            "No saved sources will be shared."
-        return start + " Questions and recent conversation go to ChatGPT for guidance. Audio stays on this Mac."
+        let start = included ? "ChatGPT receives the selected text and may receive it again." : "No saved sources will be shared."
+        return start + " Throughout the call, ChatGPT can receive text from both sides, including statements, stable drafts and earlier remarks. " +
+            "This can increase plan usage. Audio stays on this Mac."
     }
 
     private func choose(_ selection: MeetingContext) {

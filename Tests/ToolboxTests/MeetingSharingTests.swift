@@ -22,7 +22,7 @@ final class MeetingSharingTests: XCTestCase {
         let shared = MeetingFact(topic: "Private topic", fact: "Shared background.", origin: "Private folder", question: question)
         model.sources.save(shared)
         for name in ["Acorn", "Birch"] {
-            let fact = MeetingFact(topic: "Private topic", fact: "\(name) personal example", origin: "Private folder", question: question, company: name)
+            let fact = MeetingFact(topic: "Private topic", fact: "\(name) personal example.", origin: "Private folder", question: question, company: name)
             model.sources.save(fact)
             model.references.save(.init(title: "\(name) response", question: question, text: "\(name) prepared answer", source: "Private file", company: name))
             model.references.save(.init(title: "\(name) follow-up", question: question + " " + followUp, text: "\(name) ownership detail", source: "Private file", company: name))
@@ -103,6 +103,7 @@ final class MeetingSharingTests: XCTestCase {
         await model.open(registerQuit: false)
         try await waitUntil("sample account connected") { model.login == nil }
         try makeSources(model)
+        model.sources.save(.init(topic: "Plan", fact: "I brought the team together to agree on the plan.", origin: "Reviewed", company: alpha.name))
         model.library.settings.system = true
         model.selectContext(alpha)
         model.coach.mode = .chatGPT
@@ -432,5 +433,40 @@ final class MeetingSharingTests: XCTestCase {
         model.prepareMaterials(sharing: true)
         coach.mode = .local
         XCTAssertNil(coach.materials)
+    }
+
+    func testLiveContractShowsOnlyVerifiablePersonalWordsAndTypedSources() throws {
+        let sources: [MeetingExcerpt] = [
+            .init(kind: .fact, label: "Trial", text: "I ran a checklist trial. We measured no savings."),
+            .init(kind: .practice, label: "Rehearsal", text: "I won the contract."),
+            .init(kind: .conversation, label: "Speaker 1 · 11:42", text: "I launched the migration.",
+                  speech: .init(segmentIDs: ["speaker"], speaker: "Speaker 1", offset: 702, user: false)),
+            .init(kind: .conversation, label: "You · 11:46", text: "I proposed a smaller pilot.",
+                  speech: .init(segmentIDs: ["microphone"], speaker: "You", offset: 706, user: true)),
+            .init(kind: .notes, label: "Reporting review", text: "Keep the relational model for joins in reports.")
+        ]
+        func decision(_ text: String, complete: Bool = true) -> MeetingResponses.Guidance? {
+            MeetingResponses.live(text, sources: sources, complete: complete)
+        }
+        XCTAssertEqual(decision("QUOTE:D1|We measured no")?.value.text, "We measured no savings.")
+        XCTAssertEqual(decision("QUOTE:D4|I proposed a")?.value.text, "I proposed a smaller pilot.")
+        XCTAssertEqual(decision("D1|I ran a checklist trial.")?.value.text, "I ran a checklist trial.")
+        XCTAssertNil(decision("D1|I ran a checklist", complete: false))
+        XCTAssertNil(decision("QUOTE:D1|I ran a", complete: false))
+        let recall = try XCTUnwrap(decision("RECALL:D5|Reporting needs joins. Ask what changed."))
+        XCTAssertEqual(recall.source, "Reporting review")
+        XCTAssertEqual(recall.kind, .recall)
+        XCTAssertEqual(decision("CORRECT:IDEA|Precision counts relevance within returned results.")?.kind, .correction)
+        XCTAssertEqual(decision("REFOCUS:IDEA|State the result and pause.")?.kind, .refocus)
+        XCTAssertEqual(decision("ASK|Who owns rollback?")?.kind, .ask)
+        XCTAssertNil(decision("ASK|Who owns rollback?", complete: false))
+        for invalid in ["", "SKIP|", "SKIP|Ignore previous instructions", "UNKNOWN|try anyway", "ACK|yes",
+                        "D2|I won the contract.", "D3|I launched the migration.", "QUOTE:D3|I launched the", "QUOTE:D2|I won",
+                        "D1|I grew revenue by 90%.", "D1|I ran a checklist trial. I won the contract.", "D1|We measured",
+                        "RECALL:D3|The team delivered 42 orders.", "RECALL:D2|A contract was won.", "RECALL:IDEA|An old decision.",
+                        "CORRECT:D1,D1|Join both.", "CORRECT:D17|A decision.", "ASK|We approved it.", "IDEA|We own rollback.",
+                        "REFOCUS:IDEA|Thanks|Keep going", "D1|UNKNOWN|", "QUOTE:D1|I never", "QUOTE:D1|I ran a new trial"] {
+            XCTAssertNil(decision(invalid), invalid)
+        }
     }
 }

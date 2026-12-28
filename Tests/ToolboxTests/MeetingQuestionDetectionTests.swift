@@ -244,4 +244,29 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         XCTAssertEqual(detect("What is our budget?", group: true), .skip)
         XCTAssertEqual(detect("Sam, can you take the next one?", group: true), .skip)
     }
+
+    func testContinuousDecisionsUseRoutingForPriorityAndKeepRecipientBoundaries() throws {
+        func speech(_ text: String, _ role: MeetingSpokenTurn.Role = .caller) -> MeetingSpokenTurn {
+            let turn = MeetingTurn(text: text, final: true, offset: 30, sequence: 1, track: role == .user ? .microphone : .system)
+            return MeetingSpokenTurn(turn: turn, role: role)
+        }
+        let people = ["speaker-1": "Kai Park", "mic": "Robin"]
+        let normal = MeetingAudience(name: "", invite: nil, names: people, requireName: false)
+        let risk = speech("We can ship Friday.")
+        XCTAssertFalse(normal.directed(risk))
+        XCTAssertEqual(normal.eligible(risk)?.turn.text, risk.turn.text, "Statements get a decision too")
+        XCTAssertNotNil(normal.eligible(speech("I need a concrete example of a handoff.")))
+        XCTAssertNotNil(normal.eligible(speech("No.")))
+        XCTAssertNotNil(normal.eligible(speech("Yes.", .user)))
+        XCTAssertFalse(normal.directed(speech("What do the numbers mean?", .user)))
+        for text in ["Yeah.", "Kai, can you handle that?", "Can you answer, Kai Park?", "Would anyone else like to take that?", "Good morning!"] {
+            XCTAssertNil(normal.eligible(speech(text)), text)
+        }
+        let panel = MeetingAudience(name: "", invite: nil, names: people, requireName: true)
+        XCTAssertNil(panel.eligible(speech("What about the cost?")))
+        XCTAssertNotNil(panel.eligible(speech("What about the cost, Robin?")))
+        XCTAssertNotNil(panel.eligible(speech("The project is over budget.", .user)))
+        let request = "Can you describe a solution for C++ without external dependencies?"
+        XCTAssertEqual(normal.eligible(speech(request))?.turn.text, request)
+    }
 }

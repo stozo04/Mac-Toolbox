@@ -131,6 +131,7 @@ final class MeetingModel {
     private var warmTask: Task<Void, Never>?
     private var generation = UUID()
     private var lastDraft = [MeetingTrack: Double]()
+    private var speechWindow = MeetingSpeechWindow()
     private var tentative = [MeetingTrack: String]()
     private var turns = 0
     private var assistantOffTurns = 0
@@ -500,6 +501,7 @@ extension MeetingModel {
         let resuming = session.parts > 0
         partStart = MeetingMetrics.now
         lastDraft = [:]
+        speechWindow = MeetingSpeechWindow()
         tentative = [:]
         notice = nil
         phase = .starting
@@ -659,6 +661,8 @@ extension MeetingModel {
             performance.record(resuming ? .resume : .startup, startup)
             performance.metrics.event(resuming ? "Audio input resumed" : "Audio input started", ["elapsed_ms": startup, "part": session.parts], stage: resuming ? .resume : .startup)
         case .text(let turn): accept(turn)
+        case .speech(let track, let activity):
+            if phase == .live { coach.live?.guidance.activity(activity, on: track) }
         case .levels(let microphone, let call):
             micLevel = microphone
             callLevel = call
@@ -692,6 +696,10 @@ extension MeetingModel {
         let turn = session.adjusted(input)
         let started = session.start - session.offset * 1_000
         let completed = library.receive(turn, spokenAt: session.wallStart.addingTimeInterval(input.offset))
+        if phase == .live {
+            let speaking = lastDraft[.microphone] != nil || micLevel >= MeetingAudioLevels.threshold
+            speechWindow.receive(turn, segment: completed, session: session, model: self, speaking: speaking)
+        }
         guard !turn.text.isEmpty else {
             lastDraft[turn.track] = nil
             tentative[turn.track] = nil
@@ -723,7 +731,7 @@ extension MeetingModel {
         ], stage: .transcription)
         lastDraft[turn.track] = nil
         tentative[turn.track] = nil
-        guard phase == .live, var completed else { return }
+        guard phase == .live, coach.live == nil, var completed else { return }
         // A revised start must never move pre-approval speech into the approved interval.
         completed.offset = min(turn.offset, completed.offset)
         if usingCall, !practice, library.settings.microphone, !turn.forced || turn.track == .microphone,
@@ -731,9 +739,6 @@ extension MeetingModel {
             let speaking = lastDraft[.microphone] != nil || micLevel >= MeetingAudioLevels.threshold
             let end = turn.speechEnd.map { ($0 - started) / 1_000 } ?? turn.endOffset
             coach.observeReply(completed, end: end, speaking: speaking)
-        }
-        if usingCall, turn.track == .microphone, !turn.forced, coach.automatic, phase == .live, started + completed.offset * 1_000 >= coach.enabledAt {
-            coach.live?.remember(completed)
         }
         guard !turn.forced, turn.track == (usingCall ? .system : .microphone) else { return }
         guard coach.automatic, !coach.mode.onlineEnabled || coach.live != nil else { assistantOffTurns += 1; return }

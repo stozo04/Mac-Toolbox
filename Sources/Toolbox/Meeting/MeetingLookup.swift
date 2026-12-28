@@ -73,6 +73,14 @@ struct MeetingExcerpt: Equatable, Sendable {
     let kind: Kind
     let label: String // Display only. Never send file names, meeting titles or account metadata.
     let text: String
+    var speech: SpokenSource?
+
+    struct SpokenSource: Equatable, Sendable {
+        let segmentIDs: [String]
+        let speaker: String
+        let offset: Double
+        let user: Bool
+    }
 }
 
 /// Select a time range before matching topics. An unmatched topic (even a short one

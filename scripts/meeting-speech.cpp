@@ -39,7 +39,9 @@ void createModel(const char *path, bool streaming, Model **out) {
     nemo_speech_asr_model_config model{};
     model.size = sizeof(model);
     model.path = path;
-    nemo_speech_asr_streaming_config chunk{sizeof(chunk), .16f, 1.92f, 1.92f, 6};
+    // One right-context frame gives the streaming model a 160 ms step. The
+    // independent full-context decoder still owns every saved word.
+    nemo_speech_asr_streaming_config chunk{sizeof(chunk), .16f, 1.92f, 1.92f, 1};
     nemo_speech_asr_recognizer_config config{};
     config.size = sizeof(config);
     config.backend = &backend;
@@ -108,6 +110,7 @@ struct Track {
     int64_t received = 0, lastVoice = 0;
     InputFloor floor;
     int active = 0;
+    bool afterCut = false;
     Stream *stream = nullptr;
 
     void collect() {
@@ -231,6 +234,12 @@ struct Engine {
                 size = t.samples.size();
                 t.output.clear();
             }
+            // Tell the consumer about real activity before waiting for the first
+            // decoded word of the next pass. Keep these signals out of the transcript.
+            if (t.afterCut && (t.stream || t.received - t.lastVoice >= trailingQuiet)) {
+                stats[0] = t.stream ? 3 : 4;
+                t.afterCut = false;
+            }
             if (!t.stream) return nullptr;
             check(nemo_speech_asr_stream_push_f32(t.stream, t.samples.data() + t.samples.size() - size, size, rate));
             t.collect();
@@ -239,8 +248,12 @@ struct Engine {
         stats[1] = t.received - static_cast<int64_t>(t.samples.size());
         stats[2] = t.received - t.lastVoice;
         if (!flush && t.samples.size() < utteranceLimit && stats[2] < trailingQuiet) {
-            if (t.draft.empty() || t.draft == t.output) return nullptr;
-            stats[0] = 1;
+            // After two decoder steps without voice, pass the entire current
+            // hypothesis for early reasoning. Do not end or split the turn.
+            const bool preview = stats[2] == 16 * frame;
+            if (t.draft.empty() || (!preview && t.draft == t.output)) return nullptr;
+            if (preview && index == 1 && voices) label(stats[1] / double(rate), t.lastVoice / double(rate), stats);
+            stats[0] = preview ? 5 : 1;
             t.output = t.draft;
             return t.output.c_str();
         }
@@ -262,6 +275,7 @@ struct Engine {
         }
         stats[0] = 2;
         stats[7] = !full || !*full ? 2 : (t.samples.size() >= utteranceLimit ? 1 : 0);
+        t.afterCut = stats[7] == 1 && stats[2] < trailingQuiet;
         t.reset();
         return t.output.c_str();
     }
@@ -280,6 +294,7 @@ TOOLBOX_API void *meeting_open(const char *first, const char *second, const char
 }
 
 // One 320-sample, 16 kHz mono frame. A null input drains that track. Output lives until its next call.
+// Kinds: 1 draft, 2 segment, 3 continuation, 4 quiet after cut, 5 draft during quiet.
 // stats contains kind, start sample, trailing samples, speaker, overlap, ASR us, diarization us, forced cut.
 TOOLBOX_API const char *meeting_push(void *context, int32_t index, const float *frameData, int64_t *stats) noexcept {
     std::fill_n(stats, 8, 0);

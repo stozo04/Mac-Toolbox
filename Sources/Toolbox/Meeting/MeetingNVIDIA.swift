@@ -14,6 +14,7 @@ struct MeetingUtterance: Sendable {
     var quietMS: Int?
     var endOffset: Double?
     var revisesStart = false
+    var preview = false
 }
 
 /// Resolves the private bridge once, only from the running app. Model files never supply library paths.
@@ -73,7 +74,7 @@ actor MeetingNVIDIA {
 
     deinit { bridge.close(handle) }
 
-    func consume(_ frame: MeetingAudioFrame, started: Double) throws -> MeetingUtterance? {
+    func consume(_ frame: MeetingAudioFrame, started: Double) throws -> MeetingSignal? {
         guard frame.samples.count == 320 else { throw MeetingFailure("Unexpected audio frame length.") }
         let track = frame.source
         if origin[track] == nil { origin[track] = max(0, frame.end - 20 - started) }
@@ -82,14 +83,22 @@ actor MeetingNVIDIA {
     }
 
     func drain() throws -> [MeetingUtterance] {
-        try [MeetingTrack.microphone, .system].filter { last[$0] != nil }.compactMap { try push(nil, track: $0) }
+        try [MeetingTrack.microphone, .system].filter { last[$0] != nil }.compactMap { track -> MeetingUtterance? in
+            guard case .text(let turn) = try push(nil, track: track) else { return nil }
+            return turn
+        }
     }
 
-    private func push(_ input: UnsafePointer<Float>?, track: MeetingTrack) throws -> MeetingUtterance? {
+    private func push(_ input: UnsafePointer<Float>?, track: MeetingTrack) throws -> MeetingSignal? {
         var stats = [Int64](repeating: 0, count: 8)
         let response = bridge.push(handle, track == .microphone ? 0 : 1, input, &stats)
         guard stats[0] >= 0 else { throw MeetingSpeechError(errorCode: Int(stats[0])) }
         speakerUS += Int(stats[6])
+        switch stats[0] {
+        case 3: return .speech(track, .continuing)
+        case 4: return .speech(track, .quiet)
+        default: break
+        }
         guard let response else { return nil }
         let text = String(cString: response).trimmingCharacters(in: .whitespacesAndNewlines)
         let offset = ((origin[track] ?? 0) + Double(stats[1]) / 16) / 1_000
@@ -97,10 +106,10 @@ actor MeetingNVIDIA {
         let final = stats[0] == 2 && stats[7] != 2
         let end = (last[track] ?? MeetingMetrics.now) - Double(quiet)
         defer { if final && track == .system { speakerUS = 0 } }
-        return MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: final ? end : nil,
+        return .text(MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: final || stats[0] == 5 ? end : nil,
                                 speaker: stats[3] > 0 ? Int(stats[3]) : nil, overlap: stats[4] != 0, forced: stats[7] != 0,
                                 recognitionMS: final ? Int(stats[5] / 1_000) : nil, speakerMS: final && track == .system && speakerUS > 0 ? speakerUS / 1_000 : nil,
-                                quietMS: final ? quiet : nil)
+                                quietMS: final ? quiet : nil, preview: stats[0] == 5))
     }
 }
 

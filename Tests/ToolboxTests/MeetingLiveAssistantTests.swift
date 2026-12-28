@@ -11,6 +11,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
     private let partial = #"{"type":"response.output_text.delta","delta":"D1|I listened to users and changed the workflow."}"#
     private let idea = #"{"type":"response.output_text.delta","delta":"IDEA|Start with the motivation and explain the outcome."}"#
     private let followUp = #"{"type":"response.output_text.delta","delta":"ASK|Who owns the launch decision?"}"#
+    private let silent = #"{"type":"response.output_text.delta","delta":"SKIP|"}"#
     private let request = "Great. Tell me about improving a release checklist."
     private let sample = "I spent time observing users at work."
     private let group = MeetingContext(.interview, "Acorn")
@@ -60,7 +61,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         try await waitUntil("connected to test service") { model.login == nil }
         model.library.settings.system = true
         model.selectContext(group)
-        model.references.save(.init(title: "Observation", question: "What did you learn?", text: sample, source: "Private"))
+        model.sources.save(.init(topic: "Observation", fact: sample + " I listened to users and changed the workflow. I listened and made the change.", origin: "Reviewed"))
         model.references.save(.init(title: "Match", question: request, text: "A canned response.", source: "Private", company: group.name))
         model.references.save(.init(title: "Another", question: request, text: "Not for this call.", source: "Private", company: "Birch"))
         return model
@@ -115,8 +116,8 @@ final class MeetingLiveAssistantTests: XCTestCase {
         try await end(model)
     }
 
-    @MainActor func testOneWarmupForksEveryQuestionWithRecentSpeechAndNoSavedAnswer() async throws {
-        let channel = Channel([ready, partial, completed, idea, completed, followUp, completed])
+    @MainActor func testOneWarmupReusesTheSocketWithRecentSpeechAndNoGeneratedAnswer() async throws {
+        let channel = Channel([ready, silent, completed, partial, completed, silent, completed, idea, completed, followUp, completed])
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
         let model = try await model(channel, feed)
@@ -144,32 +145,39 @@ final class MeetingLiveAssistantTests: XCTestCase {
                           "Ready for round two. Wanna jump back in as moderator?"].enumerated() {
             say(text, Double(n + 1), to: feed)
         }
+        try await waitUntil("an ordinary statement can be skipped by the model") { model.performance.stats[.completion]?.count == 1 }
+        XCTAssertNil(model.coach.pin)
+        XCTAssertTrue(try XCTUnwrap(channel.outgoing.value.last).contains("Of course."))
         say(request, 9, to: feed)
         try await waitUntil("live draft from the model") { model.coach.online?.pending == false }
         XCTAssertNil(model.coach.local)
         XCTAssertNil(model.coach.reference)
         XCTAssertTrue(model.coach.pin?.visible == true)
         XCTAssertEqual(model.coach.online?.text, "I listened to users and changed the workflow.")
-        XCTAssertEqual(channel.outgoing.value.count, 2)
+        XCTAssertEqual(channel.outgoing.value.count, 3)
         say("I redesigned the screens.", 12, to: feed, microphone: true)
+        try await waitUntil("microphone considered without overwriting the pin") { model.performance.stats[.completion]?.count == 3 }
+        XCTAssertEqual(model.coach.online?.text, "I listened to users and changed the workflow.")
         say("What was the outcome?", 17, to: feed)
-        try await waitUntil("unpracticed follow-up") { channel.outgoing.value.count >= 3 && model.coach.online?.pending == false }
-        let next = try channel.outgoing.value.element(at: 2)
+        try await waitUntil("unpracticed follow-up") { model.performance.stats[.completion]?.count == 4 && model.coach.online?.pending == false }
+        let next = try channel.outgoing.value.element(at: 4)
         XCTAssertTrue(next.contains("redesigned the screens"))
         XCTAssertTrue(next.contains("release checklist"))
-        XCTAssertFalse(next.contains("listened to users"), "AI suggestions must never masquerade as speech")
+        let messages = try XCTUnwrap(channel.payload(4)["input"] as? [[String: String]])
+        XCTAssertFalse(try XCTUnwrap(messages.last?["content"]).contains("listened to users"), "AI suggestions must never masquerade as speech")
         say("Any questions for us?", 21, to: feed)
-        try await waitUntil("a question to ask") { model.coach.online?.text == "Who owns the launch decision?" }
-        for index in 1...3 {
+        try await waitUntil("a question to ask") { model.coach.cue?.text == "Who owns the launch decision?" }
+        for index in 1...5 {
             let frame = try channel.payload(index)
             let encoded = try channel.outgoing.value.element(at: index)
-            XCTAssertEqual(frame["previous_response_id"] as? String, "base")
+            XCTAssertEqual(frame["previous_response_id"] as? String, index == 1 ? "base" : nil)
+            XCTAssertNil(frame["stream_id"])
             XCTAssertEqual(frame["store"] as? Bool, false)
             XCTAssertNil(frame["generate"])
-            XCTAssertFalse(encoded.contains(sample))
+            XCTAssertEqual(encoded.contains(sample), index != 1)
             XCTAssertFalse(encoded.contains("What's up"))
         }
-        XCTAssertEqual(channel.outgoing.value.count, 4)
+        XCTAssertEqual(channel.outgoing.value.count, 6)
         try await end(model)
         XCTAssertGreaterThan(channel.closed.value, 0)
         XCTAssertTrue(model.library.record?.segments.contains { $0.text.contains("What's up") } == true)
@@ -322,17 +330,19 @@ final class MeetingLiveAssistantTests: XCTestCase {
 
     @MainActor func testSpecificOpenDecisionCanOfferAQuestionAndResolvedDecisionCanStayQuiet() async throws {
         let skip = #"{"type":"response.output_text.delta","delta":"SKIP|"}"#
-        let channel = Channel([ready, skip, completed, followUp, completed])
+        let channel = Channel([ready, skip, completed, skip, completed, followUp, completed])
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
         let model = try await model(channel, feed)
         try await start(model, feed)
         say("We still need an owner for the deployment.", 2, to: feed)
-        try await waitUntil("no card needed") { channel.outgoing.value.count >= 2 && model.coach.pin == nil }
+        try await waitUntil("no card needed") { model.performance.stats[.completion]?.count == 1 && model.coach.pin == nil }
         say("No one owns this either.", 12, to: feed)
+        try await waitUntil("a second statement does not need a timer") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertNil(model.coach.cue)
         say("There is no decision yet on the launch.", 55, to: feed)
-        try await waitUntil("follow up on the unresolved decision") { model.coach.online?.text == "Who owns the launch decision?" }
-        XCTAssertEqual(channel.outgoing.value.count, 3)
+        try await waitUntil("follow up on the unresolved decision") { model.coach.cue?.text == "Who owns the launch decision?" }
+        XCTAssertEqual(channel.outgoing.value.count, 4)
         XCTAssertNil(model.coach.reference)
         try await end(model)
     }
@@ -364,7 +374,7 @@ final class MeetingLiveAssistantTests: XCTestCase {
         say("What's the next step?", 15, to: feed)
         say("What do you think of the tradeoff Robin", 24, to: feed)
         try await waitUntil("direct address") { channel.outgoing.value.count >= 3 && model.coach.online?.pending == false }
-        let second = try channel.outgoing.value.element(at: 2)
+        let second = try XCTUnwrap(channel.payload(2)["input"] as? [[String: String]]).compactMap { $0["content"] }.joined()
         XCTAssertTrue(second.contains("tradeoff"))
         XCTAssertFalse(second.contains("next step"))
         try await end(model)
@@ -401,7 +411,8 @@ final class MeetingLiveAssistantTests: XCTestCase {
     }
 
     @MainActor func testSpeechDuringTheQuestionDoesNotReleaseTheAnswer() async throws {
-        let channel = Channel([ready, idea, completed])
+        let channel = Channel([ready, silent, completed, idea, completed, silent, completed,
+                               silent, completed, silent, completed, silent, completed])
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
         let model = try await model(channel, feed)
@@ -412,45 +423,50 @@ final class MeetingLiveAssistantTests: XCTestCase {
         feed.continuation.yield(.ready(start))
         try await waitUntil("live test connection") { model.coach.live?.status == .ready }
         feed.continuation.yield(.text(.init(track: .microphone, text: "I see the screen now.", final: true, offset: 4, speechEnd: start + 6_000)))
+        try await waitUntil("first microphone check") { model.performance.stats[.completion]?.count == 1 }
         feed.continuation.yield(.text(.init(track: .system, text: request, final: true, offset: 1, speechEnd: start + 13_000)))
         try await waitUntil("first answer") { model.coach.online?.pending == false }
         XCTAssertEqual(model.coach.pin?.replyWords, 0)
         feed.continuation.yield(.text(.init(track: .microphone, text: "I found my headphones now.", final: true, offset: 7, speechEnd: start + 11_000)))
+        try await waitUntil("delayed microphone check") { model.performance.stats[.completion]?.count == 3 }
         say("Let me give you a moment to think.", 15, to: feed)
-        try await waitUntil("the caller continued") { model.library.record?.segments.count == 4 }
+        try await waitUntil("the caller continued") { model.performance.stats[.completion]?.count == 4 }
         XCTAssertEqual(model.coach.pin?.visible, true)
         XCTAssertEqual(model.coach.pin?.replyWords, 0)
         say("I added a step to verify the release.", 17, to: feed, microphone: true)
+        try await waitUntil("actual reply considered") { model.performance.stats[.completion]?.count == 5 }
         say("Thanks for sharing.", 21, to: feed)
-        try await waitUntil("real handoff") { model.library.record?.segments.count == 6 }
+        try await waitUntil("real handoff") { model.performance.stats[.completion]?.count == 6 }
         XCTAssertEqual(model.coach.pin?.visible, false)
-        XCTAssertEqual(channel.outgoing.value.count, 2)
+        XCTAssertEqual(channel.outgoing.value.count, 7, "Preparation and six different turns")
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertNil(model.coach.cue)
         try await end(model)
     }
 
     @MainActor func testPauseClosesTheSessionAndResumeReusesOnlyTheConfirmedText() async throws {
-        let channel = Channel([ready, ready, idea, completed])
+        let channel = Channel([ready, silent, completed, ready, idea, completed])
         let first = MeetingFixture.Feed.makeStream()
         let second = MeetingFixture.Feed.makeStream()
         defer { first.continuation.finish(); second.continuation.finish() }
         let model = try await model(channel, first, resume: second)
         try await start(model, first)
         say("An observation before the break.", 1, to: first, microphone: true)
-        try await waitUntil("mic words received") { model.library.record?.segments.isEmpty == false }
+        try await waitUntil("mic words received") { model.performance.stats[.completion]?.count == 1 }
         let arriving = MeetingTurn(text: "What do you think?", final: true, offset: 5, sequence: 3, track: .system)
         model.coach.autoSuggest(arriving, name: "", invite: nil, profile: [], speechEnd: nil, started: model.coach.enabledAt)
-        XCTAssertTrue(model.coach.pin?.visible == true)
-        XCTAssertTrue(model.coach.online?.pending == true)
+        XCTAssertNil(model.coach.pin, "An undecided check must not flash a pin")
+        XCTAssertNil(model.coach.online)
         model.pause()
         XCTAssertNil(model.coach.pin, "An interrupted request must not leave an invisible pin blocking the next suggestion")
         try await waitUntil("paused") { model.phase == .paused && model.library.saved }
         XCTAssertEqual(model.coach.live?.status, .paused)
         XCTAssertGreaterThan(channel.closed.value, 0)
-        XCTAssertEqual(channel.outgoing.value.count, 1)
+        XCTAssertEqual(channel.outgoing.value.count, 2, "Only the preparation and the microphone turn before pausing")
         model.resume()
         second.continuation.yield(.ready(MeetingMetrics.now - 1_000))
         try await waitUntil("same approval prepared after resume") { model.coach.live?.status == .ready }
-        XCTAssertEqual(channel.outgoing.value.count, 2)
+        XCTAssertEqual(channel.outgoing.value.count, 3)
         XCTAssertEqual(channel.outgoing.value.first, channel.outgoing.value.last)
         say("What alternatives would you consider?", 2, to: second)
         try await waitUntil("guide after resume") { model.coach.online?.pending == false }
