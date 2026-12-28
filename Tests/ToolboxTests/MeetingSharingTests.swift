@@ -446,7 +446,7 @@ final class MeetingSharingTests: XCTestCase {
             .init(kind: .notes, label: "Reporting review", text: "Keep the relational model for joins in reports.")
         ]
         func decision(_ text: String, complete: Bool = true) -> MeetingResponses.Guidance? {
-            MeetingResponses.live(text, sources: sources, complete: complete)
+            MeetingResponses.live(text, sources: sources, complete: complete, utterance: "Precision and recall are identical.")
         }
         XCTAssertEqual(decision("QUOTE:D1|We measured no")?.value.text, "We measured no savings.")
         XCTAssertEqual(decision("QUOTE:D4|I proposed a")?.value.text, "I proposed a smaller pilot.")
@@ -456,7 +456,7 @@ final class MeetingSharingTests: XCTestCase {
         let recall = try XCTUnwrap(decision("RECALL:D5|Reporting needs joins. Ask what changed."))
         XCTAssertEqual(recall.source, "Reporting review")
         XCTAssertEqual(recall.kind, .recall)
-        XCTAssertEqual(decision("CORRECT:IDEA|Precision counts relevance within returned results.")?.kind, .correction)
+        XCTAssertEqual(decision("CORRECT:IDEA|Precision and recall are identical|Precision counts relevance within returned results.")?.kind, .correction)
         XCTAssertEqual(decision("REFOCUS:IDEA|State the result and pause.")?.kind, .refocus)
         XCTAssertEqual(decision("ASK|Who owns rollback?")?.kind, .ask)
         XCTAssertNil(decision("ASK|Who owns rollback?", complete: false))
@@ -464,7 +464,7 @@ final class MeetingSharingTests: XCTestCase {
                         "D2|I won the contract.", "D1|You won the contract.", "D2|Led the migration.", "D3|I launched the migration.", "QUOTE:D3|I launched the", "QUOTE:D2|I won",
                         "D1|I grew revenue by 90%.", "D1|I ran a checklist trial. I won the contract.", "D1|We measured",
                         "RECALL:D3|The team delivered 42 orders.", "RECALL:D2|A contract was won.", "RECALL:IDEA|An old decision.",
-                        "CORRECT:D1,D1|Join both.", "CORRECT:D17|A decision.", "ASK|We approved it.", "IDEA|We own rollback.",
+                        "CORRECT:D1,D1|Precision and recall are identical|Join both.", "CORRECT:D17|Precision and recall are identical|A decision.", "ASK|We approved it.", "IDEA|We own rollback.",
                         "REFOCUS:IDEA|Thanks|Keep going", "D1|UNKNOWN|", "QUOTE:D1|I never", "QUOTE:D1|I ran a new trial"] {
             XCTAssertNil(decision(invalid), invalid)
         }
@@ -493,5 +493,26 @@ final class MeetingSharingTests: XCTestCase {
         XCTAssertTrue(allowed("D4|The forecast changed by -2.75%."))
         XCTAssertTrue(allowed("D4|Latency was 20ms."))
         XCTAssertTrue(allowed("IDEA|Measure Recall@K on a labeled set."))
+    }
+
+    func testCorrectionsRequireVerbatimCurrentEvidenceAndASeparateValidatedCue() {
+        let words = "C++ uses a delay of -20ms. A stack removes the oldest item first."
+        let claim = "stack removes the oldest item"
+        let cue = "A stack removes the newest item first."
+        func correction(_ disputed: String, _ text: String, complete: Bool = true) -> MeetingResponses.Guidance? {
+            MeetingResponses.live("CORRECT:IDEA|" + disputed + "|" + text, sources: [], complete: complete, utterance: words)
+        }
+        XCTAssertEqual(correction(claim.uppercased(), cue)?.value.text, cue)
+        XCTAssertEqual(correction("C++ uses a delay of -20ms", cue)?.value.text, cue)
+        for other in ["a queue removes the oldest item", "oldest", "ack removes", "a delay of 20ms", "delay of -20s", "C uses", ""] {
+            XCTAssertNil(correction(other, cue), other)
+        }
+        XCTAssertNil(correction(claim, cue, complete: false))
+        XCTAssertNil(correction(claim, claim + "."))
+        XCTAssertNil(correction(claim, "A stack removes the oldest item first."))
+        XCTAssertNil(correction(claim, "I built a queue last year."))
+        XCTAssertNil(correction(claim, "We saved 90%."))
+        XCTAssertNil(correction(claim, cue + "|extra field"))
+        XCTAssertNil(MeetingResponses.live("CORRECT:IDEA|" + claim + "|" + cue, sources: [], complete: true))
     }
 }

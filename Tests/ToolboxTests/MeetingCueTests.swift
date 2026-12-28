@@ -8,7 +8,9 @@ final class MeetingCueTests: MeetingCoachingTestCase {
         let first = "Precision describes the share of returned documents that are relevant."
         let next = "Recall describes the share of relevant documents that were returned."
         let initial = "Precision is the fraction of all relevant documents returned"
-        requests.respond = { input in "CORRECT:IDEA|" + (input.draft ? first : next) }
+        requests.respond = { input in
+            input.draft ? "CORRECT:IDEA|" + initial + "|" + first : "CORRECT:IDEA|recall uses the returned count as denominator|" + next
+        }
         speak(initial, at: 1, mic: true, draft: true)
         speak(initial + " so", at: 1, mic: true, draft: true)
         try await waitUntil("initial correction") { model.coach.cue?.text == first }
@@ -26,9 +28,9 @@ final class MeetingCueTests: MeetingCoachingTestCase {
         let evidence = "I think precision is the same as recall"
         let cue = "Precision and recall have different denominators."
         requests.respond = { input in
-            if input.utterance == evidence { return "CORRECT:IDEA|" + cue }
-            if input.utterance.hasSuffix("my mistake.") { return "SKIP|" }
-            return "HOLD|"
+            if input.utterance == evidence { return "CORRECT:IDEA|" + evidence + "|" + cue }
+            if input.utterance.hasSuffix("my mistake.") { return "RESOLVED|" }
+            return "SKIP|"
         }
         speak(evidence, at: 5, mic: true, draft: true)
         speak(evidence + " and", at: 5, mic: true, draft: true)
@@ -57,7 +59,7 @@ final class MeetingCueTests: MeetingCoachingTestCase {
     func testRevisionOfTheOriginalMistakeRetractsItsCueWithoutWaitingForAnAnswer() async throws {
         let model = try await meeting()
         let evidence = "I think precision is the same as recall"
-        requests.respond = { _ in "CORRECT:IDEA|Precision and recall have different denominators." }
+        requests.respond = { _ in "CORRECT:IDEA|" + evidence + "|Precision and recall have different denominators." }
         speak(evidence, at: 5, mic: true, draft: true)
         speak(evidence + " and", at: 5, mic: true, draft: true)
         try await waitUntil("first correction") { model.coach.cue != nil }
@@ -125,5 +127,98 @@ final class MeetingCueTests: MeetingCoachingTestCase {
         try await waitUntil("unmatched replacement evaluated") { model.performance.stats[.completion]?.count == 1 }
         XCTAssertNil(model.coach.cue)
         XCTAssertNil(model.performance.stats[.opening])
+    }
+
+    func testCorrectionMustTargetTheCurrentUtteranceAndLeaveAnExistingCueStable() async throws {
+        let model = try await meeting()
+        let first = "A stack removes the oldest item before all others"
+        let accurate = "A stack removes the newest item first."
+        let disputed = "stack removes the oldest item"
+        requests.respond = { input in
+            let cue = input.draft ? accurate : "Use a queue to remove the oldest item first."
+            let phrase = input.draft ? disputed : first + " for that reason"
+            return "CORRECT:IDEA|" + phrase + "|" + cue
+        }
+        speak(first, at: 2, mic: true, draft: true)
+        speak(first + " for", at: 2, mic: true, draft: true)
+        try await waitUntil("first claim reviewed") { model.performance.stats[.completion]?.count == 1 }
+        XCTAssertEqual(model.coach.cue?.text, accurate)
+        speak(first + " for that reason.", at: 2, mic: true)
+        try await waitUntil("same error assessed") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(model.coach.cue?.text, accurate)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+
+        speak("Sorry, let me correct that. " + accurate, at: 10, mic: true)
+        try await waitUntil("corrected statement assessed") { model.performance.stats[.completion]?.count == 3 }
+        XCTAssertNil(model.coach.cue)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        XCTAssertFalse(requests.sent.flatMap(\.recent).contains { $0["text"] == accurate })
+    }
+
+    func testCorrectionWithoutCurrentWordsIsNotDisplayable() async throws {
+        let model = try await meeting()
+        requests.respond = { _ in "CORRECT:IDEA|A stack removes the newest item first." }
+        speak("A stack removes the newest item first.", at: 2, mic: true)
+        try await waitUntil("rejected missing evidence") { model.performance.stats[.completion]?.count == 1 }
+        XCTAssertNil(model.coach.cue)
+        XCTAssertNil(model.performance.stats[.opening])
+    }
+
+    func testSkippingNewGuidanceKeepsTheCorrectionUntilTheSpeakerResolvesIt() async throws {
+        let model = try await meeting()
+        let mistake = "A stack always removes the oldest item first"
+        let correction = "A stack removes the newest item first."
+        requests.respond = { input in
+            if input.utterance == mistake { return "CORRECT:IDEA|" + mistake + "|" + correction }
+            if input.utterance.contains("sorry") { return "RESOLVED|" }
+            return "SKIP|"
+        }
+        speak(mistake, at: 2, mic: true, draft: true)
+        speak(mistake + " in", at: 2, mic: true, draft: true)
+        try await waitUntil("mistake identified") { model.coach.cue?.text == correction }
+        let detail = mistake + " in the example under discussion today with the rest of the team"
+        speak(detail, at: 2, mic: true, draft: true)
+        speak(detail + " so", at: 2, mic: true, draft: true)
+        try await waitUntil("no second intervention") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(model.coach.cue?.text, correction)
+        speak(detail + " so sorry, the newest comes out first.", at: 2, mic: true)
+        try await waitUntil("self-correction considered") { model.performance.stats[.completion]?.count == 3 }
+        XCTAssertNil(model.coach.cue)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testChangingCueKindCannotReconsiderAnAlreadyReviewedClaim() async throws {
+        let model = try await meeting()
+        let start = "A stack always removes the oldest item first"
+        let reminder = "Summarize the tradeoff."
+        requests.respond = { input in
+            input.draft ? "REFOCUS:IDEA|" + reminder : "CORRECT:IDEA|stack always removes the oldest|A stack removes the newest item first."
+        }
+        speak(start, at: 1, mic: true, draft: true)
+        speak(start + " in", at: 1, mic: true, draft: true)
+        try await waitUntil("initial reminder") { model.coach.cue?.text == reminder }
+        speak(start + " in this example.", at: 1, mic: true)
+        try await waitUntil("conclusion seen") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(requests.sent.last?.throughWords, 8)
+        XCTAssertEqual(model.coach.cue?.text, reminder)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testMicrophoneStatementConfirmedAsAQuestionRetractsDraftCorrection() async throws {
+        let model = try await meeting()
+        let start = "A stack always removes the oldest item first"
+        requests.respond = { input in
+            input.draft ? "CORRECT:IDEA|" + start + "|A stack removes the newest item first." : "SKIP|"
+        }
+        speak(start, at: 1, mic: true, draft: true)
+        speak(start + " so", at: 1, mic: true, draft: true)
+        try await waitUntil("mistake in draft") { model.coach.cue != nil }
+        speak(start + "?", at: 1, mic: true)
+        try await waitUntil("question confirmed") { model.library.record?.segments.last?.final == true }
+        XCTAssertNil(model.coach.cue)
+        try await waitUntil(timeout: .seconds(1), "corrected question reviewed") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(requests.sent.last?.utterance, start + "?")
+        XCTAssertNil(requests.sent.last?.existingCue)
+        XCTAssertNil(model.coach.cue)
     }
 }

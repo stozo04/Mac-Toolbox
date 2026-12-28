@@ -228,7 +228,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         let id = UUID()
         var segments = MeetingAppleSegments()
         segments.start(id, offset: 0)
-        requests.respond = { _ in "CORRECT:IDEA|Check the denominator again." }
+        requests.respond = { _ in "CORRECT:IDEA|Precision is the share of all relevant documents returned|Check the denominator again." }
         let initial = "Precision is the share of all relevant documents returned"
         speak(initial, at: 0, mic: true, draft: true)
         speak(initial + " so", at: 0, mic: true, draft: true)
@@ -246,7 +246,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         requests.respond = { input in
             guard input.utterance != echoed else { return "SKIP|" }
             try await waitUntil("resolve echo") { release.value }
-            return "CORRECT:D1|" + echoed
+            return "CORRECT:D1|I helped with the review|" + echoed
         }
         speak(echoed, at: 3.1, end: 4.6, mic: true)
         try await waitUntil("early microphone echo") { model.performance.stats[.completion]?.count == 1 }
@@ -290,7 +290,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         let correction = "Check recall separately from precision."
         requests.respond = { [question, answer] input in
             if input.utterance == question { return "IDEA|" + answer }
-            if input.recent.last?["text"] == question { return "CORRECT:IDEA|" + correction }
+            if input.recent.last?["text"] == question { return "CORRECT:IDEA|Precision and recall always give exactly the same result|" + correction }
             return "SKIP|"
         }
         let first = "One more thing."

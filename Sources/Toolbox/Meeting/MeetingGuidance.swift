@@ -286,7 +286,7 @@ final class MeetingGuidance {
             candidate.turn.text = words.prefix(stable).joined(separator: " ")
         }
         guard !recent.echoesEarlier(candidate), let speech = audience.eligible(candidate),
-              !same || request?.speech.wording != speech.wording else { return }
+              !same || request?.speech.decisionText != speech.decisionText else { return }
         // A brief pause can be a request, a statement or a change of
         // direction. Let the model decide. A likely question may bypass
         // background work. No provisional remote answer is visible.
@@ -315,10 +315,10 @@ final class MeetingGuidance {
     private func reconcile(_ speech: MeetingSpokenTurn, on track: MeetingTrack) {
         let id = speech.turn.id
         if speech.turn.overlap == true { invalidateDraft(id, track: track); return }
-        let words = speech.wording
+        let words = speech.decisionText
         func includes(_ prefix: String) -> Bool { words == prefix || words.hasPrefix(prefix + " ") }
         if let cue, cue.turnID == id, !includes(cue.evidence) { self.cue = nil; lastCue = nil }
-        if let request = latest[track], request.speech.turn.id == id, !request.speech.turn.final, !includes(request.speech.wording) {
+        if let request = latest[track], request.speech.turn.id == id, !request.speech.turn.final, !includes(request.speech.decisionText) {
             retire(request)
             latest[track] = nil
         }
@@ -411,7 +411,7 @@ final class MeetingGuidance {
         // A revised statement can become a directed question. Reassess
         // its intent and let it bypass a stalled background stream.
         if let request = latest[track], request.current, request.priority == priority, request.speech.turn.id == speech.turn.id,
-           request.speech.wording == speech.wording, request.speech.turn.speaker == speech.turn.speaker, request.speech.recipient == speech.recipient,
+           request.speech.decisionText == speech.decisionText, request.speech.turn.speaker == speech.turn.speaker, request.speech.recipient == speech.recipient,
            request.context == nil || request.context == context(for: speech) {
             // Promote the exact preview. Only a confirmed remote turn may put
             // its answer on screen. A revised qualifier gets a fresh decision.
@@ -509,7 +509,7 @@ final class MeetingGuidance {
             let ms = MeetingMetrics.elapsed(request.start)
             coach.performance.record(.completion, ms)
             coach.performance.metrics.event("Completed a coaching decision", ["request": request.number, "elapsed_ms": ms,
-                "deltas": count, "shown": request.published ? 1 : 0, "skip": ["SKIP|", "KEEP|", "HOLD|"].contains(request.text) ? 1 : 0], stage: .completion)
+                "deltas": count, "shown": request.published ? 1 : 0, "skip": ["SKIP|", "KEEP|", "RESOLVED|"].contains(request.text) ? 1 : 0], stage: .completion)
         } catch {
             guard !Task.isCancelled, coach.live === session, !(error is CancellationError) else { return }
             let status = (error as? MeetingFailure)?.httpStatus ?? 0
@@ -535,9 +535,8 @@ final class MeetingGuidance {
         let sameCue = cue?.turnID == speech.turn.id && cue?.kind == guidance.kind
         // Keep a wrap-up still while it is being read. A revised premise,
         // resolution or different issue can retract or replace it.
-        // Corrections can evolve in place.
         if guidance.replacesWrapUp {
-            guard sameCue, request.existingCue?.kind == .refocus, cue?.evidence != speech.wording else { return false }
+            guard sameCue, request.existingCue?.kind == .refocus, cue?.evidence != speech.decisionText else { return false }
         } else if sameCue && guidance.kind == .refocus {
             return false
         }
@@ -546,7 +545,7 @@ final class MeetingGuidance {
         let label = guidance.kind.rawValue + (guidance.source.map { " · " + $0 } ?? "")
         let id = sameCue ? cue?.id ?? request.number : request.number
         cue = Cue(id: id, turnID: speech.turn.id, kind: guidance.kind, label: label,
-                  text: answer.text, citedTurns: answer.citedTurns, evidence: speech.wording)
+                  text: answer.text, citedTurns: answer.citedTurns, evidence: speech.decisionText)
         lastCue = key
         return true
     }
@@ -556,15 +555,18 @@ final class MeetingGuidance {
         let speech = request.speech
         guard speech.turn.final || speech.role == .user, !speech.precedes(newestQuestion), let context = request.context else { return }
         let decision = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if request.finished && decision == "HOLD|" { return }
         if request.finished && speech.turn.final && decision == "KEEP|" {
             memory.highlight(speech.turn.id)
         }
-        guard let guidance = MeetingResponses.live(request.text, sources: live.brief.items + context, complete: request.finished) else {
+        guard let guidance = MeetingResponses.live(request.text, sources: live.brief.items + context, complete: request.finished,
+                                                   utterance: speech.turn.text, throughWords: request.existingCue?.words ?? 0) else {
             // A delta can end inside a word. Keep the last verified prefix
             // and its dismissal state until the complete answer is known.
             if request.finished && request.published { coach.withdraw(speech.turn.id) }
-            if request.finished, speech.turn.final || decision == "SKIP|", cue?.turnID == speech.turn.id {
+            // Silence means there is nothing new to add. A cue expires on
+            // revised evidence, a new turn, dismissal or explicit resolution.
+            if request.finished, decision == "RESOLVED|", let existing = request.existingCue,
+               cue?.turnID == speech.turn.id, cue?.kind == existing.kind {
                 cue = nil
                 lastCue = nil
             }

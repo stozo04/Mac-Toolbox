@@ -60,7 +60,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
     func testStableMicrophoneCorrectionKeepsPinAndNeverBecomesEvidence() async throws {
         let model = try await meeting()
         let cue = "Precision measures relevance among returned items. Recall measures coverage."
-        requests.respond = { [answer] turn in turn.speaker == "You" ? "CORRECT:IDEA|" + cue : "IDEA|" + answer }
+        requests.respond = { [answer] turn in turn.speaker == "You" ? "CORRECT:IDEA|Precision and recall always mean exactly the same thing|" + cue : "IDEA|" + answer }
         speak(question, at: 1)
         try await waitUntil("pinned answer") { model.coach.online?.pending == false }
         let pin = try XCTUnwrap(model.coach.pin)
@@ -127,7 +127,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         model.library.settings.requireName = true
         model.library.settings.name = "Robin"
         let cue = "Precision measures relevance among returned results."
-        requests.respond = { input in input.speaker == "You" ? "CORRECT:IDEA|" + cue : "SKIP|" }
+        requests.respond = { input in input.speaker == "You" ? "CORRECT:IDEA|Precision and recall are the same thing|" + cue : "SKIP|" }
         speak("Actually the cutoff moved to Wednesday.", at: 1)
         speak("When is the cutoff?", at: 3)
         speak("Robin, when is the cutoff?", at: 5)

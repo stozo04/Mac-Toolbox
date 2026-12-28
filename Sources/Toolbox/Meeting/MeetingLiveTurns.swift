@@ -119,9 +119,16 @@ struct MeetingSpokenTurn {
     /// NVIDIA can switch periods and commas between identical spoken
     /// phrases during finalization. Preserve internal punctuation, signs,
     /// leading decimals and technical qualifiers such as the ++ in C++.
-    var wording: String {
-        turn.text.lowercased().split(whereSeparator: \.isWhitespace).map { word in
-            guard word.count > 1, let last = word.last, ".,?!".contains(last) else { return word }
+    var wording: String { Self.wording(turn.text) }
+
+    // A microphone draft can change from an assertion to a question.
+    // Echo matching still compares words without punctuation on either track.
+    var decisionText: String { Self.wording(turn.text, keepQuestions: role == .user) }
+
+    static func wording(_ text: String, keepQuestions: Bool = false) -> String {
+        let stops = keepQuestions ? ".,!" : ".,?!"
+        return text.lowercased().split(whereSeparator: \.isWhitespace).map { word in
+            guard word.count > 1, let last = word.last, stops.contains(last) else { return word }
             return word.dropLast()
         }.joined(separator: " ")
     }

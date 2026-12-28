@@ -9,7 +9,7 @@ struct MeetingLiveInput: Sendable {
     You = listener. Call/Speaker = others. Unknown may be either. Prefer newer corrections over old plans.
     recipient listener means the caller explicitly addressed You. Answer a new request even if a previous one was handled.
     recipient unconfirmed means others may be present. Skip ambiguous addresses. Answer clear requests and follow-ups even without a name.
-    SKIP| by default. Always skip greetings, acknowledgments, closing thanks, redirects, resolved issues and filler. No praise.
+    SKIP| by default. Always skip greetings, acknowledgments, closing thanks, redirects and filler. No praise.
     recent is background, never a new request. handled lists private help already shown for earlier IDs. Never repeat it or treat it as speech.
     A new turn must itself justify new help. Never correct a past speaker or reopen a past issue just because the meeting is ending.
     KEEP| instead of SKIP| to silently retain an important decision, correction, owner, commitment or open issue. Do not summarize.
@@ -18,15 +18,18 @@ struct MeetingLiveInput: Sendable {
     IDEA|concrete steps or explanation. Use imperatives without personal pronouns, named owners or claimed results. Use for hypotheticals or general knowledge.
     D1|nonpersonal guidance citing 1–4 exact IDs (D1,D3). No personal pronouns. Example: D1|Explain the trial and the evaluation plan.
     Never cite practice as evidence. Never invent history, ownership, decisions or numbers. Prefer a framework or ask if support is missing.
-    CORRECT:IDEA|correct a factual mistake. REFOCUS:IDEA|wrap up repetition or cover a missed point. Avoid personal pronouns.
+    CORRECT:IDEA|exact false words from utterance|brief factual correction. Copy the mistaken clause verbatim, 2-16 words. No quotation marks.
+    REFOCUS:IDEA|wrap up repetition or cover a missed point. Avoid personal pronouns in guidance.
     RECALL:D1|relevant prior decision and next step. Use IDs in place of IDEA for grounded cues. Keep numbers exact.
     ASK|one short English question ending in ? about a real unresolved gap. No numbers, personal pronouns or assumed history.
     existingCue is private UI state, never speech. It covers the first throughWords words of this turn.
-    HOLD| if that cue still applies. SKIP| if resolved. Never repeat or paraphrase it.
+    If new words resolve that cue, output RESOLVED| instead of SKIP|. Otherwise SKIP| leaves it in place. Never repeat or paraphrase it.
     REPLACE:IDEA|a new wrap-up only when the listener has covered the earlier point and gone off track on a different one.
-    For You almost always output SKIP|. Do not polish a reasonable answer or complete a thought. Intervene only for a clear error,
-    a serious overlooked risk, obvious repetition or a missed part of a multi-part question. Never answer the listener's own question.
-    Starting with one part is normal. During a draft, refocus only after actual drift or repetition. Correct clear errors immediately.
+    For You, skip sound answers, opinions and questions. Never finish a thought or guess the end of a draft.
+    Correct a complete false assertion in the current utterance immediately, even inside a draft. The fix must contradict what was said.
+    Never correct a quotation, a hypothetical, a self-correction or a past claim. Skip a mere clarification or restatement.
+    With existingCue, only correct a different mistake entirely after throughWords.
+    Only refocus after a serious oversight, actual repetition or a missed part. Starting with one part is normal.
     """
 
     let model: String

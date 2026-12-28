@@ -260,11 +260,23 @@ extension MeetingResponses {
 
     /// Interpret the decision and its evidence in one pass. Never display a tag,
     /// a partial question, a tentative attribution or a model's explanation of a skip.
-    static func live(_ text: String, sources: [MeetingExcerpt], complete: Bool) -> Guidance? {
+    static func live(_ text: String, sources: [MeetingExcerpt], complete: Bool, utterance: String = "", throughWords: Int = 0) -> Guidance? {
         let parts = text.split(separator: "|", omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
-        let body = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-        let tag = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = parts.first, let last = parts.last else { return nil }
+        let tag = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = last.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tag.hasPrefix("CORRECT:") {
+            // A correction must point to this speaker's current words, never
+            // a prior utterance or the model's guess about an unfinished claim.
+            guard complete, parts.count == 3 else { return nil }
+            let claim = MeetingSpokenTurn.wording(String(parts[1]))
+            let words = MeetingSpokenTurn.wording(utterance)
+            // A visible cue already covers the prefix, regardless of its kind.
+            let newWords = words.split(separator: " ").dropFirst(throughWords).joined(separator: " ")
+            guard (2...16).contains(claim.split(separator: " ").count),
+                  (" " + newWords + " ").contains(" " + claim + " "),
+                  !(" " + words + " ").contains(" " + MeetingSpokenTurn.wording(body) + " ") else { return nil }
+        } else if parts.count != 2 { return nil }
         guard !body.isEmpty, body.count <= 600, body.split(whereSeparator: \.isWhitespace).count <= 70 else { return nil }
         let short = body.count <= 200 && !body.contains(where: \.isNewline) && body.split(whereSeparator: \.isWhitespace).count <= 32
         if tag == "ASK" {
