@@ -262,4 +262,64 @@ final class MeetingCueTests: MeetingCoachingTestCase {
         XCTAssertNil(model.coach.cue)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testLateCorrectionCannotReplaceAnIdenticalCueFromAnOverlappingTurn() async throws {
+        let model = try await meeting()
+        let hold = Locked(true)
+        defer { hold.set(false) }
+        requests.respond = { input in
+            if input.speaker == "You" { try await waitUntil("release earlier correction") { !hold.value } }
+            return "CORRECT:IDEA|removes the oldest item first|A stack removes the newest item first."
+        }
+        speak("A stack removes the oldest item first.", at: 1, end: 6, mic: true)
+        try await waitUntil("microphone correction in flight") { self.requests.active == 1 }
+        speak("In this example the stack removes the oldest item first.", at: 4, end: 9)
+        try await waitUntil("newer correction visible") { model.coach.cue != nil }
+        let current = try XCTUnwrap(model.coach.cue)
+        XCTAssertEqual(current.turnID, model.library.record?.segments.last?.id)
+        hold.set(false)
+        try await waitUntil("both corrections completed") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(model.coach.cue?.id, current.id)
+        XCTAssertEqual(model.coach.cue?.turnID, current.turnID)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testDelayedOverlappingFinalCannotClearTheCueForTheLaterSpeech() async throws {
+        let model = try await meeting()
+        let fix = "A stack removes the newest item first."
+        requests.respond = { input in
+            if input.speaker == "You" { return "CORRECT:IDEA|removes the oldest item first|" + fix }
+            return "ASK|Who owns the fallback plan?"
+        }
+        speak("A stack removes the oldest item first.", at: 4, end: 9, mic: true)
+        try await waitUntil("microphone correction visible") { model.coach.cue?.text == fix }
+        let current = try XCTUnwrap(model.coach.cue)
+        // The system turn ends at the same instant but started earlier.
+        speak("The team expects to finish tomorrow.", at: 1, end: 9)
+        try await waitUntil("late final considered") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(model.coach.cue?.id, current.id)
+        XCTAssertEqual(model.coach.cue?.text, fix)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
+
+    func testDismissalDuringOverlapDoesNotRevealAnOlderCorrection() async throws {
+        let model = try await meeting()
+        let hold = Locked(true)
+        defer { hold.set(false) }
+        requests.respond = { input in
+            if input.speaker == "You" { return "REFOCUS:IDEA|Finish with the main result." }
+            try await waitUntil("release delayed caller response") { !hold.value }
+            return "CORRECT:IDEA|removes the oldest item first|A stack removes the newest item first."
+        }
+        speak("A stack removes the oldest item first.", at: 1, end: 6)
+        try await waitUntil("caller correction in flight") { self.requests.active == 1 }
+        speak("Let me repeat the implementation details again.", at: 5, end: 10, mic: true)
+        try await waitUntil("newer cue visible") { model.coach.cue?.kind == .refocus }
+        let current = try XCTUnwrap(model.coach.cue)
+        model.coach.live?.guidance.dismissCue(current.id)
+        hold.set(false)
+        try await waitUntil("delayed response finished") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertNil(model.coach.cue)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }

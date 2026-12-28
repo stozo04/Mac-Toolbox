@@ -124,8 +124,13 @@ final class MeetingGuidance {
     private var awaitingCallerWords = false
 
     private func newerSpeech(than speech: MeetingSpokenTurn) -> Bool {
-        let later: (MeetingSpokenTurn) -> Bool = {
-            $0.turn.id != speech.turn.id && $0.turn.offset > speech.through && !$0.turn.isShortReply && $0.turn.overlap != true
+        // Two tracks can overlap. Order cues by the latest words, then by
+        // start and row order on ties. A long answer can regain the floor
+        // when it continues past an interruption.
+        let position = (speech.through, speech.turn.offset, speech.turn.sequence)
+        let later: (MeetingSpokenTurn) -> Bool = { other in
+            guard other.turn.id != speech.turn.id, !other.turn.isShortReply, other.turn.overlap != true else { return false }
+            return (other.through, other.turn.offset, other.turn.sequence) > position
         }
         return drafts.values.contains(where: later) || lastFinal.values.contains(where: later)
     }
