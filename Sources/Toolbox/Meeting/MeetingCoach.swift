@@ -79,6 +79,7 @@ final class MeetingCoach {
         let revision: Int
     }
     private var previous = [String: Previous]()
+    private var rejections = [String: MeetingResponses.Rejection]()
     private(set) var anchor: String?
     private(set) var pin: MeetingAnswerPin?
     private var latestReply: (turn: MeetingTurn, end: Double?)?
@@ -128,6 +129,7 @@ final class MeetingCoach {
         if let anchor {
             previous[anchor] = Previous(local: local, online: online, referenceID: referenceID, revision: referenceRevision)
         }
+        rejections = [:]
         anchor = turnID
         pin = nil
         local = nil
@@ -516,9 +518,9 @@ final class MeetingCoach {
         if answer.text.isEmpty {
             // Generation completed but there is no safe answer to display. Keep this
             // separate from transport failures, which pause automatic cloud requests.
-            performance.metrics.event("Withheld an unverified response format", [
-                "request": ticket.number, "cloud": cloud ? 1 : 0, "elapsed_ms": MeetingMetrics.elapsed(ticket.start)
-            ], stage: .matching, level: .warning)
+            var counts = ["request": ticket.number, "cloud": cloud ? 1 : 0, "elapsed_ms": MeetingMetrics.elapsed(ticket.start)]
+            if let reason = rejections[engine] { counts["reason_" + reason.rawValue] = 1 }
+            performance.metrics.event("Withheld an unverified response format", counts, stage: .matching, level: .warning)
             answer = .unverified(engine)
         }
         answer.pending = false
@@ -541,7 +543,14 @@ final class MeetingCoach {
     private func receive(_ text: String, ticket: Ticket, cloud: Bool, engine: String, facts: [MeetingFact], drafts: [MeetingExcerpt]) {
         guard serial == ticket.id, !Task.isCancelled else { return }
         let old = cloud ? online : local
-        let suggestion = ticket.clarify ? MeetingResponses.clarification(text) : MeetingResponses.parse(text, facts: facts, engine: engine, drafts: drafts)
+        let suggestion: MeetingSuggestion?
+        if ticket.clarify {
+            suggestion = MeetingResponses.clarification(text)
+        } else {
+            let review = Result { try MeetingResponses.review(text, facts: facts, engine: engine, drafts: drafts) }
+            suggestion = try? review.get()
+            if case .failure(let error) = review { rejections[engine] = error as? MeetingResponses.Rejection }
+        }
         guard var answer = suggestion else {
             if old?.text.isEmpty == false {
                 let pending = MeetingSuggestion(text: "", origin: engine, pending: true)

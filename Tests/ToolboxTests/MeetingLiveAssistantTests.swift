@@ -334,6 +334,25 @@ final class MeetingLiveAssistantTests: XCTestCase {
         try await end(model)
     }
 
+    @MainActor func testWithheldAnswerLogsTheReasonWithoutItsText() async throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let personal = #"{"type":"response.output_text.delta","delta":" Mention your zebra."}"#
+        let channel = Channel([ready, idea, personal, completed])
+        let feed = MeetingFixture.Feed.makeStream()
+        defer { feed.continuation.finish() }
+        let model = try await model(channel, feed)
+        try await start(model, feed)
+        say(request, 2, to: feed)
+        try await waitUntil("withheld answer") { model.coach.online?.pending == false }
+        XCTAssertEqual(model.coach.online?.abstained, true)
+        let event = try XCTUnwrap(sink.events.first { $0.message == "Withheld an unverified response format" })
+        XCTAssertEqual(event.metadata["reason_personalIdea"], "1")
+        XCTAssertFalse(event.metadata.values.contains { $0.contains("zebra") })
+        try await end(model)
+    }
+
     @MainActor func testUsageFailureAndPartialAnswersNeverRetryOrClaimReadiness() async throws {
         for messages in [[declined], [ready, declined], [ready, partial]] {
             let channel = Channel(messages)

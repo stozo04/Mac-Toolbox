@@ -383,6 +383,21 @@ final class MeetingContextTests: XCTestCase {
         XCTAssertTrue(reopened.rounds(in: alpha).isEmpty)
     }
 
+    func testWithheldReplySaysWhichCheckFailed() {
+        let source = MeetingExcerpt(kind: .practice, label: "Example", text: "I designed a small proof of concept for 3 teams.")
+        let replies: [(String, MeetingResponses.Rejection)] = [
+            ("I designed it.", .noLabel), ("D1|", .emptyAnswer), ("D1|I did it.|Another response", .secondLabel),
+            ("IDEA|Explain your goal.", .personalIdea), ("D1,D1|I designed it.", .sourceList), ("D2|I designed it.", .unknownSource),
+            ("F1|I designed it.", .unknownSource), ("D1|" + String(repeating: "a", count: 1_501), .tooLong),
+            ("D1|I designed it for 12 teams.", .unsupportedNumber)
+        ]
+        for (reply, reason) in replies {
+            XCTAssertThrowsError(try MeetingResponses.review(reply, facts: [], engine: "ChatGPT", drafts: [source])) {
+                XCTAssertEqual($0 as? MeetingResponses.Rejection, reason)
+            }
+        }
+    }
+
     func testDraftKeepsAdaptedTextButRejectsMissingSourcesAndInventedNumbers() {
         let source = MeetingExcerpt(kind: .practice, label: "Example", text: "I designed a small proof of concept for 3 teams.")
         func parse(_ answer: String) -> MeetingSuggestion? {

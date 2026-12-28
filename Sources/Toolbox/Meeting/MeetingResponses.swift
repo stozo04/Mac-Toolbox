@@ -165,14 +165,25 @@ enum MeetingResponses {
         return .init(text: question, origin: "Assistant · Question to ask")
     }
 
+    /// Which check withheld a reply. Safe to log: it never carries any of the reply's text.
+    enum Rejection: String, Error {
+        case noLabel, emptyAnswer, secondLabel, personalIdea, sourceList, unknownSource, tooLong, unsupportedNumber
+    }
+
     static func parse(_ text: String, facts: [MeetingFact], engine: String, drafts: [MeetingExcerpt] = []) -> MeetingSuggestion? {
+        try? review(text, facts: facts, engine: engine, drafts: drafts)
+    }
+
+    static func review(_ text: String, facts: [MeetingFact], engine: String, drafts: [MeetingExcerpt] = []) throws -> MeetingSuggestion {
         // A disclaimer sometimes follows a restatement of the question. A refusal can only
         // suppress a suggestion. Never recover a positive claim from an untrusted preamble.
         if text.range(of: #"(?i)\b(?:unknown|unsourced)\s*\|"#, options: .regularExpression) != nil {
             return .unverified(engine)
         }
         let parts = text.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard parts.count == 2, !parts[1].isEmpty, !parts[1].contains("|") else { return nil }
+        guard parts.count == 2 else { throw Rejection.noLabel }
+        guard !parts[1].isEmpty else { throw Rejection.emptyAnswer }
+        guard !parts[1].contains("|") else { throw Rejection.secondLabel }
         var prefix = parts[0]
         if prefix.hasPrefix("{"), let entry = try? JSONDecoder().decode([String: String].self, from: Data(prefix.utf8)),
            let id = entry["id"], entry.count == 1 { prefix = id }
@@ -182,21 +193,22 @@ enum MeetingResponses {
         }
         if prefix == "IDEA" {
             let terms = Set(words.split(separator: " ").map(String.init))
-            guard terms.isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "your", "you"]) else { return nil }
+            guard terms.isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "your", "you"]) else { throw Rejection.personalIdea }
             return MeetingSuggestion(text: parts[1], origin: engine + " · Suggested approach")
         }
         if !drafts.isEmpty, prefix.hasPrefix("D") {
             let ids = prefix.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard (1...4).contains(ids.count), Set(ids).count == ids.count else { return nil }
+            guard (1...4).contains(ids.count), Set(ids).count == ids.count else { throw Rejection.sourceList }
             let cited = ids.compactMap { id in drafts.enumerated().first { "D\($0.offset + 1)" == id }?.element }
-            guard cited.count == ids.count, parts[1].count <= 1_500 else { return nil }
+            guard cited.count == ids.count else { throw Rejection.unknownSource }
+            guard parts[1].count <= 1_500 else { throw Rejection.tooLong }
             // A draft is never a reviewed fact. Reject unsupported numeric claims even if it cited a real ID.
             let numbers: (String) -> Set<Substring> = { Set($0.split { !$0.isNumber }) }
-            guard numbers(parts[1]).isSubset(of: numbers(cited.map(\.text).joined(separator: " "))) else { return nil }
+            guard numbers(parts[1]).isSubset(of: numbers(cited.map(\.text).joined(separator: " "))) else { throw Rejection.unsupportedNumber }
             let label = cited.map(\.label).joined(separator: " · ")
             return MeetingSuggestion(text: parts[1], origin: engine + " draft · " + label)
         }
-        guard let fact = facts.enumerated().first(where: { "F\($0.offset + 1)" == prefix })?.element else { return nil }
+        guard let fact = facts.enumerated().first(where: { "F\($0.offset + 1)" == prefix })?.element else { throw Rejection.unknownSource }
         // A model can choose a source, but its generated paraphrase is never treated as evidence.
         return MeetingSuggestion(text: fact.fact, origin: engine + " · Reviewed fact", evidence: fact)
     }
