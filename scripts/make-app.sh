@@ -105,6 +105,13 @@ sign "$APP/Contents/Resources/ffprobe"
 for lib in "$APP"/Contents/Frameworks/*.dylib; do sign "$lib"; done
 sign --entitlements "$ROOT/scripts/app.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"
+# A usage description alone won't let a hardened app request Calendar access.
+# Check the actual signature in both the local preview and the packaged app.
+if [[ "$(codesign --display --entitlements - --xml "$APP" | plutil -extract 'com\.apple\.security\.personal-information\.calendars' raw -)" != true ]] ||
+   [[ -z "$(plutil -extract NSCalendarsFullAccessUsageDescription raw "$APP/Contents/Info.plist")" ]]; then
+  echo "The signed Toolbox app is missing Calendar access or its usage description." >&2
+  exit 1
+fi
 
 if [[ "$configuration" == debug ]]; then
   echo "Signed development app: $APP"

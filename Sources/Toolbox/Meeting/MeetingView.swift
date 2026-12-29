@@ -150,7 +150,7 @@ struct MeetingHeading: View {
             HStack(spacing: 1) {
                 ForEach(MeetingTab.allCases) { tab in
                     Button {
-                        model.tab = tab
+                        model.selectTab(tab)
                     } label: {
                         HStack(spacing: 6) {
                             if !small { Image(systemName: tab.symbol) }
@@ -271,7 +271,7 @@ struct MeetingFooter: View {
                 } else { MeetingEndButton() }
             } else if model.finished {
                 Button("New meeting") { model.newMeeting() }.buttonStyle(.borderedProminent)
-                    .disabled(model.library.critical || model.library.recovering)
+                    .disabled(!model.canStartDraft)
             } else {
                 Button { model.start() } label: { Label("Start transcription", systemImage: "waveform") }
                     .buttonStyle(.borderedProminent).disabled(!model.ready)

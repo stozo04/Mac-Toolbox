@@ -50,6 +50,11 @@ enum ReleaseNotes {
             .init(kind: .fixed, text: "Meeting Assistant keeps filtered introductions out of shortened requests and discards answers when the introduction changes."),
             .init(kind: .fixed, text: "An earlier version of a sentence is less likely to delay a revised request or hide a correction while you speak.")
         ]),
+        Release(version: "0.27.1", date: "2026-12-29", changes: [
+            .init(kind: .fixed, text: "Meeting can ask macOS for Calendar access and show events from a calendar you choose."),
+            .init(kind: .improved, text: "Choose a calendar synced to your Mac or open Internet Accounts to set up Google. Importing a Google client file is now an advanced option."),
+            .init(kind: .improved, text: "Click Current after a saved meeting to prepare the next one. You can still review the transcript and notes in History.")
+        ]),
         Release(version: "0.27.0", date: "2026-12-28", changes: [
             .init(kind: .new, text: "After you approve sharing, Meeting Assistant follows both sides of a call and can offer private corrections, reminders and follow-up questions while you speak."),
             .init(kind: .improved, text: "Meeting Assistant can recall earlier decisions and keep a short cue beside your pinned answer."),

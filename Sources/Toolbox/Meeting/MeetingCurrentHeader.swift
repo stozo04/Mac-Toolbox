@@ -1,5 +1,19 @@
 import SwiftUI
 
+extension MeetingModel {
+    var canStartDraft: Bool {
+        !running && !noteMaker.busy && sheet == nil && !library.editingSaved && !library.critical && !library.recovering &&
+            (library.record == nil || (library.saved && library.record?.isUnfinished == false))
+    }
+
+    /// The transcript stays open after Stop. A deliberate return through the tab
+    /// starts a fresh draft only after the recording and its notes are safe.
+    func selectTab(_ destination: MeetingTab) {
+        if destination == .current, finished, canStartDraft { newMeeting() }
+        else { tab = destination }
+    }
+}
+
 struct MeetingCurrentView: View {
     @Environment(MeetingModel.self) private var model
     let small: Bool
@@ -150,7 +164,7 @@ private struct MeetingEventStrip: View {
                     Button {
                         model.tab = .calendar
                     } label: {
-                        Label("Choose a calendar event", systemImage: "calendar").foregroundStyle(Theme.info)
+                        Label(calendarAction, systemImage: "calendar").foregroundStyle(Theme.info)
                     }.buttonStyle(.plain)
                 }
                 MeetingTitle(small: small)
@@ -181,6 +195,11 @@ private struct MeetingEventStrip: View {
             }
         }
         .padding(.horizontal, small ? 12 : 16).padding(.vertical, small ? 10 : 14).cardBackground(corner: 16)
+    }
+
+    private var calendarAction: String {
+        if model.library.settings.calendarID == nil { return "Connect a calendar" }
+        return model.calendar.error == nil ? "Choose a calendar event" : "Check calendar access"
     }
 
     private var dateTile: some View {

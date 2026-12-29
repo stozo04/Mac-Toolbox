@@ -62,6 +62,10 @@ struct MeetingHistoryView: View {
                     HStack {
                         MeetingSavedTitle(item: item).id(item.id)
                         Spacer()
+                        if model.finished, model.library.record?.id == item.id {
+                            Button("Review") { model.tab = .current }
+                                .help("Return to this transcript to edit speakers or generate notes")
+                        }
                         MeetingTrashButton(item: item)
                         RevealButton {
                             NSWorkspace.shared.activateFileViewerSelecting([library.folder.appendingPathComponent(item.id + ".json")])
