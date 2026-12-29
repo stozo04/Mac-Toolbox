@@ -3,6 +3,25 @@ import XCTest
 @testable import Toolbox
 
 final class MeetingLayoutTests: XCTestCase {
+    @MainActor func testCalendarSetupAndConnectedCalendarFitBothWindowSizes() async throws {
+        let synced = MeetingCalendarTests.Synced()
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        model.selectTab(.calendar)
+        await model.calendar.loadChoices()
+        for connected in [false, true] {
+            if connected {
+                synced.items = [MeetingInvite(id: "one", title: "Acorn engineering interview", start: .now, end: Date().addingTimeInterval(1_800),
+                                               guests: ["Robin", "Taylor"], organizer: "Robin", place: "Phone")]
+                await model.chooseCalendar("work")
+            }
+            let title = connected ? "Calendar-events" : "Calendar-connect"
+            try render(model, dark: true, size: CGSize(width: 1_200, height: 760), name: title)
+            try render(model, dark: false, size: CGSize(width: 900, height: 600), name: title)
+        }
+        await model.library.flush()
+    }
+
     @MainActor func testCurrentFitsSmallAndDefaultWindowsWithAndWithoutInvite() async throws {
         let model = MeetingModel(files: try meetingFiles())
         await model.open(registerQuit: false)

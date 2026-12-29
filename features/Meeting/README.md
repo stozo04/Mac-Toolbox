@@ -28,6 +28,8 @@ Use the blue pencil beside the title to edit it before, during or after a call. 
 
 **Pause** releases the audio inputs and stops the elapsed timer. **Resume** continues the same meeting. Speaker numbering starts a new group after a pause because the speaker model restarts. You can assign the same name again. Practice audio continues from the last position in the original file. **End Meeting** saves the text and leaves it open for review. Use the back arrow to open History. The options menu opens Compact, Metrics or Meeting Settings.
 
+After the save, click **Current** to prepare the next meeting, or **Calendar → Use this meeting** to start a draft with the selected invitation. Neither action starts capture. **Current** returns to the existing session while recording, paused, generating notes or waiting for a save. It also keeps an existing draft. **History** keeps the finished transcript, typed notes and generated notes.
+
 **Generate Notes** opens a review of the finalized transcript so far, including elapsed times and speaker labels. **Share & Generate Notes** sends exactly that snapshot to the selected ChatGPT account once. Review it again for every new request, including retries. Obtain everyone’s permission first. Generated notes save separately from typed notes. If speech or names change, Toolbox marks the earlier summary. Canceling or losing the connection preserves the last completed version.
 
 ## Before a meeting
@@ -38,7 +40,15 @@ NVIDIA keeps its own capitalization, punctuation and word boundaries. It include
 
 The orange **Warm Up** button is optional for NVIDIA. Use it before an interview to load the engine ahead of time. Otherwise it loads when you start. Settings shows the date, local time and duration of the last successful manual warm-up. A previous time does not imply that a model is still in memory. **Ready** means the current model is waiting for the next session. Audio checks do not use it. After use, a restart or a change to the speech engine or speaker labeling, the button becomes available again. Resume loads the engine automatically.
 
-**Calendar** can fill the title and guest list from a single event in progress or starting in the next ten minutes. Edit the title to keep it when the calendar refreshes. **Sources** lets you review personal context. **History** searches titles, transcripts and notes.
+**Sources** lets you review personal context. **History** searches titles, transcripts and notes.
+
+## Choose a calendar
+
+1. In **Calendar**, click **Choose a synced calendar…** if Apple Calendar already shows your events. If you need to [set up Google Calendar](https://support.google.com/calendar/answer/99358?hl=en), click **Open Internet Accounts…**, add the Google account and enable Calendars. Return to Toolbox to choose the calendar.
+2. Approve the macOS prompt if you want to read events. [EventKit requires full access to read events](https://developer.apple.com/documentation/eventkit/accessing-the-event-store). Toolbox lists calendar names, then reads events from the one you select. It makes no changes to your calendars. If you previously declined, use **Open Calendar Privacy…** and try again.
+3. Choose a calendar to see the [next 48 hours](../../images/Meeting/Calendar.png). **Fill in the next meeting** suggests a single event in progress or starting within ten minutes. It skips invitations already finished in this app session. You can still select those events manually. Edit a draft title to keep it when the calendar refreshes.
+
+**Advanced · Google OAuth → Import client JSON…** opens a file picker specifically for your own Google desktop OAuth client. This optional path signs in directly for read-only access to primary calendar events. It is separate from macOS Calendar access.
 
 ## Choose what the Assistant can use
 

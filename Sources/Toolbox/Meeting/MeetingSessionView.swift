@@ -41,7 +41,7 @@ struct MeetingSessionView: View {
                 MeetingGenerateButton()
                 if model.finished {
                     Button("New Meeting") { model.newMeeting() }
-                        .disabled(model.library.blocked || !model.library.saved || model.noteMaker.busy)
+                        .disabled(model.library.blocked || !model.canStartDraft)
                 } else {
                     MeetingPauseButton()
                     MeetingEndButton()
