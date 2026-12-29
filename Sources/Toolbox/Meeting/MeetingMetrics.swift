@@ -11,6 +11,7 @@ struct MeetingMetrics: Sendable {
     enum Stage: String, CaseIterable {
         case documents, preparation, capture, draft, preview, endpoint, transcription, speaker, matching, practiceImport, references, referenceEndToEnd
         case localOpening, localCompletion, localEndToEnd, cloudEndToEnd, cloudFinished, modelLoad, audioQueue, startup
+        case liveFirstDelta, liveAfterDelta
         case local, headers, firstText, opening, completion, saving, calendar, auth, resume, notes
     }
 
@@ -46,6 +47,7 @@ struct MeetingMetrics: Sendable {
                                userInfo: [NSLocalizedDescriptionKey: "Meeting operation failed"])
         var details = Log.details(redacted)
         if let audio { details["audio_step"] = audio.operation.rawValue }
+        if let issue = failure?.reply { details["response_issue"] = issue.rawValue }
         return details
     }
 
@@ -66,6 +68,8 @@ final class MeetingPerformance {
     private(set) var cancelled = 0
     private(set) var dropped = 0
     private(set) var lostPreviews = 0
+    private(set) var liveAnswers = (under800: 0, timed: 0)
+    private(set) var processing = MeetingProcessingCounts()
     private var lastWarning = [MeetingMetrics.Stage: Double]()
     private var lastSummary = MeetingMetrics.now
 
@@ -75,8 +79,30 @@ final class MeetingPerformance {
         cancelled = 0
         dropped = 0
         lostPreviews = 0
+        liveAnswers = (0, 0)
+        clearProcessing()
         lastWarning = [:]
         lastSummary = MeetingMetrics.now
+    }
+
+    // A live run has no grading key. Count only accepted answers with a
+    // speech-end estimate, separately from practice, silent checks and cues.
+    func recordLiveAnswer(_ duration: Int) {
+        guard duration >= 0 else { return }
+        liveAnswers.timed += 1
+        if duration < 800 { liveAnswers.under800 += 1 }
+    }
+
+    func clearProcessing() {
+        processing = MeetingProcessingCounts()
+    }
+
+    func recordProcessing(_ tier: MeetingStream.Processing, fastRequested: Bool, request: Int) {
+        processing.record(tier, fastRequested: fastRequested)
+        if fastRequested {
+            metrics.event("Completed a live Fast mode request", ["request": request, "fast": tier == .fast ? 1 : 0,
+                "standard": tier == .standard ? 1 : 0, "unreported": tier == .unreported ? 1 : 0], stage: .completion)
+        }
     }
 
     func record(_ stage: MeetingMetrics.Stage, _ duration: Int, warnAbove: Int? = nil) {
@@ -129,16 +155,21 @@ final class MeetingPerformance {
 }
 
 struct MeetingFailure: LocalizedError, Equatable {
+    enum Reply: String { case failed, incomplete, empty, interrupted, malformed }
     enum Capture: Int {
         case other, micPermission, micUnavailable, micConfiguration, micStart, micDisconnected, micInterrupted, audioFormat, displayUnavailable
         case systemPermission, systemStart, systemOverrun, systemTimeout
     }
     let message: String
     let httpStatus: Int?
+    let reply: Reply?
+    static func requiresReview(_ status: Int) -> Bool { [401, 403, 429, 503].contains(status) }
+    var requiresReview: Bool { httpStatus.map(Self.requiresReview) ?? false }
     let diagnosticCode: Int
-    init(_ message: String, httpStatus: Int? = nil, capture: Capture = .other) {
+    init(_ message: String, httpStatus: Int? = nil, capture: Capture = .other, reply: Reply? = nil) {
         self.message = message
         self.httpStatus = httpStatus
+        self.reply = reply
         diagnosticCode = capture.rawValue
     }
     var errorDescription: String? { message }

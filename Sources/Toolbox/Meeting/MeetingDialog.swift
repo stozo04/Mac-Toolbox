@@ -148,6 +148,17 @@ struct MeetingDialog: View {
                 Text("Run " + report.metrics.run).font(.callout.monospaced()).foregroundStyle(.secondary)
             }
             Text("Times are in milliseconds. Median and 95th percentile cover the latest 256 samples per stage. Worst covers the entire run.").meetingHint()
+            if report.processing.total > 0 {
+                Text("Live checks  ·  \(report.processing.summary)").font(.callout.weight(.medium)).monospacedDigit()
+                    .help("ChatGPT’s reported speed for completed checks, including silent decisions. Fast requested for \(report.processing.requested) of \(report.processing.total).")
+            }
+            if report.liveAnswers.timed > 0 {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(report.liveAnswers.under800) of \(report.liveAnswers.timed) live answers ready in under 800 ms")
+                        .font(.callout.weight(.semibold)).monospacedDigit()
+                    Text("Timing at delivery for answers with a speech-end estimate. Evals grades separate test calls.").meetingHint()
+                }
+            }
             ScrollView {
                 Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
                     GridRow {
@@ -174,10 +185,10 @@ struct MeetingDialog: View {
                 if report.stats.isEmpty {
                     Text("Ask a question or start a meeting to collect timings.").foregroundStyle(.secondary).padding(.vertical, 34)
                 }
-            }.frame(height: report.stats.isEmpty ? 130 : 278)
+            }.frame(height: (report.stats.isEmpty ? 130 : report.liveAnswers.timed > 0 ? 212 : 278) - (report.processing.total > 0 ? 28 : 0))
             Text("Frames dropped  \(report.dropped)   ·   Replies cancelled  \(report.cancelled)   ·   Questions held back  \(model.coach.withheld)")
                 .font(.callout).monospacedDigit()
-            Text("A usable opening is a prepared cue or six words. Speech timing uses estimated voice activity on NVIDIA. Logs contain durations and counts, never meeting text.").meetingHint()
+            Text("We time six stable words or a shorter complete answer before drawing. NVIDIA estimates speech end. Logs contain durations and counts, never meeting text.").meetingHint()
         }
     }
 
@@ -269,6 +280,8 @@ extension MeetingMetrics.Stage {
         case .completion: "ChatGPT response received"
         case .cloudEndToEnd: "Speech end to ChatGPT opening"
         case .cloudFinished: "Speech end to complete guidance"
+        case .liveFirstDelta: "Live request to first response text"
+        case .liveAfterDelta: "First response text to live opening"
         case .saving: "Save and verify"
         case .calendar: "Calendar operation"
         }

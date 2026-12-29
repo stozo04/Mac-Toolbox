@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import Toolbox
 
@@ -12,6 +13,30 @@ extension XCTestCase {
 }
 
 final class MeetingStorageTests: XCTestCase {
+    @MainActor func testChangingTheMeetingFolderKeepsNewerSettings() async throws {
+        let files = try meetingFiles()
+        let library = MeetingLibrary(files, performance: MeetingPerformance())
+        await library.open()
+        let next = files.root.appendingPathComponent("next", isDirectory: true)
+        try MeetingFiles.create(next)
+        library.settings.fastOptIn = .init(accountID: "alpha", models: ["demo"])
+        withObservationTracking {
+            _ = library.busy
+        } onChange: {
+            Task { @MainActor in
+                XCTAssertTrue(library.busy)
+                library.settings.fastOptIn = nil
+                library.settings.requireName = true
+            }
+        }
+        await library.changeFolder(next)
+        XCTAssertTrue(library.settings.requireName == true)
+        XCTAssertNil(library.settings.fastOptIn)
+        let saved = try files.read("settings.json", fallback: MeetingSettings())
+        XCTAssertEqual(saved.folder, next.path)
+        XCTAssertEqual(saved, library.settings)
+    }
+
     @MainActor func testTitleSurvivesLivePauseFinishAndRenameWithSpeakerTranscriptNotesAndMembership() async throws {
         let files = try meetingFiles()
         let model = MeetingModel(files: files)

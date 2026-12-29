@@ -419,7 +419,8 @@ actor MeetingArchive {
     }
 
     @discardableResult
-    func change(to directory: URL, persisting settings: MeetingSettings? = nil, copyExisting: Bool = true) throws -> MeetingFolderID {
+    func change(to directory: URL, copyExisting: Bool = true,
+                persist: @MainActor @Sendable (MeetingFolderID) throws -> Void = { _ in }) async throws -> MeetingFolderID {
         guard try pending().isEmpty else { throw MeetingFailure("Resolve local recovery before changing folders.") }
         let cleaned = directory.resolvingSymlinksInPath().standardizedFileURL
         guard cleaned != files.root.resolvingSymlinksInPath().standardizedFileURL,
@@ -444,11 +445,7 @@ actor MeetingArchive {
             try MeetingFiles.write(data, to: file, replacing: false)
             guard try MeetingFiles.data(at: file) == data else { throw MeetingFailure("Couldn’t verify the new meeting folder.") }
         }
-        if var settings {
-            settings.folder = directory.path
-            settings.folderID = identity
-            try files.store(settings, in: "settings.json")
-        }
+        try await persist(identity)
         folder = directory
         folderID = identity
         if !copyExisting { fingerprints.removeAll() }

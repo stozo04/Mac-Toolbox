@@ -123,13 +123,28 @@ struct MeetingReferenceIndex: Sendable {
     /// A short preface can precede a complete question. Reject reported, withdrawn and
     /// redirected speech. The caller still checks the track, speaker, consent and invitees.
     static func afterIntroduction(_ question: String, name: String = "", strict: Bool = false) -> String? {
+        splitIntroduction(question, name: name, strict: strict)?.request
+    }
+
+    static func splitIntroduction(_ question: String, name: String, strict: Bool = false, previousRequest: String? = nil) -> (lead: String, request: String)? {
         let words = question.split(whereSeparator: \.isWhitespace)
         let blocked: Set<Substring> = ["do", "don", "not", "no", "never", "ignore", "skip", "instead", "ask", "asked", "said", "says",
                                        "heard", "told", "quote", "read", "would", "example", "she", "he", "they", "someone", "anyone", "if", "everyone"]
         let recipient = MeetingTopic.normalized(name).split(separator: " ").first
         let courtesy: Set<Substring> = ["perfect", "great", "thanks", "first", "next", "now", "alright", "ok", "okay", "so", "question"]
         let framing = courtesy.union(["our", "my", "the", "hr", "interview", "round", "quick", "one", "lets", "let", "s", "start", "with"])
-        for i in words.indices.prefix(7) where i > 0 {
+        // The ordinary search looks for a short preface. Words inserted
+        // before a previously recognized request can move it beyond that
+        // window. Recheck the same opening wherever it moved in the row.
+        let opening = previousRequest?.split(maxSplits: 1, whereSeparator: \.isWhitespace).first
+        let greetings = words.prefix { word in
+            (word.last == "," || word.last == ".") && courtesy.contains(Substring(MeetingTopic.normalized(String(word))))
+        }.count
+        for i in words.indices.dropFirst() {
+            if i >= 7 {
+                guard let opening else { break }
+                guard words[i].lowercased() == opening else { continue }
+            }
             let candidate = words[i...].joined(separator: " ")
             let key = Self.key(candidate)
             let prompts = ["tell me about ", "tell us about ", "walk me through ", "describe a ", "give me an example "]
@@ -139,7 +154,10 @@ struct MeetingReferenceIndex: Sendable {
             if i == 1 && !tokens.allSatisfy({ courtesy.contains($0) || $0 == recipient }) { continue }
             guard !tokens.isEmpty, blocked.isDisjoint(with: tokens), !strict || tokens.allSatisfy(framing.contains),
                   !prefix.contains(where: { $0.isNumber || "\"“”".contains($0) }) else { return nil }
-            return candidate
+            // Compare the substantive condition across revisions. Restoring
+            // "Okay," before it cannot justify another request by itself.
+            let lead = greetings > 0 && greetings < i ? words[greetings..<i].joined(separator: " ") : prefix
+            return (lead, candidate)
         }
         return nil
     }

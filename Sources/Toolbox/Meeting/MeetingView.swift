@@ -5,9 +5,8 @@ struct MeetingView: View {
     @Environment(MeetingModel.self) private var model
     @Environment(AppState.self) private var state
     @Environment(\.scenePhase) private var scene
-    var evaluationPage = MeetingEvalsView.Page.calls
-
     var body: some View {
+        @Bindable var model = model
         GeometryReader { proxy in
             let small = proxy.size.height < 585 || proxy.size.width < 1_010
             VStack(alignment: .leading, spacing: small ? 9 : 14) {
@@ -20,7 +19,7 @@ struct MeetingView: View {
                 case .calendar: MeetingCalendarView()
                 case .history: MeetingHistoryView()
                 case .sources: MeetingSourcesView()
-                case .evals: MeetingEvalsView(page: evaluationPage)
+                case .evals: MeetingEvalsView(page: $model.evaluationPage)
                 case .settings: MeetingSettingsView()
                 }
                 if model.running && model.tab != .current { MeetingFooter(small: small) }
@@ -52,6 +51,9 @@ struct MeetingView: View {
         .onChange(of: model.library.settings.microphoneID) { _, _ in model.resetMicrophoneCheck() }
         .onChange(of: model.library.settings.nvidia) { _, _ in model.clearWarmup() }
         .onChange(of: model.library.settings.labelSpeakers) { _, _ in model.clearWarmup() }
+        .onChange(of: model.library.settings.system) { _, _ in
+            if model.library.settings.labelSpeakers { model.clearWarmup() }
+        }
         .quitClosableSheet(isPresented: Binding(get: { model.sheet != nil }, set: { if !$0 { model.sheet = nil; model.library.preview = nil } })) {
             MeetingDialog().environment(model).environment(state)
         }

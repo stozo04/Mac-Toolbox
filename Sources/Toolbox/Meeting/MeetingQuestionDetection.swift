@@ -1,5 +1,100 @@
 import Foundation
 
+/// Local routing protects the recipient and sets priority. A statement, an
+/// implied request and speech on the microphone can all reach the same model.
+struct MeetingAudience {
+    let name: String
+    let guests: [String]
+    let requireName: Bool
+
+    init(name: String, invite: MeetingInvite?, names: [String: String], requireName: Bool, sharedMicrophone: Bool = false) {
+        let fallback = sharedMicrophone ? "" : names["mic"] ?? ""
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : name
+        self.requireName = requireName
+        let invited = invite?.guests ?? []
+        let labels = names.compactMap { $0.key == "mic" ? nil : $0.value }
+        guard sharedMicrophone, !labels.isEmpty else { guests = invited + labels; return }
+
+        // A display correction can name the listener on any number of lines.
+        // Only exact local matches are redundant. Keep actual invitees and
+        // different full names even when their first names match the listener.
+        var known = Set(invited.map(MeetingTopic.normalized))
+        known.insert(MeetingTopic.normalized(self.name))
+        guests = invited + labels.filter { known.insert(MeetingTopic.normalized($0)).inserted }
+    }
+
+    func eligible(_ speech: MeetingSpokenTurn, previous: MeetingCallerProgress? = nil) -> MeetingSpokenTurn? {
+        let turn = speech.turn
+        guard turn.overlap != true, !turn.isShortReply else { return nil }
+        if speech.role == .user { return speech }
+        let recipient = MeetingQuestion.recipient(turn.text, name: name, others: guests)
+        guard recipient.allows(requireName: requireName),
+              !MeetingQuestion.handsOff(turn.text, normalized: speech.key) else { return nil }
+        let text = MeetingQuestion.substantivePart(turn.text, name: name)
+        guard !text.isEmpty else { return nil }
+        var result = speech
+        if speech.role == .caller { result.recipient = signal(for: recipient) }
+        result.turn.text = text
+        // A punctuation change in the same row must not restore a private
+        // introduction or drop the request that follows it.
+        let request = previous?.protectedRequest(for: turn.id)
+        if let split = MeetingReferenceIndex.splitIntroduction(text, name: name, previousRequest: request),
+           split.lead.hasSuffix(".") || request != nil {
+            // Compare the omitted words locally. They can carry a condition
+            // that changes even when the shareable request sounds identical.
+            let introduction = MeetingQuestion.substantivePart(split.lead, name: name)
+            if !introduction.isEmpty {
+                let lead = MeetingSpokenTurn.wording(introduction)
+                guard previous?.extendsIntroduction(lead, on: turn.id) != true else { return nil }
+                result.localIntroduction = lead
+            }
+            result.turn.text = split.request
+        }
+        if result.turn.text != turn.text { result.localRoutingText = turn.text }
+        return result
+    }
+
+    // Keep calendar details and local speaker names out of the request.
+    // An unaddressed panel question can still be a clear follow-up.
+    func signal(for recipient: MeetingQuestion.Recipient) -> MeetingSpokenTurn.Recipient? {
+        if recipient == .listener { return .listener }
+        return guests.count > 1 ? .unconfirmed : nil
+    }
+
+    /// The name preference governs questions. Preserve approved statements
+    /// for later reference even when they should not trigger a personal reply.
+    func contextOnly(_ speech: MeetingSpokenTurn) -> Bool {
+        let text = speech.turn.text
+        return requireName && speech.role != .user && speech.turn.overlap != true && !speech.turn.isShortReply
+            && MeetingQuestion.recipient(text, name: name, others: guests) != .other
+            && !MeetingQuestion.handsOff(text, normalized: speech.key)
+            && isStatement(text)
+    }
+
+    private func isStatement(_ text: String) -> Bool {
+        MeetingQuestion.route(text, name: name, others: guests, group: false, remote: true, overlap: false) == .skip
+    }
+
+    /// A name change only affects speech containing a possible first name.
+    /// Keep every word for this test, including short names omitted by search.
+    var firstNames: Set<Substring> {
+        Set(([name] + guests).compactMap { MeetingTopic.normalized($0).split(separator: " ").first })
+    }
+
+    func keepsAsContext(_ text: String) -> Bool {
+        switch MeetingQuestion.recipient(text, name: name, others: guests) {
+        case .other: false
+        case .listener: true
+        case .unnamed: !requireName || isStatement(text)
+        }
+    }
+
+    func directed(_ speech: MeetingSpokenTurn) -> Bool {
+        speech.role != .user && MeetingQuestion.route(speech.turn.text, name: name, others: guests,
+                                                      group: requireName, remote: true, overlap: false) != .skip
+    }
+}
+
 extension MeetingQuestion {
     // Determine whether a reply is needed independently of the practice library.
     static func route(_ question: String, name: String, others: [String], group: Bool, remote: Bool, overlap: Bool) -> Route {

@@ -1,11 +1,13 @@
 import SwiftUI
 
-struct MeetingEvalsView: View {
+extension MeetingEvaluation {
     enum Page: String, CaseIterable {
-        case calls = "Live calls", corrections = "Corrections", models = "Models", speech = "Speech", method = "How to test"
-        var export: String {
+        case interview = "Interview", fast = "Fast mode", calls = "Live calls", corrections = "Corrections", models = "Models", speech = "Speech", method = "How to test"
+        func export(calls version: MeetingEvaluation.ReplayVersion = .after) -> String {
             switch self {
-            case .calls: MeetingEvaluation.callCSV
+            case .interview: MeetingEvaluation.interviewCSV
+            case .fast: MeetingEvaluation.fastCSV
+            case .calls: MeetingEvaluation.callCSV(version)
             case .corrections: MeetingEvaluation.correctionCSV
             case .models: MeetingEvaluation.modelCSV
             case .speech: MeetingEvaluation.speechCSV
@@ -13,30 +15,42 @@ struct MeetingEvalsView: View {
             }
         }
     }
+}
 
-    @State private var page: Page
+struct MeetingEvalsView: View {
+    typealias Page = MeetingEvaluation.Page
+    @Binding var page: Page
+    @State private var callVersion = MeetingEvaluation.ReplayVersion.after
 
-    init(page: Page = .calls) {
-        _page = State(initialValue: page)
+    private var reportDate: String {
+        switch page {
+        case .models, .speech: "Dec 23, 2026"
+        case .fast: "Dec 29, 2026"
+        case .corrections: "Dec 28, 2026"
+        case .calls: callVersion == .before ? "Dec 28, 2026" : "Dec 29, 2026"
+        case .interview, .method: "Dec 28–29, 2026"
+        }
     }
 
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
                 ToolboxTabs(title: "Evaluation view", selection: $page, choices: Page.allCases, height: 26) { Text($0.rawValue) }
-                    .frame(width: 490)
-                Spacer()
-                let earlier = page == .models || page == .speech
+                    .frame(width: 660)
+                Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
-                    Text(earlier ? "Dec 23, 2026  ·  Offline report" : "Dec 28, 2026  ·  Offline report")
-                    Text(earlier ? "Dec 23, 2026" : "Dec 28, 2026")
+                    Text("\(reportDate)  ·  Offline report")
+                    Text(reportDate)
+                    Image(systemName: "info.circle").help("\(reportDate)  ·  Offline report")
                 }.font(.callout).foregroundStyle(.secondary)
-                MeetingEvalCopy(page: page).id(page)
+                MeetingEvalCopy(page: page, callVersion: callVersion).id(page).id(callVersion).fixedSize()
             }
             ScrollView {
                 Group {
                     switch page {
-                    case .calls: MeetingCallResults()
+                    case .interview: MeetingInterviewResults()
+                    case .fast: MeetingFastResults()
+                    case .calls: MeetingCallResults(version: $callVersion)
                     case .corrections: MeetingCorrectionResults()
                     case .models: MeetingModelResults()
                     case .speech: MeetingSpeechResults()
@@ -52,13 +66,24 @@ struct MeetingEvalsView: View {
 
 private struct MeetingEvalCopy: View {
     let page: MeetingEvalsView.Page
+    let callVersion: MeetingEvaluation.ReplayVersion
     @State private var copied: Bool?
+
+    private var copyHelp: String {
+        switch page {
+        case .interview: "Copy CSV for all versions and topics, including missed questions"
+        case .fast: "Copy both runs for every setting, including grades, opening times and reported processing speeds"
+        case .calls: "Copy CSV for the selected version, including missed questions"
+        case .method: "Copy the method and fictional practice questions"
+        case .corrections, .models, .speech: "Copy this table’s anonymous measurements in milliseconds"
+        }
+    }
 
     var body: some View {
         Button {
             let board = NSPasteboard.general
             board.clearContents()
-            copied = board.setString(page.export, forType: .string)
+            copied = board.setString(page.export(calls: callVersion), forType: .string)
         } label: {
             if let copied {
                 Label(copied ? "Copied" : "Copy failed", systemImage: copied ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -67,7 +92,8 @@ private struct MeetingEvalCopy: View {
                 Label(page == .method ? "Copy guide" : "Copy CSV", systemImage: "doc.on.doc")
             }
         }
-        .help(page == .method ? "Copy the method and fictional practice questions" : "Copy this table’s anonymous measurements in milliseconds")
+        .help(copyHelp)
+        .accessibilityHint(copyHelp)
         .task(id: copied) {
             guard copied != nil else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -363,7 +389,11 @@ private struct MeetingTestGuide: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             MeetingPanel {
-                MeetingLabel("Live calls · December 28", "timer")
+                MeetingLabel("Senior AI Engineer interview", "person.wave.2")
+                Text(MeetingEvaluation.interviewMethod).fixedSize(horizontal: false, vertical: true)
+            }
+            MeetingPanel {
+                MeetingLabel("Live calls · December 28–29", "timer")
                 Text(MeetingEvaluation.liveMethod).fixedSize(horizontal: false, vertical: true)
             }
             MeetingPanel {

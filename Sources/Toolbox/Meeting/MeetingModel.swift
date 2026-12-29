@@ -16,6 +16,7 @@ final class MeetingModel {
     let plan: MeetingOpenAI
     let warmup = MeetingWarmup()
     var tab = MeetingTab.current
+    var evaluationPage = MeetingEvaluation.Page.interview
     var notice: MeetingIssue?
     private var practiceMode: MeetingMode = .local
     var sheet: MeetingSheet? {
@@ -49,6 +50,7 @@ final class MeetingModel {
         let account: String?
         let model: String
         let effort: MeetingEffort?
+        let fastTier: MeetingFastTier?
         let shared: Set<UUID>
         let context: MeetingContext
         let prep: MeetingPrep
@@ -62,7 +64,7 @@ final class MeetingModel {
         // the older meetings offered for review.
         let online = coach.mode.onlineEnabled
         return .init(mode: coach.mode, account: online ? plan.account?.id : nil, model: online ? plan.selected : "",
-                     effort: online ? plan.liveEffort : nil, shared: coach.shared,
+                     effort: online ? plan.liveEffort : nil, fastTier: online ? plan.liveTier : nil, shared: coach.shared,
                      context: coach.context, prep: coach.prep, references: references.revision, facts: sources.revision, groups: library.historyRevision)
     }
     private var startApproval: AssistantApproval?
@@ -75,8 +77,6 @@ final class MeetingModel {
               !review.reading, !shareSources || !review.tooLarge else { return false }
         return true
     }
-
-    var groupLocked: Bool { running && !library.currentContext.name.isEmpty }
 
     func offerSources(_ group: MeetingContext) {
         guard sheet == .startAssistant || sheet == .consent, !groupLocked || library.currentContext == group else { return }
@@ -144,7 +144,6 @@ final class MeetingModel {
     var running: Bool { phase != .idle }
     var finished: Bool { !running && library.record != nil }
     var ready: Bool { !running && !warming && !library.blocked && assets.step == nil && !finished && connectingCalendar == nil }
-    var cards: [MeetingCard] { coach.context.kind == .interview ? MeetingCard.prepared(for: coach.prep, facts: activeFacts) : [] }
     var input: String { practice ? "Practice audio" : library.settings.input }
     var status: String {
         switch phase {
@@ -180,6 +179,7 @@ final class MeetingModel {
         if !opened {
             opened = true
             library.onFailure = { [weak self] in self?.stop() }
+            library.onAudienceChange = { [weak self] in self?.audienceChanged() }
             library.onHistoryChange = { [weak self] in self?.coach.changedSources() }
             if registerQuit {
                 QuitPreparation.shared.add(patience: .seconds(15), mayQuitUnfinished: { false }) { [weak self] in
@@ -338,7 +338,10 @@ final class MeetingModel {
             defer { performance.record(.auth, MeetingMetrics.elapsed(before)) }
             do {
                 if disconnect, let account {
-                    try await plan.disconnect(account) { library.settings.forgetChatPreferences() }
+                    try await plan.disconnect(account) {
+                        library.settings.forgetChatPreferences()
+                        performance.clearProcessing()
+                    }
                     performance.metrics.event("Disconnected ChatGPT", stage: .auth)
                 } else {
                     try await plan.connect(account, interactive: !automatic)
@@ -363,10 +366,11 @@ final class MeetingModel {
         warming = true
         let before = MeetingMetrics.now
         let detect = library.settings.labelSpeakers
+        let remote = library.settings.system
         warmTask = Task {
             defer { warming = false; warmTask = nil }
             do {
-                try await warmup.load(folder: library.files.speech, speakers: detect)
+                try await warmup.load(folder: library.files.speech, speakers: detect, remote: remote)
                 try Task.checkCancellation()
                 warm = true
                 let duration = MeetingMetrics.elapsed(before)

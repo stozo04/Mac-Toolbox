@@ -10,9 +10,9 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak(question, at: 1, end: 3, speaker: nil, revised: true)
         try await waitUntil("Apple answer") { model.coach.online?.pending == false }
         speak(question, at: 5, end: 28.35)
-        try await waitUntil("normal NVIDIA answer") { model.coach.pin?.offset == 5 }
+        try await waitUntil("normal NVIDIA answer") { model.coach.pin?.offset == 5 && model.coach.online?.pending == false }
         speak(question, at: 30, end: 54, cut: true)
-        try await waitUntil("cut without a later final") { model.coach.pin?.offset == 30 }
+        try await waitUntil("cut without a later final") { model.coach.pin?.offset == 30 && model.coach.online?.pending == false }
         XCTAssertEqual(requests.sent.map(\.utterance), Array(repeating: question, count: 3))
         XCTAssertEqual(model.coach.online?.text, answer)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 3)
@@ -113,11 +113,11 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         requests.respond = { [answer] _ in "IDEA|" + answer }
         speak("Yeah.", at: 26, speaker: 2)
         speak(question, at: 1, end: 25, cut: true)
-        try await waitUntil("earlier question survives late final") { model.coach.pin?.offset == 1 }
+        try await waitUntil("earlier question survives late final") { model.coach.pin?.offset == 1 && model.coach.online?.pending == false }
         speak("What is the new budget?", at: 29, end: 53, cut: true)
         feed.continuation.yield(.speech(.system, .continuing))
         speak("unconfirmed noise", at: 53, cut: true, speaker: nil, draft: true)
-        try await waitUntil("the empty decoder result still ends speech") { model.coach.pin?.offset == 29 }
+        try await waitUntil("the empty decoder result still ends speech") { model.coach.pin?.offset == 29 && model.coach.online?.pending == false }
         XCTAssertEqual(requests.sent.map(\.utterance), [question, "What is the new budget?"])
         XCTAssertEqual(model.performance.stats[.opening]?.count, 2)
     }
@@ -162,7 +162,9 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak(question, at: 20, end: 44, cut: true)
         feed.continuation.yield(.speech(.system, .continuing))
         speak("Specifically for multilingual results?", at: 44)
-        try await waitUntil("answer accounts for qualifier") { model.coach.online?.text == "Break down every measure by language." }
+        try await waitUntil("answer accounts for qualifier") {
+            model.coach.online?.text == "Break down every measure by language." && model.coach.online?.pending == false
+        }
         XCTAssertEqual(requests.sent.map(\.draft), [true, true, false])
         XCTAssertEqual(requests.sent.last?.utterance, question + " Specifically for multilingual results?")
         XCTAssertEqual(model.performance.stats[.opening]?.count, 2)
@@ -183,7 +185,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         speak(reply, at: 5, end: 10, mic: true)
         try await waitUntil("actual reply available") { model.performance.stats[.completion]?.count == 2 }
         speak(followUp, at: 12)
-        try await waitUntil("new context used") { model.coach.online?.text == "Explain the cache hit rate." }
+        try await waitUntil("new context used") { model.coach.online?.text == "Explain the cache hit rate." && model.coach.online?.pending == false }
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
         XCTAssertFalse(try XCTUnwrap(requests.sent.last).recent.contains { $0["text"] == "Discuss hosting costs." })
     }
@@ -555,7 +557,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         let next = "What would you do if another team objected?"
         requests.respond = { _ in "IDEA|Ask the team to explain its concerns." }
         speak(next, at: 6, end: 8)
-        try await waitUntil("new question answered") { model.coach.pin?.question == next }
+        try await waitUntil("new question answered") { model.coach.pin?.question == next && model.coach.online?.pending == false }
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
         XCTAssertEqual(requests.sent.map(\.utterance), [question, "I would use a set of labeled results.", next])
     }
@@ -584,7 +586,7 @@ final class MeetingContinuousTests: MeetingCoachingTestCase {
         let next = "How should we segment the results?"
         requests.respond = { _ in "IDEA|Compare by language, query type and region." }
         speak(next, at: 6, end: 8)
-        try await waitUntil("second question answered") { model.coach.pin?.question == next }
+        try await waitUntil("second question answered") { model.coach.pin?.question == next && model.coach.online?.pending == false }
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
 

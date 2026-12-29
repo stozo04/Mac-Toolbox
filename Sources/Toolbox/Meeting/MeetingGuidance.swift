@@ -1,58 +1,20 @@
 import Foundation
 
-/// Local routing protects the recipient and sets priority. A statement, an
-/// implied request and speech on the microphone can all reach the same model.
-struct MeetingAudience {
-    let name: String
-    let guests: [String]
-    let requireName: Bool
+/// Keep the timestamp of the first six words that survive streaming. A
+/// delta may split the sixth word. This text lives only on its request.
+struct MeetingAnswerOpening {
+    private var words = [Substring]()
+    private var instant: Double?
 
-    init(name: String, invite: MeetingInvite?, names: [String: String], requireName: Bool) {
-        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? names["mic"] ?? "" : name
-        guests = (invite?.guests ?? []) + names.compactMap { $0.key == "mic" ? nil : $0.value }
-        self.requireName = requireName
+    mutating func observe(_ text: String, at time: Double, complete: Bool) {
+        let prefix = Array(text.split(maxSplits: 6, whereSeparator: \.isWhitespace).prefix(6))
+        guard complete || prefix.count == 6, prefix != words else { return }
+        words = prefix
+        instant = time
     }
 
-    func eligible(_ speech: MeetingSpokenTurn) -> MeetingSpokenTurn? {
-        let turn = speech.turn
-        guard turn.overlap != true, !turn.isShortReply else { return nil }
-        if speech.role == .user { return speech }
-        let recipient = MeetingQuestion.recipient(turn.text, name: name, others: guests)
-        guard recipient.allows(requireName: requireName),
-              !MeetingQuestion.handsOff(turn.text, normalized: speech.key) else { return nil }
-        let text = MeetingQuestion.substantivePart(turn.text, name: name)
-        guard !text.isEmpty else { return nil }
-        var result = speech
-        // Keep calendar details and local speaker names out of the request.
-        // An unaddressed panel question can still be a clear follow-up.
-        if speech.role == .caller {
-            if recipient == .listener {
-                result.recipient = .listener
-            } else if guests.count > 1 {
-                result.recipient = .unconfirmed
-            }
-        }
-        result.turn.text = text
-        if let ask = MeetingReferenceIndex.afterIntroduction(text, name: name),
-           text.dropLast(ask.count).trimmingCharacters(in: .whitespaces).hasSuffix(".") {
-            result.turn.text = ask
-        }
-        return result
-    }
-
-    /// The name preference governs questions. Preserve approved statements
-    /// for later reference even when they should not trigger a personal reply.
-    func contextOnly(_ speech: MeetingSpokenTurn) -> Bool {
-        let text = speech.turn.text
-        return requireName && speech.role != .user && speech.turn.overlap != true && !speech.turn.isShortReply
-            && MeetingQuestion.recipient(text, name: name, others: guests) != .other
-            && !MeetingQuestion.handsOff(text, normalized: speech.key)
-            && MeetingQuestion.route(text, name: name, others: guests, group: false, remote: true, overlap: false) == .skip
-    }
-
-    func directed(_ speech: MeetingSpokenTurn) -> Bool {
-        speech.role != .user && MeetingQuestion.route(speech.turn.text, name: name, others: guests,
-                                                      group: requireName, remote: true, overlap: false) != .skip
+    func delay(since start: Double) -> Int? {
+        instant.map { max(0, Int(($0 - start).rounded())) }
     }
 }
 
@@ -72,6 +34,7 @@ final class MeetingGuidance {
         let number: Int
         let start = MeetingMetrics.now
         var context: [MeetingExcerpt]?
+        var activeQuestion: String?
         let priority: Bool
         let callerPrefix: Bool
         var existingCue: (kind: MeetingResponses.Intervention, words: Int)?
@@ -81,8 +44,10 @@ final class MeetingGuidance {
         var task: Task<Void, Never>?
         var text = ""
         var finished = false
+        var dispatched: Int?
+        var firstDelta: Int?
         var first: Int?
-        var opening: Int?
+        var opening = MeetingAnswerOpening()
         var published = false
         var ready = false
 
@@ -92,6 +57,27 @@ final class MeetingGuidance {
             self.priority = priority
             self.callerPrefix = callerPrefix
         }
+
+        func includesAny(_ ids: Set<String>) -> Bool {
+            guard let context else { return false }
+            return context.contains { item in
+                guard let source = item.speech else { return false }
+                return !ids.isDisjoint(with: source.segmentIDs)
+            }
+        }
+
+        func canPass(_ earlier: Request) -> Bool {
+            if priority || speech.turn.track != earlier.speech.turn.track { return true }
+            if speech.sharedMicrophone && speech.turn.final && earlier.speech.turn.final && speech.turn.id != earlier.speech.turn.id {
+                return true
+            }
+            guard !earlier.current else { return false }
+            let same = earlier.speech.turn.id == speech.turn.id
+            if speech.turn.final { return same || !earlier.speech.turn.final }
+            // A shorter, contradictory preview may be transient. Coalesce
+            // those revisions until the new wording is confirmed.
+            return same && speech.role == .caller && !callerPrefix && speech.decisionText.hasPrefix(earlier.speech.decisionText + " ")
+        }
     }
 
     weak var coach: MeetingCoach?
@@ -99,6 +85,9 @@ final class MeetingGuidance {
     private var lastCue: (text: String, turnID: String)?
     // Local presentation metadata, independent of speech and source storage.
     private var shown = [(id: String, kind: MeetingResponses.Intervention)]()
+
+    /// Pull in only the approved spoken question, never the text of the pin.
+    var activeQuestion: String? { coach?.pin.flatMap { $0.visible ? $0.id : nil } }
 
     func intervention(for source: MeetingExcerpt.SpokenSource) -> String? {
         shown.last { $0.id == source.segmentIDs.first }?.kind.rawValue
@@ -111,10 +100,10 @@ final class MeetingGuidance {
     private var audiences = [MeetingTrack: MeetingAudience]()
     private var drafts = [MeetingTrack: MeetingSpokenTurn]()
     private var lastFinal = [MeetingTrack: MeetingSpokenTurn]()
-    // A withdrawn preview must not roll back how far the caller was heard.
-    // This only coalesces rough prefixes. Quiet previews and finals always
-    // reconsider revised wording, even when it is shorter.
-    private var callerProgress = [MeetingTrack: (id: String, words: Int)]()
+    // Recognition can alternate between a full preview and a shorter rough
+    // transcript. Retiring a request must not send its opening again.
+    private var callerProgress = [MeetingTrack: MeetingCallerProgress]()
+    private var silentChecks = [(id: String, text: String)]()
     private var latest = [MeetingTrack: Request]()
     private var running = [Int: Request]()
     private var queued = [MeetingTrack: Request]()
@@ -145,6 +134,7 @@ final class MeetingGuidance {
         queued.removeAll()
         latest.removeAll()
         callerProgress.removeAll()
+        silentChecks.removeAll()
         drafts.removeAll()
         lastFinal.removeAll()
         audiences.removeAll()
@@ -163,6 +153,46 @@ final class MeetingGuidance {
         guard let cue, cue.id == id else { return }
         dismissed = cue.turnID
         self.cue = nil
+    }
+
+    /// A corrected name can redirect speech already queued behind preparation.
+    /// Recheck locally and never recover words previously excluded from sharing.
+    func updateAudience(_ audience: MeetingAudience) {
+        for track in audiences.keys { audiences[track] = audience }
+        let excluded = memory.excluded(by: audience)
+        var withdrawn = excluded
+        var pending = running
+        for request in queued.values { pending[request.number] = request }
+        for request in latest.values { pending[request.number] = request }
+        if let held = awaitingHandoff { pending[held.number] = held }
+        for request in pending.values where request.current && request.speech.role != .user {
+            // The recognized suffix can already address a guest even when
+            // the shorter stable prefix is still waiting for preparation.
+            if !request.speech.turn.final, let track = request.speech.turn.track, let full = drafts[track],
+               full.turn.id == request.speech.turn.id, audience.eligible(full, previous: callerProgress[track]) == nil {
+                withdrawn.insert(full.turn.id)
+                continue
+            }
+            let recipient = MeetingQuestion.recipient(request.speech.routingText, name: audience.name, others: audience.guests)
+            if !recipient.allows(requireName: audience.requireName) {
+                withdrawn.insert(request.speech.turn.id)
+            } else if request.speech.role == .caller, request.context == nil {
+                request.speech.recipient = audience.signal(for: recipient)
+            }
+        }
+        // Strict mode still permits unnamed statements in future context.
+        if !excluded.isEmpty { memory.removeAll(excluded) }
+        if !withdrawn.isEmpty { withdrawGuidance(for: withdrawn) }
+        for request in pending.values where request.current && request.includesAny(excluded) {
+            retire(request)
+            // A separate question is still valid. Replace its stale
+            // context only before the first delta, never replay a reply.
+            let speech = request.speech
+            if speech.role != .user, speech.turn.final, !speech.precedes(newestQuestion),
+               let track = speech.turn.track, latest[track] === request, request.firstDelta == nil, !request.finished {
+                consider(speech, priority: audience.directed(speech))
+            }
+        }
     }
 
     func retract(_ track: MeetingTrack) {
@@ -218,7 +248,7 @@ final class MeetingGuidance {
         let update = turns.accept(input, forced: forced, quietMS: quietMS) { [weak self] in self?.finish($0) }
         if let history = update.history {
             guard !isEcho(history, speaking: speaking) else { return }
-            if let eligible = audience.eligible(history) { remember(eligible) }
+            if let eligible = audience.eligible(history, previous: callerProgress[track]) { remember(eligible) }
             else if audience.contextOnly(history) { remember(history) }
             observe(history, speaking)
             return
@@ -233,7 +263,7 @@ final class MeetingGuidance {
         }
         for turn in update.settled {
             drafts[track] = nil
-            let owner = turn.turn.id == input.turn.id ? audience : audiences[track] ?? audience
+            let owner = turn.segmentIDs.contains(input.turn.id) ? audience : audiences[track] ?? audience
             settle(turn, owner, speaking: speaking)
         }
         audiences[track] = audience
@@ -258,21 +288,26 @@ final class MeetingGuidance {
     private func checkpoint(_ draft: MeetingSpokenTurn, _ audience: MeetingAudience, quiet: Bool) {
         guard let track = draft.turn.track else { return }
         let old = drafts[track]
-        // Only a microphone draft can be on screen. Keep an already sent
-        // caller preview through rough interim revisions. The next full
-        // preview or final must still confirm its wording and attribution.
+        let allowed = audience.eligible(draft, previous: callerProgress[track])
+        if let allowed, allowed.localIntroduction != nil {
+            callerProgress[track] = MeetingCallerProgress(allowed, previous: callerProgress[track], sent: false)
+        }
+        // Ordinary rough revisions can still confirm a sent preview. An
+        // excluded address or protected preface must take effect now, even
+        // if a request is waiting for preparation or transport recovery.
         if draft.role == .user || draft.turn.overlap == true {
             reconcile(draft, on: track)
-        } else if quiet || queued[track]?.speech.turn.id == draft.turn.id {
-            if let eligible = audience.eligible(draft) { reconcile(eligible, on: track) }
-            else { invalidateDraft(draft.turn.id, track: track) }
+        } else if let allowed {
+            if quiet || allowed.localIntroduction != nil || queued[track]?.speech.turn.id == draft.turn.id { reconcile(allowed, on: track) }
+        } else {
+            invalidateDraft(draft.turn.id, track: track)
         }
         let request = latest[track]
         let same = request?.speech.turn.id == draft.turn.id
         if draft.turn.id == dismissed { return }
         // Local lookup is safe even while the words are still changing.
         _ = context(for: draft)
-        guard let old, old.turn.id == draft.turn.id, draft.turn.overlap != true else { return }
+        guard let old, old.turn.id == draft.turn.id, let allowed else { return }
         // Compare successive hypotheses. Share only their common word prefix
         // during continuous speech. Never treat a decoder pass as a question.
         let words = draft.turn.text.split(whereSeparator: \.isWhitespace)
@@ -285,18 +320,25 @@ final class MeetingGuidance {
             // Appending a new segment repeats the preceding text by
             // construction. Wait for two hypotheses of the same audio.
             guard old.followingIDs == draft.followingIDs, stable - max(sent, heard) >= 8 else { return }
-            // The unstable suffix can already name a different recipient
-            // or redirect the conversation. Check it before truncating.
-            guard audience.eligible(draft) != nil else { return }
             candidate.turn.text = words.prefix(stable).joined(separator: " ")
+            if draft.role == .user {
+                // Silence on a longer sentence need not apply if a
+                // qualification disappears. Require an exact prior check.
+                let prefix = candidate.decisionText
+                guard !silentChecks.contains(where: { $0.id == draft.turn.id && $0.text == prefix }) else { return }
+            }
         }
-        guard !recent.echoesEarlier(candidate), let speech = audience.eligible(candidate),
+        guard !recent.echoesEarlier(candidate), let speech = quiet ? allowed : audience.eligible(candidate, previous: callerProgress[track]),
               !same || request?.speech.decisionText != speech.decisionText else { return }
+        // Shortening can hide the beginning of a request from the
+        // introduction filter. Never restore words it already excluded.
+        guard callerProgress[track]?.restoresIntroduction(speech) != true,
+              quiet || allowed.turn.text.split(whereSeparator: \.isWhitespace).starts(with: speech.turn.text.split(whereSeparator: \.isWhitespace)) else { return }
         // A brief pause can be a request, a statement or a change of
         // direction. Let the model decide. A likely question may bypass
         // background work. No provisional remote answer is visible.
         let priority = audience.directed(speech)
-        if same, let request, request.current && !request.finished, !quiet || !priority { return }
+        if same, let request, request.current && !request.finished, !quiet || (!priority && speech.role != .caller) { return }
         consider(speech, priority: priority, callerPrefix: !quiet && speech.role == .caller)
     }
 
@@ -322,6 +364,9 @@ final class MeetingGuidance {
         if speech.turn.overlap == true { invalidateDraft(id, track: track); return }
         let words = speech.decisionText
         func includes(_ prefix: String) -> Bool { words == prefix || words.hasPrefix(prefix + " ") }
+        if track == .microphone {
+            silentChecks.removeAll { $0.id != id || !includes($0.text) }
+        }
         if let cue, cue.turnID == id, !includes(cue.evidence) { self.cue = nil; lastCue = nil }
         if let request = latest[track], request.speech.turn.id == id, !request.speech.turn.final, !includes(request.speech.decisionText) {
             retire(request)
@@ -330,6 +375,7 @@ final class MeetingGuidance {
     }
 
     private func invalidateDraft(_ id: String, track: MeetingTrack) {
+        if track == .microphone { silentChecks.removeAll() }
         if let request = latest[track], !request.speech.turn.final, request.speech.turn.id == id {
             retire(request)
             latest[track] = nil
@@ -343,29 +389,38 @@ final class MeetingGuidance {
     /// Prefer the earlier audio, not the earlier callback. An echo must not
     /// become a second piece of evidence or a reply to its own question.
     private func isEcho(_ speech: MeetingSpokenTurn, speaking: Bool) -> Bool {
-        guard let copy = recent.record(speech, speaking: speaking), let track = copy.turn.track else { return false }
+        guard let copy = recent.record(speech, speaking: speaking) else { return false }
         let id = copy.turn.id
         if id == speech.turn.id { return true }
-        memory.remove(id)
-        shown.removeAll { $0.id == id }
-        if lastFinal[track]?.turn.id == id { lastFinal[track] = nil }
-        invalidateRequests { $0.turn.id == id }
-        if latest[track]?.speech.turn.id == id { latest[track] = nil }
-        if newestQuestion?.id == id { newestQuestion = nil }
-        if let cue, cue.turnID == id || cue.citedTurns.contains(id) {
-            self.cue = nil
-            lastCue = nil
-        }
-        coach?.discardEcho(id)
+        memory.removeAll([id])
+        withdrawGuidance(for: [id])
         return false
     }
 
+    private func withdrawGuidance(for ids: Set<String>) {
+        shown.removeAll { ids.contains($0.id) }
+        lastFinal = lastFinal.filter { !ids.contains($0.value.turn.id) }
+        invalidateRequests { ids.contains($0.turn.id) }
+        latest = latest.filter { !ids.contains($0.value.speech.turn.id) }
+        if let question = newestQuestion, ids.contains(question.id) { newestQuestion = nil }
+        if let cue, ids.contains(cue.turnID) || !ids.isDisjoint(with: cue.citedTurns) {
+            self.cue = nil
+            lastCue = nil
+        }
+        coach?.discardSpeech(ids)
+    }
+
     private func remember(_ speech: MeetingSpokenTurn) {
+        // Non-addressed statements may enter as context only. Keep the same
+        // exclusion if a shorter final no longer looks like a request.
+        if let track = speech.turn.track, callerProgress[track]?.restoresIntroduction(speech) == true { return }
+        silentChecks.removeAll()
         memory.remember(speech)
         // The microphone and call can finish out of order. If the question
         // already left without earlier speech, refresh that revision only
         // before the first delta. Never replay a partial response.
-        guard let request = latest[.system], request.current, request.speech.turn.final,
+        let track: MeetingTrack = speech.sharedMicrophone ? .microphone : .system
+        guard let request = latest[track], request.current, request.speech.turn.final,
               request.speech.turn.id != speech.turn.id, request.text.isEmpty, !request.finished,
               let sent = request.context, sent != context(for: request.speech) else { return }
         consider(request.speech, priority: request.priority)
@@ -393,12 +448,13 @@ final class MeetingGuidance {
             return
         }
         observe(incoming, speaking)
-        guard let speech = audience.eligible(incoming) else {
+        guard var speech = audience.eligible(incoming, previous: callerProgress[track]), callerProgress[track]?.restoresIntroduction(speech) != true else {
             invalidateDraft(incoming.turn.id, track: track)
             if audience.contextOnly(incoming) { remember(incoming) }
             handleRedirect(incoming, audience)
             return
         }
+        speech.clarificationOnly = callerProgress[track]?.needsClarification(for: speech) == true
         lastFinal[track] = speech
         defer { remember(speech) }
         advance(to: speech)
@@ -408,20 +464,24 @@ final class MeetingGuidance {
         }
         reconcile(speech, on: track)
         let priority = audience.directed(speech)
-        if priority {
+        // With one shared input, a question mark can be the listener asking
+        // for clarification. Supersede only after the model chooses an answer.
+        if priority && !speech.sharedMicrophone {
             newestQuestion = speech.turn
             invalidateRequests { $0.precedes(speech.turn) }
-            if queued[track]?.speech.turn.id == speech.turn.id { makeRoomForQuestion() }
         }
         // A revised statement can become a directed question. Reassess
         // its intent and let it bypass a stalled background stream.
-        if let request = latest[track], request.current, request.priority == priority, request.speech.turn.id == speech.turn.id,
+        if !speech.clarificationOnly, let request = latest[track], request.current, request.priority == priority, request.speech.turn.id == speech.turn.id,
            request.speech.decisionText == speech.decisionText, request.speech.turn.speaker == speech.turn.speaker, request.speech.recipient == speech.recipient,
            request.context == nil || request.context == context(for: speech) {
             // Promote the exact preview. Only a confirmed remote turn may put
             // its answer on screen. A revised qualifier gets a fresh decision.
             request.speech = speech
-            display(request)
+            if queued[track] === request {
+                makeRoom(for: request)
+                launchNext()
+            } else { display(request) }
             return
         }
         consider(speech, priority: priority)
@@ -431,7 +491,7 @@ final class MeetingGuidance {
     func context(for speech: MeetingSpokenTurn) -> [MeetingExcerpt] {
         guard let coach else { return [] }
         let before = MeetingMetrics.now
-        let context = memory.context(for: speech)
+        let context = memory.context(for: speech, active: activeQuestion)
         coach.performance.record(.matching, MeetingMetrics.elapsed(before), warnAbove: 100)
         return context
     }
@@ -439,7 +499,13 @@ final class MeetingGuidance {
     private func consider(_ speech: MeetingSpokenTurn, priority: Bool, callerPrefix: Bool = false) {
         guard let track = speech.turn.track else { return }
         let previous = latest[track]
-        if let previous, !previous.priority || previous.speech.turn.id == speech.turn.id { retire(previous) }
+        // Both sides can arrive on one microphone. A reply on a different row
+        // need not cancel an implied request already being considered. Keep the
+        // same two-stream bound and retire an older result when a newer one wins.
+        if let previous {
+            let independent = previous.speech.turn.final && speech.sharedMicrophone
+            if previous.speech.turn.id == speech.turn.id || (!independent && !previous.priority) { retire(previous) }
+        }
         serial += 1
         let request = Request(serial, speech: speech, priority: priority, callerPrefix: callerPrefix)
         // Coalesce per track. A late final from the other track contributes
@@ -450,21 +516,21 @@ final class MeetingGuidance {
         if canLaunch(request) { launch(request) }
         else {
             queued[track] = request
-            if priority { makeRoomForQuestion() }
+            makeRoom(for: request)
         }
     }
 
-    /// A directed question or the other track can use the free stream.
-    /// Coalesce ordinary revisions from one speaker behind its active request.
+    /// A fuller caller preview may turn a statement into an implied request.
+    /// Let it pass its own obsolete prefix, even without a question mark.
+    /// Other background work from one speaker stays coalesced.
     private func canLaunch(_ request: Request) -> Bool {
-        guard running.count < 2 else { return false }
-        return request.priority || running.values.allSatisfy { $0.speech.turn.track != request.speech.turn.track }
+        running.count < 2 && running.values.allSatisfy { request.canPass($0) }
     }
 
     /// Let a superseded WebSocket response drain. Only cancel an obsolete
     /// independent HTTP stream, and wait for its task to relinquish its slot.
-    private func makeRoomForQuestion() {
-        guard running.count == 2, !running.values.contains(where: { $0.task?.isCancelled == true }) else { return }
+    private func makeRoom(for request: Request) {
+        guard running.count == 2, running.values.allSatisfy({ request.canPass($0) && $0.task?.isCancelled != true }) else { return }
         running.values.first { !$0.current && !$0.usingSocket }?.task?.cancel()
     }
 
@@ -481,11 +547,8 @@ final class MeetingGuidance {
 
     private func launch(_ request: Request) {
         let turn = request.speech.turn
-        if let track = turn.track, !turn.final, request.speech.role != .user {
-            let words = turn.text.split(whereSeparator: \.isWhitespace).count
-            if let prior = callerProgress[track], prior.id == turn.id {
-                callerProgress[track] = (turn.id, max(prior.words, words))
-            } else { callerProgress[track] = (turn.id, words) }
+        if request.speech.role != .user, let track = turn.track, !turn.final {
+            callerProgress[track] = MeetingCallerProgress(request.speech, previous: callerProgress[track], sent: true)
         }
         if let cue, cue.turnID == request.speech.turn.id {
             request.existingCue = (cue.kind, cue.evidence.split(separator: " ").count)
@@ -516,20 +579,21 @@ final class MeetingGuidance {
             coach.performance.metrics.event("Completed a coaching decision", ["request": request.number, "elapsed_ms": ms,
                 "deltas": count, "shown": request.published ? 1 : 0, "skip": ["SKIP|", "KEEP|", "RESOLVED|"].contains(request.text) ? 1 : 0], stage: .completion)
         } catch {
-            guard !Task.isCancelled, coach.live === session, !(error is CancellationError) else { return }
-            let status = (error as? MeetingFailure)?.httpStatus ?? 0
-            guard request.current || [401, 403, 429].contains(status) else {
+            guard running[request.number] === request, coach.live === session, !(error is CancellationError) else { return }
+            let failure = error as? MeetingFailure
+            guard (request.current && !Task.isCancelled) || failure?.requiresReview == true else {
                 coach.performance.metrics.event("Superseded coaching decision ended", ["request": request.number], stage: .completion)
                 return
             }
             coach.performance.metrics.event("Couldn’t finish a coaching decision", ["request": request.number,
                 "elapsed_ms": MeetingMetrics.elapsed(request.start)], stage: .completion, level: .error, error: error)
-            coach.pauseCloud((error as? MeetingFailure)?.message ?? "Couldn’t finish guidance. Review Assistant to reconnect.")
+            coach.pauseCloud(failure?.message ?? "Couldn’t finish guidance. Review Assistant to reconnect.")
         }
     }
 
     private func receive(_ text: String, request: Request) {
         guard request.current, !Task.isCancelled, coach?.live?.connected == true else { return }
+        if request.firstDelta == nil, !text.isEmpty { request.firstDelta = MeetingMetrics.elapsed(request.start) }
         request.text = text
         display(request)
     }
@@ -552,7 +616,7 @@ final class MeetingGuidance {
         // resolution or different issue can retract or replace it.
         if guidance.replacesWrapUp {
             guard sameCue, request.existingCue?.kind == .refocus, cue?.evidence != speech.decisionText else { return false }
-        } else if sameCue && guidance.kind == .refocus {
+        } else if sameCue && (guidance.kind == .refocus || guidance.kind == .hint) {
             return false
         }
         let key = answer.text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -573,6 +637,15 @@ final class MeetingGuidance {
         let speech = request.speech
         guard speech.turn.final || speech.role == .user, !speech.precedes(newestQuestion), let context = request.context else { return }
         let decision = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Only skip shared words the model already considered and left
+        // silent. A withdrawn correction may need to appear again.
+        if request.finished && speech.role == .user {
+            let silent = !request.published && (decision == "SKIP|" || decision == "KEEP|")
+            if silent && !speech.turn.final && context == self.context(for: speech) {
+                silentChecks.append((speech.turn.id, speech.decisionText))
+                if silentChecks.count > 8 { silentChecks.removeFirst() }
+            } else { silentChecks.removeAll() }
+        }
         if request.finished && speech.turn.final && decision == "KEEP|" {
             memory.highlight(speech.turn.id)
         }
@@ -580,7 +653,10 @@ final class MeetingGuidance {
                                                    utterance: speech.turn.text, throughWords: request.existingCue?.words ?? 0) else {
             // A delta can end inside a word. Keep the last verified prefix
             // and its dismissal state until the complete answer is known.
-            if request.finished && request.published { coach.withdraw(speech.turn.id) }
+            if request.finished && request.published {
+                coach.withdraw(speech.turn.id)
+                request.published = false
+            }
             // Silence means there is nothing new to add. A cue expires on
             // revised evidence, a new turn, dismissal or explicit resolution.
             if request.finished, decision == "RESOLVED|", let existing = request.existingCue,
@@ -590,7 +666,9 @@ final class MeetingGuidance {
             }
             return
         }
-        let elapsed = MeetingMetrics.elapsed(request.start)
+        guard !speech.clarificationOnly || guidance.kind == .ask else { return }
+        let now = MeetingMetrics.now
+        let elapsed = max(0, Int((now - request.start).rounded()))
         var answer = guidance.value
         // A delayed system final can prove an earlier microphone excerpt
         // was an echo, even after this request froze its evidence.
@@ -605,40 +683,52 @@ final class MeetingGuidance {
                 request.current = false
                 return
             }
+            if speech.sharedMicrophone && newestQuestion?.id != speech.turn.id {
+                newestQuestion = speech.turn
+                invalidateRequests { $0.precedes(speech.turn) }
+            }
         } else {
+            if guidance.kind == .hint {
+                guard speech.role != .caller else { return }
+                if let question = request.activeQuestion, activeQuestion != question { return }
+            }
             guard showCue(guidance, for: request) else { return }
         }
-        record(request, guidance: guidance, elapsed: elapsed, coach: coach)
+        record(request, guidance: guidance, at: now, elapsed: elapsed, coach: coach)
     }
 
-    private func record(_ request: Request, guidance: MeetingResponses.Guidance, elapsed: Int, coach: MeetingCoach) {
+    private func record(_ request: Request, guidance: MeetingResponses.Guidance, at now: Double, elapsed: Int, coach: MeetingCoach) {
         let speech = request.speech
-        if !request.published {
-            if guidance.kind == .answer { lastCue = nil }
-            shown.removeAll { $0.id == speech.turn.id }
-            shown.append((speech.turn.id, guidance.kind))
-            if shown.count > 8 { shown.removeFirst() }
-        }
+        if !request.published && guidance.kind == .answer { lastCue = nil }
         request.published = true
-        // A speculative response can finish before the caller's wording is
-        // settled. Report readiness for display separately from network time.
-        if request.finished && !request.ready {
-            request.ready = true
-            let total = speech.speechEnd.map(MeetingMetrics.elapsed)
-            if let total { coach.performance.record(.cloudFinished, total, warnAbove: 1_500) }
-            coach.performance.metrics.event("Full guidance ready for display", ["request": request.number,
-                "from_speech_ms": total ?? -1, "elapsed_ms": elapsed, "cue": guidance.kind == .answer ? 0 : 1], stage: .cloudFinished)
-        }
         if request.first == nil {
             request.first = elapsed
             coach.performance.record(.firstText, elapsed, warnAbove: 1_000)
         }
-        if request.opening == nil && (guidance.value.text.split(whereSeparator: \.isWhitespace).count >= 6 || request.finished) {
-            request.opening = elapsed
-            let total = speech.speechEnd.map(MeetingMetrics.elapsed)
-            coach.performance.record(.opening, elapsed, warnAbove: 1_000)
-            if let total { coach.performance.record(.cloudEndToEnd, total, warnAbove: 800) }
-            coach.performance.metrics.event("Usable coaching opening", ["request": request.number, "elapsed_ms": elapsed, "from_speech_ms": total ?? -1], stage: .opening)
+        // A speculative response can finish before the caller's wording is
+        // settled. Report readiness for display separately from network time.
+        request.opening.observe(guidance.value.text, at: now, complete: request.finished)
+        guard request.finished, !request.ready, let opening = request.opening.delay(since: request.start) else { return }
+        request.ready = true
+        // A draft may be withdrawn by the next delta. Only a completed
+        // intervention should mark this turn as handled on a follow-up.
+        shown.removeAll { $0.id == speech.turn.id }
+        shown.append((speech.turn.id, guidance.kind))
+        if shown.count > 8 { shown.removeFirst() }
+        let delay = speech.speechEnd.flatMap { request.opening.delay(since: $0) }
+        let total = speech.speechEnd.map(MeetingMetrics.elapsed)
+        if guidance.kind == .answer {
+            if let delay { coach.performance.recordLiveAnswer(delay) }
+            if let sent = request.dispatched, let delta = request.firstDelta {
+                coach.performance.record(.liveFirstDelta, delta - sent)
+                coach.performance.record(.liveAfterDelta, opening - delta)
+            }
         }
+        coach.performance.record(.opening, opening, warnAbove: 1_000)
+        if let delay { coach.performance.record(.cloudEndToEnd, delay, warnAbove: 800) }
+        if let total { coach.performance.record(.cloudFinished, total, warnAbove: 1_500) }
+        coach.performance.metrics.event("Usable coaching opening", ["request": request.number, "elapsed_ms": opening, "from_speech_ms": delay ?? -1], stage: .opening)
+        coach.performance.metrics.event("Full guidance ready for display", ["request": request.number,
+            "from_speech_ms": total ?? -1, "elapsed_ms": elapsed, "cue": guidance.kind == .answer ? 0 : 1], stage: .cloudFinished)
     }
 }

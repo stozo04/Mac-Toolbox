@@ -132,7 +132,7 @@ final class MeetingSourceReview {
             }
             append(record.notes, .notes)
             if let summary = record.generatedNotes, summary.matches(record) { append(summary.text, .summary) }
-            let lines = record.segments.filter(\.final).map { $0.label + ": " + $0.text }
+            let lines = record.segments.filter(\.final).map { record.sourceLabel(for: $0) + ": " + $0.text }
             append(lines.joined(separator: "\n"), .transcript)
         }
         return items

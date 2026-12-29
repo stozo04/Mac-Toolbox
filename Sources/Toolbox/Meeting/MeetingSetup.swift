@@ -124,7 +124,8 @@ struct MeetingSourceSelection: View {
         VStack(alignment: .leading, spacing: review.expanded ? 9 : 12) {
             let modelName = model.plan.selectedModel?.label ?? "ChatGPT"
             let effort = model.plan.liveEffort.map { " · " + $0.title } ?? ""
-            Text((model.sheet == .startAssistant ? "Step 2 of 2 · ChatGPT · " : "Meeting Assistant · ChatGPT · ") + modelName + effort)
+            let speed = model.plan.liveTier == nil ? "" : " · Fast requested"
+            Text((model.sheet == .startAssistant ? "Step 2 of 2 · ChatGPT · " : "Meeting Assistant · ChatGPT · ") + modelName + effort + speed)
                 .font(.callout).foregroundStyle(Theme.info).lineLimit(2)
             Text("Review sources").font(.title2.bold())
             ToolboxTabs(title: "Meeting type", selection: Binding(get: { group.kind }, set: { kind in
@@ -221,10 +222,12 @@ struct MeetingSourceSelection: View {
             if review.expanded {
                 HStack {
                     Toggle("Use sources", isOn: $model.shareSources).toggleStyle(ToolboxSwitchStyle())
+                        .accessibilityLabel("Use sources")
                     Spacer()
                     if practice > 0 {
                         Toggle("Include practice (\(practice))", isOn: $review.includePractice)
                             .toggleStyle(ToolboxSwitchStyle()).disabled(!model.shareSources)
+                            .accessibilityLabel("Include practice (\(practice))")
                             .help("Include saved practice examples in this review. Your library stays unchanged.")
                     }
                 }

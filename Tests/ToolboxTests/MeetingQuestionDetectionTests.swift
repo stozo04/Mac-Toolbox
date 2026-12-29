@@ -270,6 +270,30 @@ final class MeetingQuestionDetectionTests: XCTestCase {
         XCTAssertEqual(normal.eligible(speech(request))?.turn.text, request)
     }
 
+    func testSharedMicCorrectionsAreLocalLabelsAndKnownGuestsRemainProtected() {
+        let addressed = MeetingTurn(text: "Taylor, how would you handle a rollback?", final: true, offset: 4, sequence: 1, track: .microphone)
+        let speech = MeetingSpokenTurn(turn: addressed, role: .unknown)
+        let names = ["speaker-2": "Taylor", "turn-1": "TAYLOR", "turn-2": "Alex", "turn-3": "Alex"]
+        let invite = MeetingInvite(id: "panel", title: "Review", start: .now, end: .now, guests: ["Taylor"])
+        for strict in [false, true] {
+            func audience(_ labels: [String: String], _ event: MeetingInvite? = nil, shared: Bool = true) -> MeetingAudience {
+                MeetingAudience(name: "Taylor", invite: event, names: labels, requireName: strict, sharedMicrophone: shared)
+            }
+            let room = audience(names)
+            XCTAssertEqual(room.guests, ["Alex"])
+            XCTAssertNotNil(room.eligible(speech))
+            XCTAssertNil(audience(names, invite).eligible(speech))
+            XCTAssertNil(audience(["speaker-2": "Taylor Smith"]).eligible(speech))
+            XCTAssertNil(audience(names, shared: false).eligible(speech))
+            var redirected = addressed
+            redirected.text = "Alex, can you roll it back?"
+            XCTAssertNil(room.eligible(MeetingSpokenTurn(turn: redirected, role: .unknown)))
+        }
+        let old = MeetingAudience(name: "", invite: nil, names: ["mic": "Taylor"], requireName: true, sharedMicrophone: true)
+        XCTAssertTrue(old.name.isEmpty)
+        XCTAssertNil(old.eligible(speech))
+    }
+
     func testFullNamesDisambiguateGuestsWhoShareTheListenersFirstName() {
         let guests = ["speaker1": "Robin Park", "speaker2": "Alex Stone"]
         func eligible(_ text: String, strict: Bool = true) -> MeetingSpokenTurn? {

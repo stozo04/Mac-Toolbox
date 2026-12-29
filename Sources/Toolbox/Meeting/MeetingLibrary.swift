@@ -49,6 +49,7 @@ final class MeetingLibrary {
     var settings = MeetingSettings() {
         didSet {
             guard !loading, oldValue != settings, !readError else { return }
+            if oldValue.name != settings.name || oldValue.requireName != settings.requireName { onAudienceChange?() }
             do { try files.store(settings, in: "settings.json") }
             catch {
                 update = MeetingUpdate(.failure, "Unable to save settings. Check free space.")
@@ -85,6 +86,7 @@ final class MeetingLibrary {
     var query = ""
     var preview: MeetingImport?
     var onFailure: (() -> Void)?
+    var onAudienceChange: (() -> Void)?
     private(set) var historyRevision = 0
     var onHistoryChange: (() -> Void)?
     @ObservationIgnored private var roundCache: (context: MeetingContext, versions: [MeetingVersion], index: Task<MeetingRoundIndex, Never>)?
@@ -256,7 +258,7 @@ final class MeetingLibrary {
         record = MeetingRecord(title: title, notes: draft.notes, input: replay ? "Practice audio" : settings.input,
                                model: settings.engine, invite: settings.includeInvite ? invite : nil)
         let name = settings.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty && !replay && settings.microphone { record?.speakerNames = ["mic": String(name.prefix(80))] }
+        if !name.isEmpty && !replay && settings.microphone && settings.system { record?.speakerNames = ["mic": String(name.prefix(80))] }
         schedule(immediate: true)
     }
 
@@ -298,12 +300,18 @@ final class MeetingLibrary {
         schedule(immediate: true)
     }
 
-    func name(_ turn: MeetingTurn, as value: String) {
-        guard !editingSaved, let key = turn.speakerKey, record?.segments.contains(where: { $0.id == turn.id }) == true else { return }
+    func name(_ turn: MeetingTurn, as value: String, allLines: Bool = false) {
+        guard !editingSaved, let stored = record?.segments.first(where: { $0.id == turn.id }), stored.final,
+              let key = record?.speakerKey(for: stored, allLines: allLines) else { return }
         let name = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         var names = record?.speakerNames ?? [:]
+        // A group edit includes the selected line, but other lines that
+        // the user explicitly corrected must keep their individual names.
+        if allLines, let single = record?.speakerKey(for: stored), key != single { names[single] = nil }
         names[key] = name.isEmpty ? nil : String(name.prefix(80))
+        guard names != (record?.speakerNames ?? [:]) else { return }
         record?.speakerNames = names.isEmpty ? nil : names
+        onAudienceChange?()
         updateRecord()
     }
 
@@ -325,8 +333,9 @@ final class MeetingLibrary {
             "short_replies": transcript.shortCount, "reordered": transcript.reordered, "show_all": transcript.showAll ? 1 : 0
         ], stage: .transcription)
         transcript = MeetingLiveTranscript()
-        let unfinished = record?.segments.contains { !$0.final } ?? false
-        record?.status = failed || unfinished ? "interrupted" : "complete"
+        // A recognizer can leave individual lines as drafts even after a normal stop.
+        // Keep those lines visibly provisional without reporting a capture failure.
+        record?.status = failed ? "interrupted" : "complete"
         record?.endedAt = ISO8601DateFormatter().string(from: Date())
         if var value = record {
             value.segments.sort { $0.offset < $1.offset }
@@ -607,11 +616,17 @@ final class MeetingLibrary {
         busy = true
         invalidateRounds()
         do {
-            let identity = try await archive.change(to: folder, persisting: settings, copyExisting: copyExisting)
-            loading = true
-            settings.folder = folder.path
-            settings.folderID = identity
-            loading = false
+            try await archive.change(to: folder, copyExisting: copyExisting) { [self] identity in
+                // Copying can take a while. Commit the destination alongside
+                // the latest preferences, including any opt-outs made meanwhile.
+                var updated = settings
+                updated.folder = folder.path
+                updated.folderID = identity
+                try files.store(updated, in: "settings.json")
+                loading = true
+                settings = updated
+                loading = false
+            }
             update = MeetingUpdate(.success, copyExisting ? "Meeting folder changed. Copies verified." : "Meeting folder changed. Previous meetings are still in the original folder.")
             performance.metrics.event("Changed meeting destination", ["copied": copyExisting ? history.count : 0], stage: .saving)
         } catch {

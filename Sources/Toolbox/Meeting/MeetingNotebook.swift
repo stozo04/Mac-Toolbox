@@ -38,7 +38,10 @@ struct MeetingNotesConsent: View {
             Text(verbatim: review.transcript).lineSpacing(4).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(height: 205).meetingInset()
-        Text("Audio, typed notes and Assistant suggestions stay out of this request. Make sure everyone agrees to share the transcript.").meetingHint()
+        if model.library.record?.sharedMicrophone == true {
+            Text("A microphone may pick up several people. Review speaker names and any lines containing both voices.").meetingHint()
+        }
+        Text("Audio, draft speech, typed notes and Assistant suggestions stay out of this request. Make sure everyone agrees to share the transcript.").meetingHint()
         if model.library.record?.generatedNotes != nil {
             Text("New notes replace the last generated summary only after the new one is ready.").meetingHint()
         }

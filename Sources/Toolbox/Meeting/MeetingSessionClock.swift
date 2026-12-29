@@ -41,7 +41,7 @@ struct MeetingSessionClock {
         result.offset += offset
         if let end = turn.endOffset { result.endOffset = end + offset }
         if let frozen { self.frozen = max(frozen, result.offset) }
-        if let id = turn.speaker, turn.track == .system {
+        if let id = turn.speaker {
             result.speaker = id + speakerOffset
             highestSpeaker = max(highestSpeaker, id + speakerOffset)
             if turn.final {

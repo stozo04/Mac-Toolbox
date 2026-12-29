@@ -53,13 +53,46 @@ extension MeetingEvaluation {
         let text: String
     }
 
+    static let interviewMethod = """
+    Start with a fictional interview and a written checklist for each question. Share only reviewed résumé facts. Include a requested detail that was never \
+    measured, a correction, an implied request and a handoff to someone else. Keep the checklist out of the requests. Score whether the response covered \
+    every required point before checking its timing. For example, ask how to build a golden set and then how to use it. A good answer explains who \
+    labels representative and difficult cases, how to compare releases on the same held-out cases and when to block a release. Also check how the \
+    candidate handles revoked access, deletion and the different effects of batching work and splitting documents.
+
+    Before uses Toolbox 0.27.0. Trial is the first revision. After uses talking points with Fast mode off. Each heard the same ten minutes of two-track synthetic audio in real time. \
+    During Trial a separate Astra Medium call stopped at 9:24 with a service error. We counted 18 useful answers out of 20, none under 800 ms. The comparison uses a fresh full replay.
+
+    We timed from the interviewer’s last voiced frame to the first six stable words drawn on the Mac, or the entire reply if shorter. The request time \
+    marks the start of sending, including final encoding and any sign-in refresh. The first text from \
+    ChatGPT can be a label. The remaining wait includes streaming, checks, confirmation of the spoken words and drawing. We calculate each stage’s \
+    median separately, so the medians may not add up to the middle wait.
+
+    A setting meets the timing goal if at least 19 of 20 answers were useful and appeared in under 800 ms. Topic filters apply the same 95% rule within that \
+    topic. The paired change compares useful answers on the same question and setting with Before. A negative change means guidance arrived sooner. \
+    The other counts show where answers became useful or lost that rating. After also shows how often each result held for the same question and setting \
+    in both Trial and After. Those runs used different builds. They cannot establish performance over repeated calls on one build.
+
+    Each miss counts once. If the answer failed review or never appeared, it counts as no useful answer. For a useful but late reply, the breakdown \
+    shows which step was still pending just before 800 ms. A delay exactly at the cutoff misses the goal.
+
+    Count the correction only if it distinguishes precision from recall before the candidate fixes the mistake. Unwanted prompts include wrong or \
+    unnecessary cues and withdrawn fragments. A repeated check means Toolbox sent the same words from that turn with the same speaker and recent context. \
+    Each interview has one set of these counts. Copy CSV includes all versions and topics. It repeats the counts on each row for that run.
+
+    Fast mode compares After with a second run requesting Fast on the same model and effort. We alternated which ran first. Count a faster opening \
+    only for questions with useful answers in both runs. Choose a question to see what was missing or which stage saved the most time. Actual processing \
+    comes from each completed response. The totals include silent decisions and exclude warm-up. A blank tier in the CSV means there was no completed \
+    response linked to that question. A short wait by itself cannot confirm that Fast processing was used.
+    """
+
     static let liveMethod = """
-    On December 28 we replayed the same two synthetic audio tracks once per setting through NVIDIA transcription and the live Assistant. \
-    Each call used the five practice questions below and one approved fictional file. The microphone replied 1.24 seconds after each question. \
+    We replayed the same two synthetic audio tracks once per version and setting through NVIDIA transcription and the live Assistant. \
+    Each call used the five practice questions below and one approved fictional fact. The microphone replied 1.24 seconds after each question. \
     We measured from the last voiced frame to the first six words that stayed on screen, or the full answer if shorter. \
     The test build compared each drawing of the answer with its final wording in memory. Metrics measures when guidance is ready, before drawing. \
-    We checked each displayed answer against the question and the reviewed file. Unsupported claims and repeats that fail to answer a follow-up count as misses. \
-    Include missed answers in every fraction. Check the route, each answer and the slowest result before comparing two small samples. \
+    We checked each displayed answer against the question and the reviewed fact. Unsupported claims and repeats that fail to answer a follow-up count as misses. \
+    Include misses in every fraction. Compare useful openings under 800 ms in the table. Expand a row for the original one-second measure. \
     The older Models and Speech tests used different questions and sources.
 
     In a separate correction test, the caller asked about evaluating retrieval. The listener then claimed that precision and recall are interchangeable. \
@@ -129,7 +162,7 @@ extension MeetingEvaluation {
     static var guide: String {
         let method = steps.map { $0.id + "\n" + $0.text }
         let examples = questions.enumerated().map { "\($0.offset + 1). " + $0.element }.joined(separator: "\n")
-        let title = ["Meeting Evals · December 28, 2026", liveMethod, "Earlier tests · December 23, 2026"]
+        let title = ["Meeting Evals · December 28–29, 2026", interviewMethod, liveMethod, "Earlier tests · December 23, 2026"]
         return (title + method + [review, "Try your own comparison", practice, examples, instructions]).joined(separator: "\n\n")
     }
 }

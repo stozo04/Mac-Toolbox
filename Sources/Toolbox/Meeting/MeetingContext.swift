@@ -162,8 +162,10 @@ extension MeetingModel {
         }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
 
+    var groupLocked: Bool { running && !library.currentContext.name.isEmpty }
     var activeFacts: [MeetingFact] { sources.facts.filter { coach.context.includes(company: $0.company) } }
     var activePractice: [MeetingReference] { references.items.filter { coach.includes($0) } }
+    var cards: [MeetingCard] { coach.context.kind == .interview ? MeetingCard.prepared(for: coach.prep, facts: activeFacts) : [] }
 
     func prepareMaterials(sharing: Bool) {
         let rounds = library.rounds(in: coach.context)

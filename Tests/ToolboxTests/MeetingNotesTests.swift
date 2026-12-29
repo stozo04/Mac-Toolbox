@@ -43,6 +43,34 @@ final class MeetingNotesTests: XCTestCase {
         XCTAssertFalse(notes.matches(reopened))
     }
 
+    func testSharedMicrophoneNotesKeepTheReviewExactAndAvoidGuessingWhoSpoke() throws {
+        let transcript = [
+            "This is Robin. Hi Robyn. This is Lee.",
+            "Can you send a sample today? Yes. We may decide in three weeks.",
+            "If we move forward, would you be... Correct."
+        ]
+        let lines = transcript.enumerated().map { index, text in
+            MeetingTurn(text: text, final: true, offset: Double(index * 10), sequence: index, track: .microphone)
+        }
+        let record = MeetingRecord(title: "Private client name", notes: "Private answer", status: "complete", segments: lines,
+                                   input: "Microphone", model: "Fixture", speakerNames: ["mic": "Local name"])
+        let destination = MeetingNotesDestination(account: "fictional", label: "Test", model: "fixture")
+        let review = try XCTUnwrap(MeetingNoteReview(record: record, destination: destination))
+        let data = try XCTUnwrap(review.request(token: "inert").httpBody)
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let messages = try XCTUnwrap(request["input"] as? [[String: String]])
+        XCTAssertEqual(messages, [["role": "user", "content": review.transcript]])
+        XCTAssertEqual(review.transcript, zip(["00:00", "00:10", "00:20"], transcript).map { "[\($0)] Unknown speaker — \($1)" }.joined(separator: "\n"))
+        let directions = try XCTUnwrap(request["instructions"] as? String)
+        XCTAssertTrue(directions.contains("Next steps"))
+        XCTAssertTrue(directions.contains("multiple people"))
+        XCTAssertTrue(directions.contains("truncated"))
+        let payload = try XCTUnwrap(String(data: data, encoding: .utf8))
+        for excluded in [record.title, record.notes, "Local name"] {
+            XCTAssertFalse(payload.contains(excluded))
+        }
+    }
+
     @MainActor func testOnlyApprovedFinalTextAndLabelsGoIntoOneStreamingRequest() async throws {
         let (store, provider, maker) = try await fixture()
         maker.prepare()

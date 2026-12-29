@@ -57,30 +57,22 @@ struct MeetingCoachView: View {
     var compact = false
     @FocusState private var focused: Bool
     private var together: Bool { compact && model.coach.cue != nil && model.coach.pin?.visible == true }
+    private var livePin: MeetingAnswerPin? {
+        guard compact, model.running, let pin = model.coach.pin, pin.visible, model.coach.advice(for: pin.id) != nil else { return nil }
+        return pin
+    }
 
     var body: some View {
         @Bindable var coach = model.coach
         VStack(alignment: .leading, spacing: together ? 4 : small ? 7 : 10) {
-            HStack {
-                MeetingLabel(compact ? "Meeting Assistant" : "Practice", "sparkles", color: Theme.assistant)
-                Spacer()
-                if let pin = coach.pin, model.running {
-                    if pin.visible {
-                        Button { coach.dismissPin(pin.id) } label: { Image(systemName: "xmark.circle") }
-                            .buttonStyle(.plain).accessibilityLabel("Dismiss answer").help("Dismiss answer")
+            if livePin == nil {
+                HStack {
+                    MeetingLabel(compact ? "Meeting Assistant" : "Practice", "sparkles", color: Theme.assistant)
+                    Spacer()
+                    if coach.pin == nil && (coach.local != nil || coach.online != nil || coach.reference != nil) {
+                        Button { coach.clear() } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).help("Clear answer")
                     }
-                } else if coach.local != nil || coach.online != nil || coach.reference != nil {
-                    Button { coach.clear() } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).help("Clear answer")
-                }
-                if model.running {
-                    MeetingAssistantStatus()
-                    Toggle("Assistant", isOn: Binding(get: { model.assistantOn }, set: { value in
-                        model.setAssistant(value)
-                        if compact, model.sheet == .consent { model.compact?.expand() }
-                    }))
-                    .labelsHidden().toggleStyle(ToolboxSwitchStyle())
-                    .disabled(!model.canToggleAssistant)
-                    .help("Turn answers on or off without interrupting the transcript or notes.")
+                    if model.running { assistantControls }
                 }
             }
             if !model.running && !model.finished && !compact {
@@ -141,11 +133,22 @@ struct MeetingCoachView: View {
         .padding(together ? 8 : small ? 12 : 16).cardBackground(corner: 17)
     }
 
+    @ViewBuilder private var assistantControls: some View {
+        MeetingAssistantStatus()
+        Toggle("Assistant", isOn: Binding(get: { model.assistantOn }, set: { value in
+            model.setAssistant(value)
+            if compact, model.sheet == .consent { model.compact?.expand() }
+        }))
+        .labelsHidden().toggleStyle(ToolboxSwitchStyle())
+        .disabled(!model.canToggleAssistant)
+        .help("Turn answers on or off without interrupting the transcript or notes.")
+    }
+
     private var answers: some View {
         @Bindable var coach = model.coach
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: together ? 4 : small ? 7 : 10) {
-            if coach.automatic && model.missingName && !together {
+            if coach.automatic && model.missingName && livePin == nil {
                 Button {
                     model.tab = .settings
                     if compact { model.compact?.expand() }
@@ -154,24 +157,30 @@ struct MeetingCoachView: View {
                         .font(.callout).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }.buttonStyle(.borderless)
             }
-            if let cue = coach.cue { MeetingCoachingLine(cue: cue) }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let pin = coach.pin, !pin.visible {
-                        Button { coach.restorePin(pin.id) } label: { Label("Show answer", systemImage: "pin") }
-                            .buttonStyle(.plain).foregroundStyle(Theme.assistantText)
-                    } else if coach.local == nil && coach.online == nil && coach.reference == nil {
-                        coachIntro
-                    } else {
-                        if !coach.last.isEmpty {
-                            Text(coach.last).font(.callout).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+            if let pin = livePin, let advice = coach.advice(for: pin.id) {
+                // The pin scrolls its own long content. Keep the next point
+                // directly under it even when the Compact window is tall.
+                MeetingPinnedAnswer(pin: pin, advice: advice, compact: true).id(pin.id)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let pin = coach.pin, !pin.visible {
+                            Button { coach.restorePin(pin.id) } label: { Label("Show answer", systemImage: "pin") }
+                                .buttonStyle(.plain).foregroundStyle(Theme.assistantText)
+                        } else if coach.local == nil && coach.online == nil && coach.reference == nil {
+                            coachIntro
+                        } else {
+                            if !coach.last.isEmpty {
+                                Text(coach.last).font(.callout).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                            }
+                            if let local = coach.local { MeetingAnswerView(answer: local, cloud: false) }
+                            if let reference = coach.reference { MeetingPracticeExcerpt(item: reference).id(reference.id) }
+                            if let online = coach.online, !online.failed || coach.pausedCloud == nil { MeetingAnswerView(answer: online, cloud: true) }
                         }
-                        if let local = coach.local { MeetingAnswerView(answer: local, cloud: false) }
-                        if let reference = coach.reference { MeetingPracticeExcerpt(item: reference).id(reference.id) }
-                        if let online = coach.online, !online.failed || coach.pausedCloud == nil { MeetingAnswerView(answer: online, cloud: true) }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .topLeading)
-            }.scrollBounceBehavior(.basedOnSize)
+                    }.frame(maxWidth: .infinity, alignment: .topLeading)
+                }.scrollBounceBehavior(.basedOnSize)
+            }
+            if let cue = coach.cue { MeetingCoachingLine(cue: cue) }
             if !compact && !model.running && coach.context.kind == .interview {
                 HStack {
                     Button { model.sheet = .prep } label: { Label("Interview prep", systemImage: "book.closed") }
@@ -182,7 +191,14 @@ struct MeetingCoachView: View {
                     if count > 0 { Text("\(count) ready").foregroundStyle(.secondary) }
                 }.font(.callout)
             }
-            if coach.mode.onlineEnabled && model.plan.ready && coach.pausedCloud == nil {
+            if livePin != nil {
+                Spacer(minLength: 0)
+                HStack {
+                    if coach.mode.onlineEnabled && model.plan.ready { MeetingUsageLink().font(.caption) }
+                    Spacer()
+                    assistantControls
+                }
+            } else if coach.mode.onlineEnabled && model.plan.ready && coach.pausedCloud == nil {
                 HStack(spacing: 6) {
                     Text("Using ChatGPT plan").fontWeight(.medium)
                     if !model.running && coach.context.kind != .general {

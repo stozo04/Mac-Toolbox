@@ -18,7 +18,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak(question, at: 6)
         try await waitUntil("priority request") { self.requests.active == 2 }
         speak(latest, at: 9, speaker: 2)
-        try await waitUntil(timeout: .seconds(1), "newest answer while old requests are stalled") { model.coach.pin?.offset == 9 }
+        try await waitUntil(timeout: .seconds(1), "newest answer while old requests are stalled") { model.coach.pin?.offset == 9 && model.coach.online?.pending == false }
         XCTAssertEqual(requests.peak, 2)
         XCTAssertEqual(requests.sent.last?.utterance, latest)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
@@ -391,7 +391,7 @@ final class MeetingGuidanceTests: MeetingCoachingTestCase {
         speak(question, at: 1, end: 3)
         try await waitUntil("first request active") { self.requests.active == 1 }
         speak(followUp, at: 3, end: 5, speaker: 2)
-        try await waitUntil("next answer") { model.coach.online?.text == response }
+        try await waitUntil("next answer") { model.coach.online?.text == response && model.coach.online?.pending == false }
         stalled.set(false)
         try await waitUntil("older answer arrived") { self.requests.active == 0 }
         XCTAssertEqual(model.coach.pin?.question, followUp)

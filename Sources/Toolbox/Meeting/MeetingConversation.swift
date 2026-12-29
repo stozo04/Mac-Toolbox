@@ -135,23 +135,26 @@ private struct MeetingSpeaker: View {
     @Environment(MeetingModel.self) private var model
     @State private var editing = false
     @State private var name = ""
+    @State private var allLines = false
     let turn: MeetingTurn
 
     var body: some View {
         let display = model.library.record?.name(for: turn) ?? turn.label
+        let key = model.library.record?.speakerKey(for: turn)
         HStack(spacing: 7) {
             Button {
-                name = turn.speakerKey.flatMap { model.library.record?.speakerNames?[$0] } ?? ""
+                name = model.library.record?.assignedName(for: turn) ?? ""
+                allLines = false
                 editing = true
             } label: {
                 HStack(spacing: 5) {
                     Text(verbatim: display).fontWeight(.semibold).lineLimit(1)
                     if turn.track == .microphone { Image(systemName: "mic.fill").font(.caption2) }
-                    if turn.final && turn.speakerKey != nil { Image(systemName: "chevron.down").font(.system(size: 9)) }
+                    if turn.final && key != nil { Image(systemName: "chevron.down").font(.system(size: 9)) }
                 }
             }.buttonStyle(.plain)
                 .foregroundStyle(turn.track == .microphone ? Theme.info : .primary)
-                .disabled(!turn.final || turn.speakerKey == nil || model.library.blocked || model.phase == .stopping)
+                .disabled(!turn.final || key == nil || model.library.blocked || model.phase == .stopping)
                 .help("Set speaker name").accessibilityHint("Edit the name displayed for this speaker")
                 .popover(isPresented: $editing, arrowEdge: .bottom) { nameEditor }
             if !turn.final {
@@ -165,9 +168,16 @@ private struct MeetingSpeaker: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Speaker name").font(.headline)
             TextField("Name", text: $name).textFieldStyle(.roundedBorder).onSubmit(save)
-            Text(turn.track == .microphone ? "Applies to your microphone for this meeting." :
-                    turn.speaker == nil ? "Only this line will change. No speaker number was detected." :
-                    "Applies to every \(turn.label) line. Speaker numbers are estimates.").meetingHint()
+            if model.library.record?.speakerKey(for: turn) == "mic" {
+                Text("Applies to your microphone for this meeting.").meetingHint()
+            } else if let speaker = turn.speaker, turn.track == .microphone, model.library.record?.sharedMicrophone == true {
+                Toggle("Apply to all lines from speaker \(speaker)", isOn: $allLines)
+                Text(allLines ? "Other lines you named individually keep their names." : "Only this line will change. Two voices can share a number.").meetingHint()
+            } else if let speaker = turn.speaker {
+                Text("Applies to every line from speaker \(speaker). Speaker numbers are estimates.").meetingHint()
+            } else {
+                Text("Only this line will change. No speaker number was detected.").meetingHint()
+            }
             HStack {
                 Button("Reset") { name = ""; save() }
                 Spacer()
@@ -178,7 +188,7 @@ private struct MeetingSpeaker: View {
     }
 
     private func save() {
-        model.library.name(turn, as: name)
+        model.library.name(turn, as: name, allLines: allLines)
         editing = false
     }
 }
@@ -217,9 +227,17 @@ struct MeetingCoachingLine: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "sparkles").accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: cue.label).font(.caption.weight(.semibold)).lineLimit(1).help(cue.label)
-                Text(verbatim: cue.text).font(.system(size: 14)).textSelection(.enabled)
-                    .lineLimit(4).help(cue.text).fixedSize(horizontal: false, vertical: true)
+                if cue.kind != .hint || cue.label != cue.kind.rawValue {
+                    Text(verbatim: cue.label).font(.caption.weight(.semibold)).lineLimit(1).help(cue.label)
+                }
+                let content = Text(verbatim: cue.kind == .hint ? MeetingTalkingPoints.display(cue.text) : cue.text)
+                    .font(.system(size: 14)).lineSpacing(2).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(Text(verbatim: cue.text)).accessibilityHint(Text(verbatim: cue.label))
+                ViewThatFits(in: .vertical) {
+                    content
+                    ScrollView { content.padding(.trailing, 8) }.scrollIndicatorsFlash(onAppear: true)
+                }.frame(maxHeight: 78).fixedSize(horizontal: false, vertical: true).help(cue.text)
             }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
             Button {
                 model.coach.live?.guidance.dismissCue(cue.id)
@@ -233,59 +251,119 @@ struct MeetingCoachingLine: View {
     }
 }
 
-/// A single stationary card. The transcript and each long answer scroll independently.
-private struct MeetingPinnedAnswer: View {
+/// Presentation only. Deliver each new word immediately, preserving the original
+/// answer for validation, attribution and the first-six-words measurement.
+enum MeetingTalkingPoints {
+    static func display(_ text: String) -> String {
+        var lines = [String]()
+        var start = text.startIndex
+        func append(until end: String.Index) {
+            let point = text[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !point.isEmpty else { return }
+            lines.append(point.hasPrefix("•") ? point : "• " + point)
+            start = end
+        }
+        text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .substringNotRequired]) { _, range, _, stop in
+            let end = range.lowerBound
+            // Foundation can report a sentence break inside a name such as .NET.
+            guard end > start, text[text.index(before: end)] != "." else { return }
+            append(until: end)
+            if lines.count == 2 { stop = true }
+        }
+        append(until: text.endIndex)
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// The live answer leads. Its question and attribution stay available without
+/// putting two extra lines between the listener and the first talking point.
+private struct MeetingAnswerControls: View {
     @Environment(MeetingModel.self) private var model
+    @State private var showingDetails = false
     let pin: MeetingAnswerPin
     let advice: MeetingCoach.Advice
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                Label("Assistant", systemImage: "pin.fill").font(.system(size: 14, weight: .semibold)).fixedSize()
-                Text(verbatim: pin.question).font(.callout).lineLimit(1).truncationMode(.tail).help(pin.question)
-                Spacer(minLength: 0)
-                Button {
-                    model.coach.dismissPin(pin.id)
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 17)).frame(width: 23, height: 23)
-                }.buttonStyle(.plain).accessibilityLabel("Dismiss answer").help("Dismiss answer")
-            }.fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .top, spacing: 20) {
+        HStack(spacing: 4) {
+            Button { showingDetails.toggle() } label: {
+                Image(systemName: "info.circle").frame(width: 23, height: 23)
+            }
+            .accessibilityLabel("Show answer details").help("Question and sources")
+            .popover(isPresented: $showingDetails) {
+                let content = VStack(alignment: .leading, spacing: 7) {
+                    Text(verbatim: pin.question).font(.headline)
+                    if let reference = advice.reference { Text("Saved practice · \(reference.source)") }
+                    if let local = advice.local { details(local) }
+                    if let online = advice.online { details(online) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.primary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                ViewThatFits(in: .vertical) {
+                    content
+                    ScrollView { content.padding(.trailing, 8) }
+                }
+                .frame(width: 290).frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true).padding()
+            }
+            Button { model.coach.dismissPin(pin.id) } label: {
+                Image(systemName: "xmark.circle").frame(width: 23, height: 23)
+            }.accessibilityLabel("Dismiss answer").help("Dismiss answer")
+        }.font(.system(size: 16)).buttonStyle(.plain).foregroundStyle(Theme.assistantText)
+    }
+
+    @ViewBuilder private func details(_ answer: MeetingSuggestion) -> some View {
+        Text(verbatim: answer.origin).font(.callout.weight(.medium))
+        if let evidence = answer.evidence {
+            Text(verbatim: evidence.fact)
+            Text(evidence.origin + " · " + evidence.date.formatted(date: .abbreviated, time: .omitted)).meetingHint()
+        }
+        if let first = answer.firstMS { Text("First readable text in \(first) ms").meetingHint() }
+        if let elapsed = answer.elapsedMS, elapsed != answer.firstMS { Text("Complete in \(elapsed) ms").meetingHint() }
+    }
+}
+
+/// A single stationary card. The transcript and each long answer scroll independently.
+struct MeetingPinnedAnswer: View {
+    let pin: MeetingAnswerPin
+    let advice: MeetingCoach.Advice
+    var compact = false
+
+    var body: some View {
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        HStack(alignment: .top, spacing: compact ? 5 : 12) {
+            layout {
+                if let online = advice.online { suggestion(online, live: true) }
                 if let reference = advice.reference {
                     column("Saved practice · \(reference.source)", text: reference.text)
                 } else if let local = advice.local {
                     suggestion(local)
                 }
-                if let online = advice.online {
-                    suggestion(online)
-                }
             }
+            MeetingAnswerControls(pin: pin, advice: advice)
         }
         .foregroundStyle(Theme.assistantText)
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, compact ? 8 : 14).padding(.vertical, compact ? 6 : 10)
         .background(Theme.assistant.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .contain)
     }
 
-    private func suggestion(_ value: MeetingSuggestion) -> some View {
-        column(value.origin, text: value.text.isEmpty && value.pending ? "Thinking…" : value.text)
+    private func suggestion(_ value: MeetingSuggestion, live: Bool = false) -> some View {
+        column(value.origin, text: value.text.isEmpty && value.pending ? "Thinking…" : value.text,
+               showSource: !live, points: live && !value.text.isEmpty && !value.failed && !value.abstained)
     }
 
-    private func column(_ title: String, text: String) -> some View {
+    private func column(_ title: String, text: String, showSource: Bool = true, points: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            let heading = Text(verbatim: title).font(.caption.weight(.semibold)).lineLimit(1).help(title)
-            let answer = Text(verbatim: text).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
+            if showSource { Text(verbatim: title).font(.caption.weight(.semibold)).lineLimit(1).help(title) }
+            let display = points ? MeetingTalkingPoints.display(text) : text
+            let answer = Text(verbatim: display).font(.system(size: compact ? 14 : 15, weight: .medium)).lineSpacing(compact ? 2 : 4).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(Text(verbatim: text)).accessibilityHint(Text(verbatim: title))
             ViewThatFits(in: .vertical) {
-                VStack(alignment: .leading, spacing: 4) { heading; answer }
+                answer
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        heading
-                        Spacer()
-                        Label("Scroll for more", systemImage: "arrow.up.and.down").font(.caption2)
-                    }
                     ScrollView { answer.padding(.trailing, 8) }.scrollIndicatorsFlash(onAppear: true)
+                    Label("Scroll for more", systemImage: "arrow.up.and.down").font(.caption2)
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -333,7 +411,7 @@ private struct MeetingAssistantMessage: View {
         VStack(alignment: .leading, spacing: 7) {
             Label("Assistant", systemImage: "sparkles").font(.system(size: 14, weight: .semibold))
             let drafted = advice.online.map { !$0.text.isEmpty && !$0.abstained && !$0.failed } ?? false
-            if drafted, let online = advice.online { answer(online) }
+            if drafted, let online = advice.online { answer(online, points: true) }
             if let local = advice.local { answer(local) }
             if let reference = advice.reference {
                 Text(verbatim: reference.text).lineLimit(expanded || reference.text.count <= 250 ? nil : (drafted ? 2 : 6)).textSelection(.enabled)
@@ -353,11 +431,11 @@ private struct MeetingAssistantMessage: View {
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private func answer(_ value: MeetingSuggestion) -> some View {
+    @ViewBuilder private func answer(_ value: MeetingSuggestion, points: Bool = false) -> some View {
         if value.text.isEmpty && value.pending {
             Text("Thinking…").font(.callout)
         } else {
-            Text(verbatim: value.text).textSelection(.enabled)
+            Text(verbatim: points ? MeetingTalkingPoints.display(value.text) : value.text).textSelection(.enabled)
             Text(verbatim: value.origin).font(.caption).fontWeight(.medium)
         }
     }

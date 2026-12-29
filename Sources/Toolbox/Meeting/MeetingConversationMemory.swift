@@ -8,6 +8,9 @@ struct MeetingConversationMemory {
         let through: Double
         let excerpt: MeetingExcerpt
         let terms: Set<String>
+        let routingText: String
+        let words: Set<Substring>
+        let needsName: Bool
 
         init(_ speech: MeetingSpokenTurn) {
             let turn = speech.turn
@@ -21,6 +24,11 @@ struct MeetingConversationMemory {
             let source = MeetingExcerpt.SpokenSource(segmentIDs: speech.segmentIDs, speaker: speech.label, offset: offset, user: speech.role == .user)
             excerpt = .init(kind: .conversation, label: label, text: String(text), speech: source)
             terms = MeetingLookup.terms(excerpt.text)
+            // A name can fall outside the excerpt. Index the original address
+            // once, locally, without changing what can appear in a request.
+            routingText = source.user ? "" : speech.routingText
+            words = Set(MeetingTopic.normalized(routingText).split(separator: " "))
+            needsName = !source.user && MeetingQuestion.route(routingText, name: "", others: [], group: false, remote: true, overlap: false) != .skip
         }
     }
 
@@ -36,9 +44,30 @@ struct MeetingConversationMemory {
         prepared = nil
     }
 
-    private var prepared: (id: String, through: Double, terms: Set<String>, matches: [MeetingExcerpt])?
+    private struct Selection {
+        let id: String
+        let through: Double
+        let terms: Set<String>
+        let active: String?
+        let matches: [MeetingExcerpt]
+    }
+    private var prepared: Selection?
 
     func contains(_ id: String) -> Bool { entries.contains { $0.id == id } }
+
+    func excluded(by audience: MeetingAudience) -> Set<String> {
+        let names = audience.firstNames
+        return Set(entries.compactMap { entry in
+            if names.isDisjoint(with: entry.words) { return audience.requireName && entry.needsName ? entry.id : nil }
+            return audience.keepsAsContext(entry.routingText) ? nil : entry.id
+        })
+    }
+
+    mutating func removeAll(_ ids: Set<String>) {
+        entries.removeAll { ids.contains($0.id) }
+        important.removeAll(where: ids.contains)
+        prepared = nil
+    }
 
     mutating func remove(_ id: String) {
         if let index = entries.lastIndex(where: { $0.id == id }) {
@@ -61,14 +90,14 @@ struct MeetingConversationMemory {
 
     /// Prepare matches as speech grows. The score selects evidence, never whether to help.
     /// Include adjacent replies so a correction or a short answer survives with its question.
-    mutating func context(for speech: MeetingSpokenTurn) -> [MeetingExcerpt] {
+    mutating func context(for speech: MeetingSpokenTurn, active: String? = nil) -> [MeetingExcerpt] {
         let turn = speech.turn
         let terms = MeetingLookup.terms(turn.text)
-        if let prepared, prepared.id == turn.id, prepared.through == speech.through, prepared.terms == terms { return prepared.matches }
+        if let prepared, prepared.id == turn.id, prepared.through == speech.through, prepared.terms == terms, prepared.active == active { return prepared.matches }
         let eligible = entries.indices.filter { entries[$0].through <= speech.through && entries[$0].id != turn.id }
         let recent = eligible.suffix(8)
         var selected = Set(recent)
-        for index in eligible where important.contains(entries[index].id) { selected.insert(index) }
+        for index in eligible where entries[index].id == active || important.contains(entries[index].id) { selected.insert(index) }
         let topic = recent.suffix(2).reduce(terms) { $0.union(entries[$1].terms) }
         let matches = eligible.dropLast(recent.count).compactMap { index -> (index: Int, score: Int)? in
             let words = entries[index].terms
@@ -85,7 +114,7 @@ struct MeetingConversationMemory {
             if let next = eligible.first(where: { $0 > index }) { selected.insert(next) }
         }
         let result = selected.sorted().map { entries[$0].excerpt }
-        prepared = (turn.id, speech.through, terms, result)
+        prepared = Selection(id: turn.id, through: speech.through, terms: terms, active: active, matches: result)
         return result
     }
 }
