@@ -8,6 +8,7 @@ final class MeetingCalendarTests: XCTestCase {
         var requests = 0
         var reads = [String]()
         var items = [MeetingInvite]()
+        var failure: Error?
 
         func choices() async throws -> [MeetingCalendar.Choice] {
             requests += 1
@@ -18,6 +19,7 @@ final class MeetingCalendarTests: XCTestCase {
         func events(_ id: String, start: Date, end: Date) throws -> [MeetingInvite] {
             guard authorized else { throw MeetingFailure("Calendar permission missing.") }
             reads.append(id)
+            if let failure { throw failure }
             XCTAssertEqual(end.timeIntervalSince(start), 48 * 3_600)
             return items
         }
@@ -107,6 +109,60 @@ final class MeetingCalendarTests: XCTestCase {
         XCTAssertEqual(model.library.draft.notes, "My notes")
         await model.chooseCalendar(nil)
         XCTAssertEqual(model.library.title, "An edited title")
+        await model.library.flush()
+    }
+
+    func testCancellationKeepsTheSavedSelectionAndPermitsImmediateRefresh() async throws {
+        let synced = Synced()
+        synced.items = [current, next]
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("work")
+        model.useCalendarEvent(next)
+        for failure in [CancellationError() as Error, URLError(.cancelled)] {
+            let before = model.calendar.updated
+            synced.failure = failure
+            await model.refreshIfNeeded(force: true)
+            XCTAssertEqual(model.calendar.events, [current, next])
+            XCTAssertEqual(model.invite, next)
+            XCTAssertEqual(model.calendar.updated, before)
+            XCTAssertNil(model.calendar.error)
+            synced.failure = nil
+            let reads = synced.reads.count
+            await model.refreshIfNeeded()
+            XCTAssertEqual(synced.reads.count, reads + 1)
+        }
+        await model.library.flush()
+    }
+
+    func testTransientRefreshFailureKeepsManualChoiceWithoutSavingStaleDetails() async throws {
+        let synced = Synced()
+        var later = next
+        later.start = Date().addingTimeInterval(1_200)
+        synced.items = [current, later]
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("work")
+        model.useCalendarEvent(later)
+        let date = model.calendar.updated
+        for failure in [URLError(.notConnectedToInternet) as Error, MeetingFailure("Temporarily unavailable.", httpStatus: 503)] {
+            synced.failure = failure
+            await model.refreshIfNeeded(force: true)
+            XCTAssertNotNil(model.calendar.error)
+            XCTAssertEqual(model.calendar.updated, date)
+            XCTAssertFalse(model.invitationStillValid())
+            XCTAssertFalse(model.canUseCalendarEvent)
+            XCTAssertEqual(model.invite, later)
+            XCTAssertEqual(model.library.draft.title, later.title)
+        }
+        synced.failure = nil
+        await model.refreshIfNeeded(force: true)
+        XCTAssertEqual(model.invite, later, "The other imminent meeting must not take over the draft")
+        XCTAssertTrue(model.invitationStillValid())
+        synced.failure = MeetingFailure("No longer allowed.", httpStatus: 403)
+        await model.refreshIfNeeded(force: true)
+        XCTAssertTrue(model.calendar.events.isEmpty)
+        XCTAssertNil(model.invite)
         await model.library.flush()
     }
 

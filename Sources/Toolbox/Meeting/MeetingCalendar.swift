@@ -102,7 +102,7 @@ final class MeetingCalendar {
         }
     }
 
-    func refresh(_ id: String) async {
+    func refresh(_ id: String) async -> Bool {
         await operation {
             let start = Date()
             let end = start.addingTimeInterval(48 * 3_600)
@@ -111,8 +111,10 @@ final class MeetingCalendar {
                 if id == Self.direct { list = try await MeetingGoogle.events(start: start, end: end) }
                 else { list = try local.events(id, start: start, end: end) }
             } catch {
-                // A revoked calendar must not leave selectable invitations in memory.
-                clearCache()
+                // Leaving the page or a temporary network failure says
+                // nothing about whether a manually selected event exists.
+                // Access failures, including an expired grant, clear it.
+                if !Self.isCancellation(error) && !Self.isTemporary(error) { clearCache() }
                 throw error
             }
             try Task.checkCancellation()
@@ -123,20 +125,34 @@ final class MeetingCalendar {
         }
     }
 
-    private func operation(_ work: () async throws -> Void) async {
-        guard !busy else { return }
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    private static func isTemporary(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        guard let status = (error as? MeetingFailure)?.httpStatus else { return false }
+        return status == 408 || status == 429 || (500...599).contains(status)
+    }
+
+    @discardableResult
+    private func operation(_ work: () async throws -> Void) async -> Bool {
+        guard !busy else { return false }
         busy = true
-        error = nil
         let start = MeetingMetrics.now
         defer {
             busy = false
             performance.record(.calendar, MeetingMetrics.elapsed(start), warnAbove: 12_000)
         }
-        do { try await work() }
-        catch is CancellationError { return }
-        catch {
+        do {
+            try await work()
+            error = nil
+            return true
+        } catch {
+            if Self.isCancellation(error) { return false }
             self.error = (error as? MeetingFailure)?.message ?? "Calendar is unavailable. Retry or reconnect your account."
             performance.metrics.event("Calendar operation failed", stage: .calendar, level: .warning, error: error)
+            return false
         }
     }
 }
@@ -170,8 +186,15 @@ extension MeetingModel {
     /// A refresh or permission change can occur while audio starts.
     func invitationStillValid() -> Bool {
         guard let invite, library.settings.calendarID != nil else { return true }
-        guard checkCalendarAccess(), calendar.error == nil, calendar.events.contains(invite) else {
+        guard checkCalendarAccess(), calendar.events.contains(invite) else {
             discardInvalidInvite()
+            return false
+        }
+        if calendar.error != nil {
+            if !running {
+                sheet = nil
+                notice = MeetingIssue("Calendar couldn’t refresh. Retry in Calendar or remove the event from your draft.", isError: false)
+            }
             return false
         }
         return true
@@ -190,8 +213,12 @@ extension MeetingModel {
     func refreshIfNeeded(force: Bool = false) async {
         guard library.prepared, !calendar.busy, checkCalendarAccess(), let id = library.settings.calendarID else { return }
         if force || calendar.lastRefresh == 0 || MeetingMetrics.now - calendar.lastRefresh > 60_000 {
+            guard await calendar.refresh(id) else {
+                calendar.lastRefresh = 0
+                if calendar.error != nil && calendar.events.isEmpty { discardInvalidInvite() }
+                return
+            }
             calendar.lastRefresh = MeetingMetrics.now
-            await calendar.refresh(id)
         }
         guard !running, !finished, library.settings.calendarID == id else { return }
         if calendar.error != nil || invite.map({ item in !calendar.events.contains { $0.id == item.id } }) == true {
@@ -226,7 +253,7 @@ extension MeetingModel {
     }
 
     func useCalendarEvent(_ event: MeetingInvite) {
-        guard canUseCalendarEvent, checkCalendarAccess() else { return }
+        guard canUseCalendarEvent, checkCalendarAccess(), library.settings.calendarID == nil || calendar.events.contains(event) else { return }
         selectTab(.current)
         select(event)
     }

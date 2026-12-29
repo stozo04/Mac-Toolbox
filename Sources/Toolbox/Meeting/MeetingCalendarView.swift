@@ -66,11 +66,12 @@ struct MeetingCalendarView: View {
                             HStack {
                                 Button("Use this meeting") {
                                     model.useCalendarEvent(event)
-                                }.buttonStyle(.borderedProminent)
+                                }.buttonStyle(.borderedProminent).disabled(!model.canUseCalendarEvent)
                                 if !model.finished && model.invite != nil {
                                     Button("Remove from draft") { model.select(nil); selected = nil }
+                                        .disabled(model.running || calendar.busy)
                                 }
-                            }.disabled(!model.canUseCalendarEvent)
+                            }
                         }
                     }
                     MeetingPanel {
