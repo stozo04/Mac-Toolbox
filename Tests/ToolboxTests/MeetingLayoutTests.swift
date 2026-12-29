@@ -449,7 +449,31 @@ final class MeetingLayoutTests: XCTestCase {
         XCTAssertEqual(connected.sheet, .startAssistant)
         XCTAssertEqual(connected.review.count, 1)
         try renderDialog(connected, name: "Review")
+        let folder = files.root.appendingPathComponent("Interview", isDirectory: true)
+        let company = folder.appendingPathComponent("Acorn", isDirectory: true)
+        try MeetingFiles.create(company)
+        try "Software engineer".write(to: folder.appendingPathComponent("Résumé.md"), atomically: true, encoding: .utf8)
+        try "Engineering position".write(to: company.appendingPathComponent("Position.txt"), atomically: true, encoding: .utf8)
+        connected.review.changeFolder(folder)
+        XCTAssertFalse(connected.canConfirmAssistant)
+        try await waitUntil("both scopes offered for review") { connected.canConfirmAssistant }
+        XCTAssertEqual(connected.review.count, 3)
+        try renderDialog(connected, name: "Interview-folder", active: .inactive)
+        let extra = files.root.appendingPathComponent("Extra.txt")
+        try "Bring a question about the role.".write(to: extra, atomically: true, encoding: .utf8)
+        connected.review.add([extra])
+        try await waitUntil("one more document") { connected.canConfirmAssistant }
+        XCTAssertEqual(connected.review.count, 4)
+        try renderDialog(connected, name: "Interview-files")
+        connected.library.settings.system = false
+        connected.library.settings.requireName = true
+        connected.review.add([files.root.appendingPathComponent("Unsupported.bin")])
+        try await waitUntil("unsupported file notice") { !connected.review.reading && connected.review.warning != nil }
+        try renderDialog(connected, name: "Interview-notices")
+        connected.library.settings.system = true
+        connected.library.settings.requireName = false
         connected.offerSources(MeetingContext(.work, "Checkout"))
+        XCTAssertTrue(connected.review.items.isEmpty)
         try renderDialog(connected, name: "Work-review")
         connected.sheet = nil
         XCTAssertFalse(connected.running)
@@ -457,14 +481,14 @@ final class MeetingLayoutTests: XCTestCase {
         await connected.library.flush()
     }
 
-    @MainActor private func renderDialog(_ model: MeetingModel, name: String) throws {
+    @MainActor private func renderDialog(_ model: MeetingModel, name: String, active: ControlActiveState = .key) throws {
         for dark in [true, false] {
             let state = AppState(arguments: ["--page", "Meeting"])
             state.isDark = dark
             let view = MeetingDialog().background(Theme.background).tint(Theme.selection)
                 .environment(state).environment(model)
                 .environment(\.colorScheme, dark ? .dark : .light)
-                .environment(\.controlActiveState, .key)
+                .environment(\.controlActiveState, active)
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 600, height: 550), styleMask: [.titled], backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

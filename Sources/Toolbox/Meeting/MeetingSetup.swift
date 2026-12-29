@@ -115,14 +115,13 @@ struct MeetingTranscriptChoice: View {
 
 struct MeetingSourceSelection: View {
     @Environment(MeetingModel.self) private var model
-    @State private var expanded = false
     @State private var choosing = false
     private var review: MeetingSourceReview { model.review }
     private var group: MeetingContext { review.group }
     private var isWork: Bool { group.kind == .work }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: review.expanded ? 9 : 12) {
             let modelName = model.plan.selectedModel?.label ?? "ChatGPT"
             let effort = model.plan.liveEffort.map { " · " + $0.title } ?? ""
             Text((model.sheet == .startAssistant ? "Step 2 of 2 · ChatGPT · " : "Meeting Assistant · ChatGPT · ") + modelName + effort)
@@ -140,7 +139,7 @@ struct MeetingSourceSelection: View {
                     Spacer()
                     Button { choosing = true } label: {
                         HStack(spacing: 6) {
-                            Text(group.name.isEmpty ? (isWork ? "Choose project" : "Shared") : group.name).lineLimit(1)
+                            Text(group.reviewName).lineLimit(1)
                             Image(systemName: "chevron.right").font(.caption)
                         }.foregroundStyle(Theme.info)
                     }.buttonStyle(.borderless).disabled(model.groupLocked)
@@ -153,7 +152,7 @@ struct MeetingSourceSelection: View {
                 Text("This choice is for guidance only. The meeting’s group in History stays unchanged.").meetingHint()
             }
             sourceList
-            if isWork && !group.name.isEmpty { folder }
+            if group.kind == .interview || (isWork && !group.name.isEmpty) { folder }
             if review.reading {
                 HStack { ProgressView().controlSize(.small); Text("Reading files on this Mac…").meetingHint() }
             } else if let warning = review.warning { Text(warning).meetingHint(Theme.caution) }
@@ -178,6 +177,9 @@ struct MeetingSourceSelection: View {
                 MeetingUsageLink()
             }
         }
+        // Leave the approval controls visible in the smallest window. The
+        // source list can scroll when more than one setup warning is present.
+        .frame(maxHeight: 455)
     }
 
     private var disclosure: String {
@@ -189,20 +191,22 @@ struct MeetingSourceSelection: View {
 
     private func choose(_ selection: MeetingContext) {
         guard selection != group else { return }
-        expanded = false
         model.offerSources(selection)
     }
 
     private var sourceList: some View {
         @Bindable var model = model
+        @Bindable var review = model.review
+        let rows = review.visibleRows
+        let practice = review.practiceCount
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
-                Button { expanded.toggle() } label: {
+                Button { review.expanded.toggle() } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption.bold()).frame(width: 10)
+                        Image(systemName: review.expanded ? "chevron.down" : "chevron.right").font(.caption.bold()).frame(width: 10)
                         Text("Sources · \(model.shareSources ? review.count : 0) selected").fontWeight(.semibold)
                     }
-                }.buttonStyle(.borderless).foregroundStyle(Theme.info).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                }.buttonStyle(.borderless).foregroundStyle(Theme.info).accessibilityValue(review.expanded ? "Expanded" : "Collapsed")
                 Spacer()
                 Button {
                     let files = MeetingChoose.files("Add files for this meeting", types: [.plainText, .pdf, UTType(filenameExtension: "md") ?? .text,
@@ -210,42 +214,54 @@ struct MeetingSourceSelection: View {
                     guard !files.isEmpty else { return }
                     review.add(files, includeExisting: model.shareSources)
                     model.shareSources = true
-                    expanded = true
                 } label: {
                     Label("Add Files…", systemImage: "plus")
-                }.buttonStyle(.borderless).disabled(review.reading)
+                }.buttonStyle(.borderless).disabled(review.reading).help("Add files for this meeting only")
             }
-            if expanded {
-                Toggle("Use sources", isOn: $model.shareSources).toggleStyle(ToolboxSwitchStyle())
-                if review.items.isEmpty {
+            if review.expanded {
+                HStack {
+                    Toggle("Use sources", isOn: $model.shareSources).toggleStyle(ToolboxSwitchStyle())
+                    Spacer()
+                    if practice > 0 {
+                        Toggle("Include practice (\(practice))", isOn: $review.includePractice)
+                            .toggleStyle(ToolboxSwitchStyle()).disabled(!model.shareSources)
+                            .help("Include saved practice examples in this review. Your library stays unchanged.")
+                    }
+                }
+                if rows.isEmpty {
                     Text("No sources selected. Add files or choose a group.").meetingHint()
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 5) {
-                            ForEach(review.items) { row in
-                                MeetingReviewItem(source: row.source, included: Binding(
+                            ForEach(rows) { row in
+                                MeetingReviewItem(row: row, included: Binding(
                                     get: { !review.excluded.contains(row.id) }, set: { review.select(row, $0) }
                                 ))
                             }
                         }
                     }
-                    .frame(height: min(148, CGFloat(review.items.count * 36)))
+                    .frame(minHeight: 28, maxHeight: CGFloat(min(rows.count, 4) * 33 - 5))
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .layoutPriority(-1)
                     .disabled(!model.shareSources)
                 }
+            } else {
+                Text("Add files for this meeting only.").font(.caption).foregroundStyle(.secondary)
             }
-            Text("Added files are for this meeting only.").font(.caption).foregroundStyle(.secondary)
         }.meetingInset()
     }
 
     @ViewBuilder private var folder: some View {
         let projects = review.projects
         let folder = projects.folder(for: group)
+        let title = isWork ? "Link Project Folder…" : "Link Interview Folder…"
+        let prompt = isWork ? "Choose this project’s folder" : "Choose the shared folder for all interviews"
         HStack {
             Button {
-                guard let url = MeetingChoose.file("Choose this project’s folder", folder: true) else { return }
+                guard let url = MeetingChoose.file(prompt, folder: true) else { return }
                 review.changeFolder(url)
             } label: {
-                Label(folder?.lastPathComponent ?? "Link Project Folder…", systemImage: "folder").lineLimit(1)
+                Label(folder?.lastPathComponent ?? title, systemImage: "folder").lineLimit(1)
             }.buttonStyle(.borderless)
             Spacer()
             if folder != nil {
@@ -255,32 +271,38 @@ struct MeetingSourceSelection: View {
             }
         }.disabled(review.reading)
         if let error = projects.error { Text(error).meetingHint(Theme.error) }
-        else if folder != nil {
+        else if !isWork {
+            if folder != nil && !group.name.isEmpty && !review.reading && !review.companies.contains(where: group.includes(round:)) {
+                Text("Files here apply to all interviews. No subfolder matches this company.").meetingHint()
+            } else {
+                Text("Files here apply to all interviews. Name each subfolder for its company.").meetingHint()
+            }
+        } else if folder != nil {
             Text("This project reuses top-level text, Markdown and PDF files. Subfolders are excluded.").meetingHint()
         }
     }
 }
 
 private struct MeetingReviewItem: View {
-    let source: MeetingExcerpt
+    let row: MeetingSourceReview.Row
     @Binding var included: Bool
     @State private var preview = false
 
     var body: some View {
         HStack {
-            Toggle(source.label, isOn: $included).labelsHidden().toggleStyle(.checkbox)
+            Toggle(row.label, isOn: $included).labelsHidden().toggleStyle(.checkbox)
             Button { preview = true } label: {
                 HStack {
-                    Text(verbatim: source.label).lineLimit(1).truncationMode(.middle)
+                    Text(verbatim: row.label).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(source.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+                    Text(row.source.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.info)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).help("Review the text that will be shared")
                 .popover(isPresented: $preview) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(verbatim: source.label).font(.headline).lineLimit(2)
-                        ScrollView { Text(verbatim: source.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        Text(verbatim: row.label).font(.headline).lineLimit(2)
+                        ScrollView { Text(verbatim: row.source.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                     }.frame(width: 375, height: 245).padding()
                 }
         }.frame(height: 28)
@@ -296,7 +318,7 @@ private struct MeetingGroupSearch: View {
 
     private var proposal: MeetingContext { MeetingContext(group.kind, query) }
     private var groups: [MeetingContext] {
-        model.groups.filter { $0.kind == group.kind && (proposal.name.isEmpty || $0.name.localizedCaseInsensitiveContains(proposal.name)) }
+        model.reviewGroups.filter { $0.kind == group.kind && (proposal.name.isEmpty || $0.name.localizedCaseInsensitiveContains(proposal.name)) }
     }
 
     var body: some View {
@@ -325,7 +347,7 @@ private struct MeetingGroupSearch: View {
     private func row(_ item: MeetingContext) -> some View {
         Button { pick(item) } label: {
             HStack {
-                Text(item.name.isEmpty ? "Shared" : item.name).lineLimit(1)
+                Text(item.reviewName).lineLimit(1)
                 Spacer()
                 if item == group { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.info) }
             }

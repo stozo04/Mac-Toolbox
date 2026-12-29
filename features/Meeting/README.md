@@ -6,7 +6,7 @@ Open **Meeting** from the top bar or launch a debug build with `--page Meeting -
 
 1. Pick an event or leave the calendar empty for an ad hoc call. **Start Meeting** opens setup. No audio or meeting text leaves this step.
 2. **Use Meeting Assistant?** Choose **No** and then **Start Meeting** for transcription and notes on this Mac. This skips source selection. **Yes** is the highlighted choice when ChatGPT is connected and the usage notice has been reviewed. Otherwise the option explains what’s missing and remains disabled.
-3. With **Yes**, review the proposed meeting type and group. Expand **Sources** to read or exclude items, or use **Add Files…** for just this meeting. **Share & Start Meeting** starts local capture and, once input is ready, sends the selected text to ChatGPT. **Back** or Escape returns from step 2 to the Assistant choice without sharing. **Cancel** is available on the first step and when enabling Assistant in an ongoing meeting. A linked project folder remains a local preference.
+3. With **Yes**, review the proposed meeting type and group. Expand **Sources** to read or exclude items, or use **Add Files…** for just this meeting. **Share & Start Meeting** starts local capture and, once input is ready, sends the selected text to ChatGPT. **Back** or Escape returns from step 2 to the Assistant choice without sharing. **Cancel** is available on the first step and when enabling Assistant in an ongoing meeting. Folder links remain local preferences.
 
 ## In a meeting
 
@@ -44,11 +44,28 @@ The orange **Warm Up** button is optional for NVIDIA. Use it before an interview
 
 In **Review sources**, use **Interview**, **Work** or **Personal**. Calendar suggestions use the title and known groups on this Mac. Check the choice before starting. Click the blue company or project name to search or create a group. Changing groups discards unapproved one-time attachments and opens that group’s selection. **Use sources** starts on for every new review.
 
-- **Interview** includes shared career facts and practice examples plus only that company’s material and previous rounds. **Shared** excludes all company-specific items. A résumé is available here only after its contents have been imported.
+- **Interview** includes shared career facts and practice examples plus only that company’s material and previous rounds. **Shared** excludes all company-specific items. For a personal fact or practice example, leave Company blank to make it available to every interview.
 - **Work** includes saved meetings and notes for the chosen project. **Link Project Folder…** also remembers one local folder per project. The same folder cannot be assigned to two projects. The folder is checked each time the selection opens. A moved or replaced folder needs review. **Unlink** leaves the originals alone.
 - **Personal** starts with an empty selection. You can still attach individual files.
 
-The source list is collapsed initially and shows the selected count. Expand it, click a row to review its exact text and uncheck anything to omit. **Add Files…** works with UTF-8 text, Markdown and text-based PDFs. Scans examine only visible top-level files. They skip links, unsupported formats, some credential patterns and PDFs that need OCR. Check the list yourself for sensitive material. A scan reads up to 200 files, stopping after about 4 MB of extracted text. Combined inputs above 400,000 encoded bytes require a smaller selection. The app never silently trims a selected document. Changes to a file after review do not change the snapshot.
+The source list shows the selected count. Expand it, click a row to review its exact text and uncheck anything to omit. Exclusions for saved items and linked files last through company changes in the same review. A fresh review starts with a fresh selection. **Add Files…** and linked folders support UTF-8 text, Markdown and text-based PDFs. Export a Word document to one of those formats first. Scans skip hidden files, links, unsupported formats, some credential patterns and PDFs that need OCR. Check the list yourself for sensitive material. A scan reads up to 200 files, stopping after about 4 MB of extracted text. Combined inputs above 400,000 encoded bytes require a smaller selection. The app never silently trims a selected document. Changes to a file after review do not change the snapshot.
+
+### Use one résumé across companies
+
+In [Review sources](../../images/Meeting/Interview-folder.png), select **Interview → Link Interview Folder…**. Choose the parent folder once. Put your résumé and other details you want to reuse directly inside it. Keep each job posting in a subfolder named for its company.
+
+    Interview/
+      Résumé.pdf
+      Acorn/
+        Position.md
+      Birch/
+        Requirements.txt
+
+Choose **Acorn** to review the résumé and Acorn’s position. Choose **Birch** to keep the same résumé and switch to Birch’s requirements. Choose **Shared** for just the top-level files. A company must match the full folder name, ignoring case. Toolbox looks only one level down. The company menu lists matching folders during review, without adding them to calendar suggestions. Work and Personal never inherit interview files.
+
+The link applies to every interview. **Unlink** removes the link for all companies and leaves the files in place. Review the exact text each time. A linked file stays a document, separate from approved personal facts. When you already have the same material in a saved fact, you can uncheck the duplicate.
+
+Turn off **Include practice** in the expanded source list to leave out all saved rehearsal examples at once. Facts, linked files and approved history stay available. The switch starts on for a new review. To leave a mock call out of a real round, keep it in its own group or choose **Ungrouped** for it in History.
 
 In **History**, select a saved meeting and choose **Assign group**. Pick the type and the company or project, then **Save group**. To start a new group from this meeting, choose **New group**, enter its name and click **Create & assign**. Use the same name for every round. Change a group or select **Ungrouped** to remove a meeting from future lookups. Older and imported meetings start ungrouped. Replacing a file outside Toolbox drops its assignment. New meetings keep the named group chosen at the start.
 

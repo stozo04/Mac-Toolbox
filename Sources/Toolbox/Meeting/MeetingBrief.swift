@@ -7,30 +7,6 @@ struct MeetingBrief: Equatable, Sendable {
     let items: [MeetingExcerpt]
     static let limit = 400_000
 
-    static func sources(for group: MeetingContext, facts: [MeetingFact], practice: [MeetingReference], history: [MeetingRecord]) -> [MeetingExcerpt] {
-        var items = [MeetingExcerpt]()
-        for item in facts where group.includes(company: item.company) {
-            items.append(.init(kind: .fact, label: item.topic, text: item.fact))
-        }
-        for entry in practice where group.includes(company: entry.company) {
-            let text = entry.question.isEmpty ? entry.text : entry.question + "\n" + entry.text
-            items.append(.init(kind: .practice, label: entry.title, text: text))
-        }
-        guard group.kind != .general, !group.name.isEmpty else { return items }
-        for record in MeetingRecord.newestFirst(history) where !record.isUnfinished {
-            let date = String(record.startedAt.prefix(10))
-            func append(_ text: String, _ kind: MeetingExcerpt.Kind) {
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                items.append(.init(kind: kind, label: record.title + " · " + date, text: date + "\n" + text))
-            }
-            append(record.notes, .notes)
-            if let summary = record.generatedNotes, summary.matches(record) { append(summary.text, .summary) }
-            let lines = record.segments.filter(\.final).map { $0.label + ": " + $0.text }
-            append(lines.joined(separator: "\n"), .transcript)
-        }
-        return items
-    }
-
     static func serialize(_ payload: Any) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
         guard let text = String(data: data, encoding: .utf8) else { throw MeetingFailure("Couldn’t encode the meeting context.") }
@@ -52,12 +28,32 @@ final class MeetingSourceReview {
     let projects: MeetingProjectFiles
     private let performance: MeetingPerformance
     private(set) var group = MeetingContext.general
+    private(set) var companies = [MeetingContext]()
+    var expanded = false
+    var includePractice = true { didSet { measure() } }
+
+    enum Choice: Hashable {
+        case saved(MeetingExcerpt.Kind, String)
+        case file(MeetingContext, String)
+    }
+
     // A lazy row can outlive its group. Keep the reviewed text with the row, and
     // never let a delayed action change a different source in the same position.
     struct Row: Identifiable {
         let id = UUID()
         let source: MeetingExcerpt
-        let projectFile: Bool
+        var savedID: String?
+        var folder: MeetingContext?
+
+        var choice: Choice? {
+            if let folder { return .file(folder.scopeKey, source.label) }
+            return savedID.map { .saved(source.kind, $0) }
+        }
+
+        var label: String {
+            guard let folder, folder.kind == .interview else { return source.label }
+            return folder.reviewName + " / " + source.label
+        }
     }
 
     private(set) var items = [Row]()
@@ -65,7 +61,7 @@ final class MeetingSourceReview {
     private(set) var size = 0
     private(set) var reading = false
     private(set) var warning: String?
-    private var excludedFilenames = Set<String>()
+    private var omitted = Set<Choice>()
     private var task: Task<Void, Never>?
     private var generation = UUID()
 
@@ -74,16 +70,17 @@ final class MeetingSourceReview {
         self.performance = performance
     }
 
-    var chosen: MeetingBrief { MeetingBrief(group: group, items: items.compactMap { excluded.contains($0.id) ? nil : $0.source }) }
-    var count: Int { items.count - excluded.count }
+    var practiceCount: Int { items.count { $0.source.kind == .practice } }
+    var visibleRows: [Row] { includePractice ? items : items.filter { $0.source.kind != .practice } }
+    var chosen: MeetingBrief { MeetingBrief(group: group, items: visibleRows.compactMap { excluded.contains($0.id) ? nil : $0.source }) }
+    var count: Int { visibleRows.count { !excluded.contains($0.id) } }
     var tooLarge: Bool { size > MeetingBrief.limit }
 
     func select(_ row: Row, _ include: Bool) {
-        guard items.contains(where: { $0.id == row.id }) else { return }
+        guard visibleRows.contains(where: { $0.id == row.id }) else { return }
         if include { excluded.remove(row.id) } else { excluded.insert(row.id) }
-        if row.projectFile {
-            let name = row.source.label
-            if include { excludedFilenames.remove(name) } else { excludedFilenames.insert(name) }
+        if let choice = row.choice {
+            if include { omitted.remove(choice) } else { omitted.insert(choice) }
         }
         measure()
     }
@@ -95,16 +92,50 @@ final class MeetingSourceReview {
     }
 
     func clear() {
+        omitted = []
+        reset(for: .general)
+        includePractice = true
+    }
+
+    // A linked résumé can be offered again when the user chooses a company.
+    // Remember exclusions until this review is dismissed, without retaining
+    // the text of a document or a saved meeting from a different group.
+    private func reset(for selection: MeetingContext) {
         task?.cancel()
         generation = UUID()
         task = nil
         reading = false
         items = []
-        excludedFilenames = []
+        companies = []
+        expanded = false
         excluded = []
         size = 0
         warning = nil
-        group = .general
+        group = selection
+    }
+
+    private func sources(facts: [MeetingFact], practice: [MeetingReference], history: [MeetingRecord]) -> [Row] {
+        var items = [Row]()
+        for item in facts where group.includes(company: item.company) {
+            items.append(Row(source: .init(kind: .fact, label: item.topic, text: item.fact), savedID: item.id.uuidString))
+        }
+        for entry in practice where group.includes(company: entry.company) {
+            let text = entry.question.isEmpty ? entry.text : entry.question + "\n" + entry.text
+            items.append(Row(source: .init(kind: .practice, label: entry.title, text: text), savedID: entry.id.uuidString))
+        }
+        guard group.kind != .general, !group.name.isEmpty else { return items }
+        for record in MeetingRecord.newestFirst(history) where !record.isUnfinished {
+            let date = String(record.startedAt.prefix(10))
+            func append(_ text: String, _ kind: MeetingExcerpt.Kind) {
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                items.append(Row(source: .init(kind: kind, label: record.title + " · " + date, text: date + "\n" + text), savedID: record.id))
+            }
+            append(record.notes, .notes)
+            if let summary = record.generatedNotes, summary.matches(record) { append(summary.text, .summary) }
+            let lines = record.segments.filter(\.final).map { $0.label + ": " + $0.text }
+            append(lines.joined(separator: "\n"), .transcript)
+        }
+        return items
     }
 
     func open(_ selection: MeetingContext, facts: [MeetingFact], practice: [MeetingReference], checking history: Task<[MeetingRecord], Never>?) {
@@ -112,8 +143,7 @@ final class MeetingSourceReview {
             open(selection, facts: facts, practice: practice, history: [])
             return
         }
-        clear()
-        group = selection
+        reset(for: selection)
         reading = true
         let id = generation
         task = Task { [weak self] in
@@ -124,9 +154,9 @@ final class MeetingSourceReview {
     }
 
     func open(_ selection: MeetingContext, facts: [MeetingFact], practice: [MeetingReference], history: [MeetingRecord]) {
-        clear()
-        group = selection
-        items = MeetingBrief.sources(for: selection, facts: facts, practice: practice, history: history).map { Row(source: $0, projectFile: false) }
+        reset(for: selection)
+        items = sources(facts: facts, practice: practice, history: history)
+        excluded = Set(items.filter { $0.choice.map(omitted.contains) == true }.map(\.id))
         measure()
         guard projects.folder(for: selection) != nil else { return }
         scan(urls: nil, group: selection)
@@ -134,9 +164,10 @@ final class MeetingSourceReview {
 
     func add(_ urls: [URL], includeExisting: Bool = true) {
         guard !reading, !urls.isEmpty else { return }
+        expanded = true
         if !includeExisting {
             excluded = Set(items.map(\.id))
-            excludedFilenames.formUnion(items.filter(\.projectFile).map(\.source.label))
+            omitted.formUnion(items.compactMap(\.choice))
             measure()
         }
         scan(urls: urls, group: group)
@@ -145,11 +176,15 @@ final class MeetingSourceReview {
     /// Changing a folder must not re-enable a manually excluded item or drop a one-off file.
     func changeFolder(_ url: URL?) {
         guard !reading, projects.set(url, for: group) else { return }
-        items.removeAll(where: \.projectFile)
+        items.removeAll { $0.folder != nil }
+        companies = []
         excluded.formIntersection(items.map(\.id))
         warning = nil
         measure()
-        if url != nil { scan(urls: nil, group: group) }
+        if url != nil {
+            expanded = true
+            scan(urls: nil, group: group)
+        }
     }
 
     private func scan(urls: [URL]?, group selection: MeetingContext) {
@@ -167,9 +202,11 @@ final class MeetingSourceReview {
                 }
                 guard !Task.isCancelled, let self, id == generation else { return }
                 reading = false
-                for item in scan.items where !items.contains(where: { $0.source == item }) {
-                    let row = Row(source: item, projectFile: urls == nil)
-                    if row.projectFile && excludedFilenames.contains(item.label) { excluded.insert(row.id) }
+                if urls == nil { companies = scan.companies }
+                for (index, item) in scan.items.enumerated() where !items.contains(where: { $0.source == item }) {
+                    let scope = index < scan.sharedCount ? MeetingContext.interview : selection
+                    let row = Row(source: item, folder: urls == nil ? scope : nil)
+                    if let choice = row.choice, omitted.contains(choice) { excluded.insert(row.id) }
                     items.append(row)
                 }
                 measure()
@@ -177,16 +214,17 @@ final class MeetingSourceReview {
                 if scan.skipped > 0 { reasons.append("\(scan.skipped) unsupported") }
                 if scan.unreadable > 0 { reasons.append("\(scan.unreadable) unreadable or too large") }
                 if scan.restricted > 0 { reasons.append("\(scan.restricted) may contain credentials") }
+                if scan.reserved > 0 { reasons.append("\(scan.reserved) linked to Work") }
                 if !reasons.isEmpty { warning = "Skipped " + reasons.joined(separator: ", ") + "." }
                 let elapsed = MeetingMetrics.elapsed(start)
                 performance.record(.documents, elapsed, warnAbove: 1_500)
-                performance.metrics.event("Read selected project files", ["files": scan.items.count, "skipped": scan.skipped, "unreadable": scan.unreadable,
+                performance.metrics.event("Read selected meeting files", ["files": scan.items.count, "skipped": scan.skipped, "unreadable": scan.unreadable,
                     "restricted": scan.restricted, "elapsed_ms": elapsed], stage: .documents, level: scan.unreadable > 0 || scan.restricted > 0 ? .warning : .info)
             } catch {
                 guard !Task.isCancelled, let self, id == generation else { return }
                 reading = false
-                warning = "No files included. Check the folder or choose it again."
-                performance.metrics.event("Couldn’t read the selected work folder", stage: .documents, level: .error, error: error)
+                warning = (error as? MeetingFailure)?.message ?? "No files included. Check the folder or choose it again."
+                performance.metrics.event("Couldn’t read the selected folder", stage: .documents, level: .error, error: error)
             }
         }
     }

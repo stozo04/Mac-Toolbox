@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.27.0"
+    static let current = "0.28.0"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,11 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.28.0", date: "2026-12-29", changes: [
+            .init(kind: .new, text: "Link one Interview folder to reuse your résumé for every interview. Put each job description in a subfolder named for the company."),
+            .init(kind: .improved, text: "Turn off Include practice to leave all saved rehearsal examples out of the current meeting without removing your facts or files."),
+            .init(kind: .fixed, text: "Meeting keeps sources you unchecked out of the selection when you change companies during review."),
+        ]),
         Release(version: "0.27.0", date: "2026-12-28", changes: [
             .init(kind: .new, text: "After you approve sharing, Meeting Assistant follows both sides of a call and can offer private corrections, reminders and follow-up questions while you speak."),
             .init(kind: .improved, text: "Meeting Assistant can recall earlier decisions and keep a short cue beside your pinned answer."),
