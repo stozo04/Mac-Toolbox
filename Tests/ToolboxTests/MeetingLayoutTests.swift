@@ -536,6 +536,15 @@ final class MeetingLayoutTests: XCTestCase {
         await connected.library.flush()
     }
 
+    func testOneTurnAndOneImportedMeetingUseSingularLabels() {
+        XCTAssertEqual(meetingCount(1, "turn"), "1 turn")
+        XCTAssertEqual(meetingCount(1, "meeting"), "1 meeting")
+        XCTAssertEqual(meetingCount(0, "turn"), "0 turns")
+        XCTAssertEqual(meetingCount(2, "meeting"), "2 meetings")
+    }
+}
+
+extension MeetingLayoutTests {
     @MainActor private func renderDialog(_ model: MeetingModel, name: String, active: ControlActiveState = .key) throws {
         for dark in [true, false] {
             let state = AppState(arguments: ["--page", "Meeting"])
@@ -619,12 +628,5 @@ final class MeetingLayoutTests: XCTestCase {
             let name = "Meeting-\(name ?? model.tab.rawValue)-\(model.assistantOn ? "on" : "off")-\(Int(size.width)).png"
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name))
         }
-    }
-
-    func testOneTurnAndOneImportedMeetingUseSingularLabels() {
-        XCTAssertEqual(meetingCount(1, "turn"), "1 turn")
-        XCTAssertEqual(meetingCount(1, "meeting"), "1 meeting")
-        XCTAssertEqual(meetingCount(0, "turn"), "0 turns")
-        XCTAssertEqual(meetingCount(2, "meeting"), "2 meetings")
     }
 }

@@ -31,6 +31,7 @@ enum ReleaseNotes {
         Release(version: "0.28.0", date: "2026-12-29", changes: [
             .init(kind: .improved, text: "Live guidance opens with short talking points. Use the info button for the question and sources in the meeting or in Compact."),
             .init(kind: .new, text: "When you get stuck or miss part of a question, Meeting Assistant can add a next step below your talking points."),
+            .init(kind: .fixed, text: "Meeting Assistant keeps quick speakerphone replies in the queue and tells ChatGPT when an answer is already visible."),
             .init(kind: .fixed, text: "Speakerphone calls with one microphone no longer label everyone as you. You can name a line without renaming both sides."),
             .init(kind: .fixed, text: "Correcting a name during a meeting also updates pending guidance so you don’t get an answer to another guest’s question."),
             .init(kind: .improved, text: "NVIDIA can separate a question and quick reply on one microphone. Meeting leaves the speaker unassigned when it detects overlap."),

@@ -10,6 +10,34 @@ final class MeetingSpeakerphoneSchedulingTests: MeetingCoachingTestCase {
         try await meeting { $0.library.settings.system = false }
     }
 
+    func testQueuedSharedQuestionAndReplyBothGetCheckedWhenBothStreamsAreBusy() async throws {
+        let model = try await sharedMic()
+        let stalled = Locked(true)
+        defer { stalled.set(false) }
+        let mistake = "Precision and recall always give exactly the same result."
+        let correction = "Precision and recall use different denominators."
+        requests.respond = { [question, answer] input in
+            if input.utterance == question { return "IDEA|" + answer }
+            if input.utterance == mistake { return "CORRECT:IDEA|" + mistake + "|" + correction }
+            try await waitUntil("release both older checks") { !stalled.value }
+            return "SKIP|"
+        }
+        speak("We use a search index.", at: 1, end: 3, mic: true)
+        try await waitUntil("first stream occupied") { self.requests.active == 1 }
+        speak("The pilot uses a small corpus.", at: 4, end: 6, mic: true)
+        try await waitUntil("both streams occupied") { self.requests.active == 2 }
+        speak(question, at: 7, end: 9, mic: true)
+        speak(mistake, at: 9.1, end: 12, mic: true)
+        try await waitUntil("both speakers heard") { model.library.record?.segments.count == 4 }
+        XCTAssertEqual(requests.sent.count, 2)
+        stalled.set(false)
+        try await waitUntil("queued question answered") { model.coach.online?.pending == false }
+        try await waitUntil("mistake received a correction") { model.coach.cue?.text == correction }
+        XCTAssertEqual(requests.sent.suffix(2).map(\.utterance), [question, mistake])
+        XCTAssertEqual(model.coach.pin?.question, question)
+        XCTAssertEqual(requests.peak, 2)
+    }
+
     func testLateCallbackDoesNotTurnTouchingSampleRangesIntoOverlappingVoices() async throws {
         let model = try await sharedMic()
         requests.respond = { [prompt, response] input in input.utterance == prompt ? "IDEA|" + response : "SKIP|" }

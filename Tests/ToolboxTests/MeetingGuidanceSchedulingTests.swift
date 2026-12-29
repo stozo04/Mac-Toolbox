@@ -39,6 +39,37 @@ final class MeetingGuidanceSchedulingTests: MeetingCoachingTestCase {
         XCTAssertEqual(report.liveAnswers.under800, 0)
     }
 
+    func testVisibleStreamingAnswerIsHandledOnlyWhilePresentAndNeverBecomesEvidence() async throws {
+        let model = try await meeting()
+        let streaming = Locked(true)
+        defer { streaming.set(false) }
+        requests.stream = { [question, answer] input, update in
+            guard input.utterance == question else { await update("SKIP|"); return 1 }
+            await update("IDEA|" + answer)
+            try await waitUntil("withdraw the preview") { !streaming.value }
+            await update("IDEA|" + answer + "|invalid")
+            return 2
+        }
+        speak(question, at: 1, end: 4)
+        try await waitUntil("first point is visible") { model.coach.online?.pending == true }
+        speak("I would start with the current search results.", at: 5, end: 7, mic: true)
+        try await waitUntil("listener checked during streaming") { model.performance.stats[.completion]?.count == 1 }
+        let during = try XCTUnwrap(requests.sent.last)
+        let citation = try XCTUnwrap(during.activeQuestion)
+        XCTAssertEqual(during.handled, [citation: "Answer"])
+        XCTAssertEqual(during.recent.compactMap { $0["text"] }, [question])
+        XCTAssertEqual(model.performance.liveAnswers.timed, 0)
+        streaming.set(false)
+        try await waitUntil("failed validation removed the draft") { model.coach.online == nil }
+        speak("How should I compare the two systems?", at: 8, end: 10)
+        try await waitUntil("follow-up checked") { model.performance.stats[.completion]?.count == 3 }
+        let after = try XCTUnwrap(requests.sent.last)
+        XCTAssertTrue(after.recent.contains { $0["text"] == question })
+        XCTAssertNil(after.activeQuestion)
+        XCTAssertNil(after.handled)
+        XCTAssertEqual(model.performance.liveAnswers.timed, 0)
+    }
+
     func testWithdrawnAnswerWithSixVisibleWordsDoesNotCountAsAnOpening() async throws {
         let model = try await meeting()
         let submitted = Locked(false)

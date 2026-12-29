@@ -90,7 +90,11 @@ final class MeetingGuidance {
     var activeQuestion: String? { coach?.pin.flatMap { $0.visible ? $0.id : nil } }
 
     func intervention(for source: MeetingExcerpt.SpokenSource) -> String? {
-        shown.last { $0.id == source.segmentIDs.first }?.kind.rawValue
+        // A visible draft can prevent a duplicate while it streams. Derive
+        // that state from the pin so withdrawal cannot leave a handled mark.
+        guard let id = source.segmentIDs.first else { return nil }
+        if id == activeQuestion, coach?.online?.pending == true { return MeetingResponses.Intervention.answer.rawValue }
+        return shown.last { $0.id == id }?.kind.rawValue
     }
 
     private var dismissed: String?
@@ -106,7 +110,10 @@ final class MeetingGuidance {
     private var silentChecks = [(id: String, text: String)]()
     private var latest = [MeetingTrack: Request]()
     private var running = [Int: Request]()
-    private var queued = [MeetingTrack: Request]()
+    // A shared microphone can carry both sides. Keep the latest question
+    // and the latest reply independently while the two streams are busy.
+    private enum QueueSlot: Hashable { case input(MeetingTrack), sharedQuestion }
+    private var queued = [QueueSlot: Request]()
     private var serial = 0
     private var newestQuestion: MeetingTurn?
     private var awaitingHandoff: Request?
@@ -298,7 +305,9 @@ final class MeetingGuidance {
         if draft.role == .user || draft.turn.overlap == true {
             reconcile(draft, on: track)
         } else if let allowed {
-            if quiet || allowed.localIntroduction != nil || queued[track]?.speech.turn.id == draft.turn.id { reconcile(allowed, on: track) }
+            if quiet || allowed.localIntroduction != nil || queued.values.contains(where: { $0.speech.turn.id == draft.turn.id }) {
+                reconcile(allowed, on: track)
+            }
         } else {
             invalidateDraft(draft.turn.id, track: track)
         }
@@ -351,9 +360,9 @@ final class MeetingGuidance {
     private func invalidateRequests(where matches: (MeetingSpokenTurn) -> Bool) {
         if let held = awaitingHandoff, matches(held.speech) { retire(held) }
         for request in running.values where matches(request.speech) { retire(request) }
-        for (track, request) in queued where matches(request.speech) {
+        for (slot, request) in queued where matches(request.speech) {
             retire(request)
-            queued[track] = nil
+            queued[slot] = nil
         }
     }
 
@@ -478,7 +487,7 @@ final class MeetingGuidance {
             // Promote the exact preview. Only a confirmed remote turn may put
             // its answer on screen. A revised qualifier gets a fresh decision.
             request.speech = speech
-            if queued[track] === request {
+            if queued.values.contains(where: { $0 === request }) {
                 makeRoom(for: request)
                 launchNext()
             } else { display(request) }
@@ -508,14 +517,13 @@ final class MeetingGuidance {
         }
         serial += 1
         let request = Request(serial, speech: speech, priority: priority, callerPrefix: callerPrefix)
-        // Coalesce per track. A late final from the other track contributes
-        // context when this request starts, without evicting the opportunity.
-        if let prior = queued[track], prior.current && prior.priority && !priority { return }
-        queued.removeValue(forKey: track)?.current = false
+        let slot: QueueSlot = speech.sharedMicrophone && priority ? .sharedQuestion : .input(track)
+        if let prior = queued[slot], prior.current && prior.priority && !priority { return }
+        queued.removeValue(forKey: slot)?.current = false
         latest[track] = request
         if canLaunch(request) { launch(request) }
         else {
-            queued[track] = request
+            queued[slot] = request
             makeRoom(for: request)
         }
     }
@@ -535,14 +543,14 @@ final class MeetingGuidance {
     }
 
     private func launchNext() {
-        let ready = queued.values.filter { $0.current && canLaunch($0) }
+        let ready = queued.filter { $0.value.current && canLaunch($0.value) }
         let next = ready.max { left, right in
-            if left.priority != right.priority { return right.priority }
-            return left.speech.through < right.speech.through
+            if left.value.priority != right.value.priority { return right.value.priority }
+            return left.value.speech.through < right.value.speech.through
         }
-        guard let next, let track = next.speech.turn.track else { return }
-        queued[track] = nil
-        launch(next)
+        guard let next else { return }
+        queued[next.key] = nil
+        launch(next.value)
     }
 
     private func launch(_ request: Request) {
@@ -710,8 +718,7 @@ final class MeetingGuidance {
         request.opening.observe(guidance.value.text, at: now, complete: request.finished)
         guard request.finished, !request.ready, let opening = request.opening.delay(since: request.start) else { return }
         request.ready = true
-        // A draft may be withdrawn by the next delta. Only a completed
-        // intervention should mark this turn as handled on a follow-up.
+        // Only a completed intervention can leave a lasting handled mark.
         shown.removeAll { $0.id == speech.turn.id }
         shown.append((speech.turn.id, guidance.kind))
         if shown.count > 8 { shown.removeFirst() }

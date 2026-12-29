@@ -260,6 +260,14 @@ A useful hint still takes time to notice. These four cases show why we check whe
 
 ## Privacy and verification
 
+### Overlapping checks after the study
+
+Two offline regressions reproduced the review findings on the first pull request build. With both requests busy, a shared microphone could lose the reply immediately after a queued question. The scheduler now keeps the latest directed question and the latest other turn separately on a shared input. The regression checks that both reach the assistant in order, the correction appears alongside the answer and the two-request limit holds.
+
+During a streamed answer, a second check could omit the fact that an answer was already visible. The active pin now supplies that information while a draft is on screen. The check receives the spoken question and the kind of help, without the generated text. We rejected the draft at completion and verified the next check had no handled marker and no extra latency credit. These fixes do not change the frozen replay scores.
+
+### Approved sources and timing checks
+
 The assistant uses the reviewed source selection. Files at the root of a linked Interview folder are offered for each company. Only the selected company’s position is added. Previously excluded files stay excluded during the review. The fixture controls, question sheets and grading notes are outside the live context. Practice examples remain optional and separate from supporting facts. Personal ChatGPT memory synchronization stays deferred.
 
 The [11 folder tests](../../Tests/ToolboxTests/MeetingInterviewFolderTests.swift) cover relaunch, changes during review, same-named files, company switches, work folders, moved folders, links and the separate practice option. We inspected the shared and company labels in both appearances. [Sharing tests](../../Tests/ToolboxTests/MeetingSharingTests.swift) check the actual request selection, including the exclusion of unrelated meeting history. The accepted text stays fixed for the session.
