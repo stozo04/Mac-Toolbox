@@ -4,5 +4,7 @@
 <dict>
   <!-- Record Screen: microphone capture under the hardened runtime. -->
   <key>com.apple.security.device.audio-input</key><true/>
+  <!-- Meeting: allow the macOS consent prompt when choosing a synced calendar. -->
+  <key>com.apple.security.personal-information.calendars</key><true/>
 </dict>
 </plist>

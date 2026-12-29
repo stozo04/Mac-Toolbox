@@ -121,7 +121,6 @@ final class MeetingModel {
     private(set) var warm = false
     private(set) var frames = 0
     private(set) var totalDrops = 0
-    private var manualInvite = false
     private var opened = false
     typealias RunFactory = (MeetingSettings, MeetingReplay?, MeetingWarmup, URL, Bool, @escaping MeetingRun.Output) -> any MeetingRunning
     private let makeRun: RunFactory
@@ -139,7 +138,6 @@ final class MeetingModel {
     private var partStart = 0.0
     private var pauseStart = 0.0
     private var actionStart = 0.0
-    private var lastRefresh = 0.0
 
     var running: Bool { phase != .idle }
     var finished: Bool { !running && library.record != nil }
@@ -159,7 +157,7 @@ final class MeetingModel {
     }
 
     init(files: MeetingFiles = .launch, logStore: LogStore? = nil, planServices: MeetingOpenAI.Services = .live,
-         makeRun: @escaping RunFactory = MeetingRun.init) {
+         calendarAccess: (any MeetingCalendarAccess)? = nil, makeRun: @escaping RunFactory = MeetingRun.init) {
         self.logStore = logStore
         self.makeRun = makeRun
         let metrics = MeetingPerformance()
@@ -172,7 +170,7 @@ final class MeetingModel {
         library = MeetingLibrary(files, performance: metrics)
         noteMaker = MeetingNoteMaker(plan: plan, library: library)
         sources = MeetingSources(files: files, coach: coach)
-        calendar = MeetingCalendar(performance: metrics)
+        calendar = MeetingCalendar(performance: metrics, local: calendarAccess)
         assets = MeetingSpeechAssets(directory: files.speech, performance: metrics)
     }
 
@@ -236,53 +234,6 @@ final class MeetingModel {
         if checking { coach.cancel() }
         stop()
         Task { await library.flush() }
-    }
-
-    func select(_ item: MeetingInvite?, manually: Bool = true) {
-        guard !running, !finished else { return }
-        if manually { manualInvite = true }
-        let old = invite
-        invite = item
-        if !library.draft.edited && (item != nil || old != nil) {
-            library.draft.title = item?.title ?? ""
-        }
-        if old?.id != item?.id || old?.title != item?.title {
-            let title = item?.title ?? ""
-            let proposed = MeetingContext.suggestion(title, groups: groups)
-            selectContext(proposed)
-            let pack = MeetingPrep.suggestion(title)
-            coach.prep = proposed.kind == .interview && pack == .none ? .both : pack
-        }
-    }
-
-    func refreshIfNeeded(force: Bool = false) async {
-        guard let id = library.settings.calendarID, !calendar.busy, library.prepared else { return }
-        if force || lastRefresh == 0 || MeetingMetrics.now - lastRefresh > 60_000 {
-            lastRefresh = MeetingMetrics.now
-            await calendar.refresh(id)
-        }
-        guard !running, !finished, sheet == nil, library.settings.calendarID == id else { return }
-        if calendar.error != nil {
-            if !manualInvite { select(nil, manually: false) }
-            return
-        }
-        if manualInvite {
-            if let invite { select(calendar.events.first { $0.id == invite.id }, manually: false) }
-        } else if library.settings.autofill {
-            select(MeetingCalendar.imminent(calendar.events, at: Date()), manually: false)
-        } else {
-            select(nil, manually: false)
-        }
-    }
-
-    func chooseCalendar(_ id: String?) async {
-        guard !calendar.busy, !running else { return }
-        let old = library.settings.calendarID
-        if let old, old != id { await calendar.disconnect(old) }
-        library.settings.calendarID = id
-        manualInvite = false
-        select(nil, manually: false)
-        await refreshIfNeeded(force: true)
     }
 
     func connectCalendar(_ url: URL) {
@@ -392,7 +343,8 @@ final class MeetingModel {
     }
 
     func newMeeting() {
-        guard !running, !library.editingSaved, !library.critical, !library.recovering, library.record == nil || library.saved else { return }
+        guard canStartDraft else { return }
+        calendar.resetSelection(after: finished && !practice ? invite : nil)
         noteMaker.reset()
         library.newDraft()
         coach.reset()
@@ -401,7 +353,6 @@ final class MeetingModel {
         shareSources = true
         coach.shared = []
         invite = nil
-        manualInvite = false
         session = MeetingSessionClock()
         tab = .current
         notice = nil
@@ -441,6 +392,12 @@ final class MeetingModel {
 extension MeetingModel {
     func start(file: URL? = nil, test: MeetingTrack? = nil, assistant: Bool = false, approvingSources: Bool = false, brief: MeetingBrief? = nil) {
         guard ready else { return }
+        if test == nil, file == nil, !invitationStillValid() {
+            sheet = nil
+            notice = MeetingIssue(invite == nil ? "Calendar details changed. Review the meeting again."
+                : "Calendar couldn’t refresh. Retry in Calendar or remove the event from your draft.", isError: false)
+            return
+        }
         var settings = library.settings
         if let test {
             settings.microphone = test == .microphone
@@ -618,6 +575,7 @@ extension MeetingModel {
         session.file = nil
         if library.record == nil { practice = false }
         phase = .idle
+        if !checking && library.record == nil { _ = invitationStillValid() }
         checkTrack = nil
     }
 
@@ -629,6 +587,11 @@ extension MeetingModel {
             if phase == .starting { notice = .waitingForAudio }
         case .ready(let clock, let microphoneID):
             guard phase == .starting else { return }
+            if !checking, !practice, session.parts == 0, !invitationStillValid() {
+                notice = MeetingIssue("Calendar details changed before audio started. Review the meeting again.", isError: false)
+                stop()
+                return
+            }
             if checkTrack == .microphone { checkedMicrophoneID = microphoneID }
             let resuming = session.parts > 0
             session.begin(at: clock)
