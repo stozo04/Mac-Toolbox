@@ -392,7 +392,12 @@ final class MeetingModel {
 extension MeetingModel {
     func start(file: URL? = nil, test: MeetingTrack? = nil, assistant: Bool = false, approvingSources: Bool = false, brief: MeetingBrief? = nil) {
         guard ready else { return }
-        if test == nil, file == nil, !invitationStillValid() { return }
+        if test == nil, file == nil, !invitationStillValid() {
+            sheet = nil
+            notice = MeetingIssue(invite == nil ? "Calendar details changed. Review the meeting again."
+                : "Calendar couldn’t refresh. Retry in Calendar or remove the event from your draft.", isError: false)
+            return
+        }
         var settings = library.settings
         if let test {
             settings.microphone = test == .microphone

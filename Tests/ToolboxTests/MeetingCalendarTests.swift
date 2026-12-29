@@ -248,6 +248,41 @@ final class MeetingCalendarTests: XCTestCase {
         await model.library.flush()
     }
 
+    private actor Unplugged: MeetingRunning {
+        let gate: AsyncStream<Void>
+        init(_ gate: AsyncStream<Void>) { self.gate = gate }
+        func run(from frame: Int) async throws {
+            for await _ in gate { break }
+            throw MeetingFailure("Input disconnected.", capture: .micDisconnected)
+        }
+        func stop() async {}
+    }
+
+    func testTemporaryCalendarFailureDuringStartupPreservesTheAudioError() async throws {
+        let synced = Synced()
+        synced.items = [current]
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced) { _, _, _, _, _, _ in
+            Unplugged(gate.stream)
+        }
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("work")
+        model.start()
+        XCTAssertEqual(model.phase, .starting)
+        synced.failure = URLError(.timedOut)
+        await model.refreshIfNeeded(force: true)
+        gate.continuation.finish()
+        try await waitUntil("audio failure resolved") { !model.running }
+        XCTAssertTrue(try XCTUnwrap(model.notice).isError)
+        XCTAssertEqual(model.notice?.reason, MeetingFailure.Capture.micDisconnected.rawValue)
+        XCTAssertEqual(model.notice?.message, "Input disconnected.")
+        XCTAssertEqual(model.notice?.recovery, .inputs)
+        XCTAssertNotNil(model.calendar.error)
+        XCTAssertEqual(model.invite, current)
+        await model.library.flush()
+    }
+
     func testAccessRevokedDuringStartupDoesNotCommitCalendarDetails() async throws {
         let synced = Synced()
         synced.items = [current]

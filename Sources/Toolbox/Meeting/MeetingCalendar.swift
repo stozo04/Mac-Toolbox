@@ -190,14 +190,9 @@ extension MeetingModel {
             discardInvalidInvite()
             return false
         }
-        if calendar.error != nil {
-            if !running {
-                sheet = nil
-                notice = MeetingIssue("Calendar couldn’t refresh. Retry in Calendar or remove the event from your draft.", isError: false)
-            }
-            return false
-        }
-        return true
+        // Cleanup also revalidates access. Only the caller attempting
+        // to start a meeting should replace the current status message.
+        return calendar.error == nil
     }
 
     private func discardInvalidInvite() {
