@@ -92,7 +92,11 @@ final class MeetingAudienceUpdateTests: MeetingCoachingTestCase {
         try await verifyLateGuest(namedFirst: true)
     }
 
-    private func verifyLateGuest(namedFirst: Bool) async throws {
+    func testASecondDraftCannotHideTheGuestInAnEarlierPendingQuestion() async throws {
+        try await verifyLateGuest(namedFirst: false, interleaved: true)
+    }
+
+    private func verifyLateGuest(namedFirst: Bool, interleaved: Bool = false) async throws {
         let held = Locked(true)
         defer { held.set(false) }
         requests.beforeReady = { try await waitUntil("preparation released") { !held.value } }
@@ -105,12 +109,17 @@ final class MeetingAudienceUpdateTests: MeetingCoachingTestCase {
         if namedFirst { speak(prefix + " for that region", at: 3, draft: true) }
         speak(full, at: 3, draft: true)
         try await waitUntil("address at end of the draft") { model.library.record?.segments.last?.text == full }
+        if interleaved {
+            speak("A different draft begins.", at: 12, draft: true)
+            try await waitUntil("second draft") { model.library.record?.segments.last?.offset == 12 }
+        }
         if !namedFirst { model.library.name(earlier, as: "Alex") }
         held.set(false)
         try await waitUntil("ready with latest draft") { model.coach.live?.status == .ready }
         // A separate microphone utterance exercises the transport before finalizing the draft.
         try await verifyNextReply(model, at: 9)
         speak(full, at: 3, end: 8)
+        if interleaved { speak("Yeah.", at: 12, end: 13) }
         try await waitUntil("original question confirmed") { model.library.record?.segments.allSatisfy(\.final) == true }
         XCTAssertEqual(requests.sent.map(\.utterance), [reply])
     }
@@ -176,5 +185,58 @@ final class MeetingAudienceUpdateTests: MeetingCoachingTestCase {
         let recent = try XCTUnwrap(requests.sent.last).recent.compactMap { $0["text"] }
         XCTAssertEqual(recent.count, 1)
         XCTAssertEqual(recent.first, fact)
+    }
+
+    func testNewlyIdentifiedGuestWithdrawsPreviewAndRestoresAnEligibleAnswer() async throws {
+        let model = try await meeting { $0.library.settings.system = false }
+        let held = Locked(true)
+        defer { held.set(false) }
+        requests.stream = { [answer, question] input, update in
+            if input.utterance == question { await update("IDEA|" + answer) }
+            else {
+                await update("IDEA|Restore the previous build.")
+                try await waitUntil("guest identified") { !held.value }
+            }
+            return 1
+        }
+        speak(question, at: 1, end: 4, mic: true)
+        try await waitUntil("earlier answer") { model.coach.online?.pending == false }
+        speak(redirected, at: 5, end: 8, mic: true)
+        try await waitUntil("newer preview") { model.coach.online?.pending == true }
+        model.library.name(try XCTUnwrap(model.library.record?.segments.first), as: "Alex")
+        held.set(false)
+        try await waitUntil("stream drained") { self.requests.active == 0 }
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertEqual(model.coach.pin?.question, question)
+        XCTAssertEqual(requests.sent.count, 2)
+    }
+
+    func testQueuedDraftAddressedToGuestIsDroppedEvenAfterAnotherRowStarts() async throws {
+        let model = try await meeting { $0.library.settings.system = false }
+        model.invite = .init(id: "panel", title: "Interview", start: .now, end: .now.addingTimeInterval(90), guests: ["Alex"])
+        let held = Locked(true)
+        defer { held.set(false) }
+        requests.respond = { _ in
+            try await waitUntil("release prior checks") { !held.value }
+            return "SKIP|"
+        }
+        speak("We use a search index.", at: 1, end: 3, mic: true)
+        try await waitUntil("first active") { self.requests.active == 1 }
+        speak("The pilot uses a small corpus.", at: 4, end: 6, mic: true)
+        try await waitUntil("both active") { self.requests.active == 2 }
+        let privateDraft = "How would you deploy?"
+        speak("How would you", at: 7, mic: true, draft: true)
+        preview(privateDraft, at: 7, mic: true)
+        speak("How would you", at: 10, mic: true, draft: true)
+        preview(question, at: 10, mic: true)
+        speak("How would you deploy, Alex?", at: 7, end: 9, mic: true)
+        speak(question, at: 10, end: 13, mic: true)
+        try await waitUntil("both drafts settled") {
+            model.library.record?.segments.count == 4 && model.library.record?.segments.allSatisfy(\.final) == true
+        }
+        held.set(false)
+        try await waitUntil("new question sent") { self.requests.sent.last?.utterance == self.question && self.requests.active == 0 }
+        XCTAssertFalse(requests.sent.contains { $0.utterance == privateDraft })
+        XCTAssertEqual(requests.sent.count, 3)
     }
 }

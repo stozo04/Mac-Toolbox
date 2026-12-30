@@ -343,4 +343,35 @@ final class MeetingSpeakerphoneSchedulingTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.coach.pin?.question, question)
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testDismissedStreamCannotReappearWhenTheNextPreviewFails() async throws {
+        let model = try await sharedMic()
+        let earlier = Locked(true)
+        let later = Locked(true)
+        defer { earlier.set(false); later.set(false) }
+        requests.stream = { [question, answer] input, update in
+            if input.utterance == question {
+                await update("IDEA|" + answer)
+                try await waitUntil("finish first stream") { !earlier.value }
+                return 1
+            }
+            let text = "IDEA|Check the result on a separate set."
+            await update(text)
+            try await waitUntil("withdraw the second preview") { !later.value }
+            await update(text + "|invalid")
+            return 2
+        }
+        speak(question, at: 1, end: 4, mic: true)
+        try await waitUntil("first preview") { model.coach.online?.pending == true }
+        model.coach.dismissPin(try XCTUnwrap(model.coach.pin).id)
+        let clarification = "Do you mean on the application servers?"
+        speak(clarification, at: 5, end: 8, mic: true)
+        try await waitUntil("new preview") { model.coach.pin?.question == clarification }
+        earlier.set(false)
+        try await waitUntil("first request drained") { self.requests.active == 1 }
+        later.set(false)
+        try await waitUntil("both requests drained") { self.requests.active == 0 }
+        XCTAssertNil(model.coach.pin)
+        XCTAssertNil(model.coach.online)
+    }
 }

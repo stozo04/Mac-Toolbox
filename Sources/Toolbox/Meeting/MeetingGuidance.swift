@@ -105,6 +105,7 @@ final class MeetingGuidance {
     /// Recheck locally and never recover words previously excluded from sharing.
     func updateAudience(_ audience: MeetingAudience) {
         for track in audiences.keys { audiences[track] = audience }
+        let hadVisibleAnswer = activeQuestion != nil
         let excluded = memory.excluded(by: audience)
         var withdrawn = excluded
         var rerouted = Set<Int>()
@@ -142,6 +143,9 @@ final class MeetingGuidance {
                 consider(speech, priority: audience.directed(speech))
             }
         }
+        // A guest correction can withdraw a preview just like a malformed
+        // completion. Reconsider older results only after all exclusions.
+        if hadVisibleAnswer, coach?.anchor == nil { restoreSharedAnswer() }
     }
 
     func retract(_ track: MeetingTrack) {
@@ -238,6 +242,9 @@ final class MeetingGuidance {
     private func checkpoint(_ draft: MeetingSpokenTurn, _ audience: MeetingAudience, quiet: Bool) {
         guard let track = draft.turn.track else { return }
         let old = drafts[track]
+        // Once another row starts we can no longer validate the earlier
+        // prefix against this track’s full draft. Wait for its final text.
+        if let old, old.turn.id != draft.turn.id { invalidateDraft(old.turn.id, track: track) }
         let allowed = audience.eligible(draft, previous: callerProgress[draft.turn.id])
         if let allowed, allowed.localIntroduction != nil {
             callerProgress[draft.turn.id] = MeetingCallerProgress(allowed, previous: callerProgress[draft.turn.id], sent: false)
@@ -461,7 +468,7 @@ final class MeetingGuidance {
         // same two-stream bound and retire an older result when a newer one wins.
         if let previous {
             let independent = previous.speech.turn.final && speech.sharedMicrophone
-            if previous.speech.turn.id == speech.turn.id || (!independent && !previous.priority) { retire(previous) }
+            if previous.speech.turn.id == speech.turn.id || !previous.speech.turn.final || (!independent && !previous.priority) { retire(previous) }
         }
         serial += 1
         let request = Request(serial, speech: speech, priority: priority, callerPrefix: callerPrefix)
@@ -620,7 +627,7 @@ final class MeetingGuidance {
         // Hold them without flashing or counting an opening.
         if sharedAnswers.values.contains(where: { speech.precedes($0.speech.turn) }) { return true }
         if let pin = coach.pin, !pin.visible, pin.id != speech.turn.id {
-            sharedAnswers = sharedAnswers.filter { $0.value.speech.turn.id != pin.id }
+            invalidateRequests { $0.turn.id == pin.id }
         }
         return false
     }
@@ -636,9 +643,11 @@ final class MeetingGuidance {
         if dismissed {
             // Dismissing a provisional answer also closes the earlier pin.
             commitAnswer(turn)
-        } else if let earlier = sharedAnswers.values.max(by: { $0.speech.precedes($1.speech.turn) }) {
-            display(earlier)
-        }
+        } else { restoreSharedAnswer() }
+    }
+
+    private func restoreSharedAnswer() {
+        if let earlier = sharedAnswers.values.max(by: { $0.speech.precedes($1.speech.turn) }) { display(earlier) }
     }
 
     private func display(_ request: Request) {
