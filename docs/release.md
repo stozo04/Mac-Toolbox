@@ -36,7 +36,7 @@ The first version with the updater must be installed manually. After that, **Too
 - The Mac checks the tag points at the version change on main and that Scripts and Tag version passed for that push. It pins the local tag and runs `scripts/release.sh vX.Y.Z --dry-run`. That runs SwiftLint, builds, tests and packages the tagged app, then checks the version and signatures inside the mounted image.
 - The release script checks the embedded public key and verification settings. Sparkle signs and verifies the exact DMG and an `appcast.xml` containing its version, download link, signature and release notes. A completed build log binds the DMG, checksum, feed, notes, commit and previous version together.
 - The Mac uploads a draft and dispatches **Release Toolbox** on main with the draft ID, tag, commit and SHA-256 values for the DMG and feed. GitHub rechecks the commit, uploader, notes, draft and all three downloads before publishing. It downloads the public assets again and checks [Latest](https://github.com/stozo04/Mac-Toolbox/releases/latest).
-- The app is ad-hoc signed and has no Apple notarization. These checks cover file integrity. They do not exercise first launch, macOS permission prompts or interactive rollback.
+- The app is ad-hoc signed and has no Apple notarization. Only builds without an Apple Team ID use [Apple’s library validation exception](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.disable-library-validation) to load the embedded Sparkle framework. This relaxes the runtime check on libraries that Toolbox loads. All builds still require signed feeds and disk images. Test first launch, macOS permission prompts and rollback separately.
 
 ## Pause and recover
 

@@ -123,7 +123,19 @@ for service in "$framework"/Versions/Current/XPCServices/*.xpc; do sign --preser
 sign "$framework/Versions/Current/Autoupdate"
 sign "$framework/Versions/Current/Updater.app"
 sign "$framework"
-sign --entitlements "$ROOT/scripts/app.entitlements" "$APP"
+signature="$(codesign --display --verbose=2 "$framework" 2>&1)"
+exception='com\.apple\.security\.cs\.disable-library-validation'
+if grep -qx 'TeamIdentifier=not set' <<< "$signature"; then
+  (
+    entitlements="$(mktemp)"
+    trap 'rm -f "$entitlements"' EXIT
+    plutil -insert "$exception" -bool YES -o "$entitlements" "$ROOT/scripts/app.entitlements"
+    sign --entitlements "$entitlements" "$APP"
+  )
+  codesign --display --entitlements - --xml "$APP" | plutil -extract "$exception" raw - | grep -x true > /dev/null
+else
+  sign --entitlements "$ROOT/scripts/app.entitlements" "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 # A usage description alone won't let a hardened app request Calendar access.
 # Check the actual signature in both the local preview and the packaged app.
