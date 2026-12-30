@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMedia
 import XCTest
 @testable import Toolbox
@@ -140,4 +141,43 @@ final class RecordScreenTests: XCTestCase {
         XCTAssertEqual(expanded, CGRect(x: 1920, y: 47, width: 1920, height: 1080))
         XCTAssertEqual(CaptureSources.adjustedWindowRect(contentBounds, extraSize: .zero), contentBounds)
     }
+
+    // MARK: Stopping
+
+    func testStopLetsGoOfTheClickHighlighterAndMicrophoneOnlyBehindTheBuffersAlreadyQueued() async throws {
+        let queue = DispatchQueue(label: "toolbox.record-screen.test")
+        let (recorder, highlighter, microphone) = Self.recorderWithCaptureHelpers(on: queue)
+        let bufferBeingHandled = DispatchSemaphore(value: 0)
+        queue.async { bufferBeingHandled.wait() }
+
+        let stopping = Task { try await recorder.stop() }
+        try await pause(for: .milliseconds(300), because: "stop reaches its wait for the capture queue")
+
+        XCTAssertNotNil(highlighter.object, "a buffer still being handled on the capture queue draws with the click highlighter")
+        XCTAssertNotNil(microphone.object, "a buffer still being handled on the capture queue reads the microphone session's clock")
+
+        bufferBeingHandled.signal()
+        let result = await stopping.result
+
+        XCTAssertThrowsError(try result.get()) {
+            XCTAssertEqual($0.localizedDescription, RecorderError.noFrames.localizedDescription)
+        }
+        XCTAssertNil(highlighter.object, "stop lets go of the click highlighter once the capture queue is drained")
+        XCTAssertNil(microphone.object, "stop lets go of the microphone session once the capture queue is drained")
+    }
+
+    private static func recorderWithCaptureHelpers(on queue: DispatchQueue)
+        -> (ScreenRecorder, Watched<ClickHighlighter>, Watched<AVCaptureSession>) {
+        let highlighter = ClickHighlighter { nil }
+        let microphone = AVCaptureSession()
+        let recorder = ScreenRecorder(queue: queue, highlighter: highlighter, micSession: microphone)
+        return (recorder, Watched(highlighter), Watched(microphone))
+    }
+
+}
+
+private final class Watched<Object: AnyObject> {
+    weak var object: Object?
+
+    init(_ object: Object) { self.object = object }
 }
