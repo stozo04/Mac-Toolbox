@@ -360,4 +360,144 @@ final class MeetingInterviewFolderTests: MeetingCoachingTestCase {
         try await waitUntil("other company") { !review.reading }
         XCTAssertEqual(review.chosen.items.map(\.text), ["Second job description"])
     }
+
+    func testRecheckingAnUnlinkedAttachmentSurvivesRelinkingItsFolder() async throws {
+        try await checkRelink(useCopy: false)
+    }
+
+    func testRecheckingAnUnlinkedCopyClearsTheLinkedDocumentExclusion() async throws {
+        try await checkRelink(useCopy: true)
+    }
+
+    func testAddingTheOriginalWhileItsRecheckedCopyIsSelectedPreservesTheOptIn() async throws {
+        try await checkRelink(useCopy: true, addOriginal: true)
+    }
+
+    private func checkRelink(useCopy: Bool, addOriginal: Bool = false) async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let original = folder.appendingPathComponent("Background.md")
+        let copy = files.root.appendingPathComponent("Background.md")
+        if useCopy { try FileManager.default.copyItem(at: original, to: copy) }
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(first, facts: [], practice: [], history: [])
+        review.add([useCopy ? copy : original])
+        try await waitUntil("attachment") { !review.reading }
+        let attachment = try XCTUnwrap(review.items.first)
+        review.changeFolder(folder)
+        try await waitUntil("linked files") { !review.reading }
+        XCTAssertEqual(review.items.count, 2)
+        review.select(attachment, false)
+        review.select(try XCTUnwrap(review.items.last), false)
+        review.changeFolder(nil)
+        XCTAssertEqual(review.items.map(\.label), ["Background.md"])
+        XCTAssertTrue(review.chosen.items.isEmpty)
+        review.select(attachment, true)
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Shared experience"])
+        if addOriginal {
+            review.add([original])
+            try await waitUntil("add original") { !review.reading }
+            XCTAssertEqual(review.chosen.items.map(\.text), ["Shared experience"])
+        }
+        review.changeFolder(folder)
+        try await waitUntil("relinked files") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Shared experience"])
+        review.open(first, facts: [], practice: [], history: [])
+        try await waitUntil("reopened company") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Shared experience"])
+    }
+
+    func testRecheckingTheAttachmentDoesNotApproveChangedContentsInTheFolder() async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let original = folder.appendingPathComponent("Background.md")
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(.interview, facts: [], practice: [], history: [])
+        review.add([original])
+        try await waitUntil("original") { !review.reading }
+        let attachment = try XCTUnwrap(review.items.first)
+        review.changeFolder(folder)
+        try await waitUntil("shared file") { !review.reading }
+        review.select(attachment, false)
+        review.changeFolder(nil)
+        try "Changed private background".write(to: original, atomically: true, encoding: .utf8)
+        review.select(attachment, true)
+        review.changeFolder(folder)
+        try await waitUntil("changed file") { !review.reading }
+        XCTAssertEqual(review.items.count, 2)
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Shared experience"])
+        XCTAssertFalse(try review.chosen.prefix().contains("Changed private background"))
+    }
+
+    func testRecheckedAttachmentSurvivesACompanyChangeDuringRelink() async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(.interview, facts: [], practice: [], history: [])
+        review.add([folder.appendingPathComponent("Background.md")])
+        try await waitUntil("attachment") { !review.reading }
+        let attachment = try XCTUnwrap(review.items.first)
+        review.changeFolder(folder)
+        try await waitUntil("first link") { !review.reading }
+        review.select(attachment, false)
+        review.changeFolder(nil)
+        review.select(attachment, true)
+        review.changeFolder(folder)
+        XCTAssertTrue(review.reading)
+        review.open(first, facts: [], practice: [], history: [])
+        try await waitUntil("company immediately after relinking") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Shared experience", "First job description"])
+    }
+
+    func testRecheckingAnAttachmentCannotApproveAChangedCompanyFileAsShared() async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let company = folder.appendingPathComponent("Acorn", isDirectory: true)
+        let file = company.appendingPathComponent("Background.md")
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(first, facts: [], practice: [], history: [])
+        review.add([file])
+        try await waitUntil("attached job") { !review.reading }
+        let attachment = try XCTUnwrap(review.items.first)
+        review.changeFolder(folder)
+        try await waitUntil("company file") { !review.reading }
+        review.select(attachment, false)
+        review.changeFolder(nil)
+        try "Private revision".write(to: file, atomically: true, encoding: .utf8)
+        review.select(attachment, true)
+        review.changeFolder(company)
+        try await waitUntil("shared folder") { !review.reading }
+        XCTAssertEqual(review.items.count, 2)
+        XCTAssertEqual(review.chosen.items.map(\.text), ["First job description"])
+        XCTAssertFalse(try review.chosen.prefix().contains("Private revision"))
+    }
+
+    func testANewerExclusionCancelsARecheckBeforeTheFolderReturns() async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let file = folder.appendingPathComponent("Background.md")
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(.interview, facts: [], practice: [], history: [])
+        review.add([file])
+        try await waitUntil("attachment") { !review.reading }
+        let attachment = try XCTUnwrap(review.items.first)
+        review.changeFolder(folder)
+        try await waitUntil("linked") { !review.reading }
+        review.select(attachment, false)
+        review.changeFolder(nil)
+        review.select(attachment, true)
+        review.open(first, facts: [], practice: [], history: [])
+        review.add([file])
+        try await waitUntil("new attachment") { !review.reading }
+        review.select(try XCTUnwrap(review.items.first), false)
+        review.changeFolder(folder)
+        review.open(second, facts: [], practice: [], history: [])
+        try await waitUntil("another company") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Second job description"])
+    }
 }

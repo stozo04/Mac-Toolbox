@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// This value is the only historical input to the live Assistant. Prepare it once at
@@ -46,6 +47,7 @@ final class MeetingSourceReview {
         var savedID: String?
         var attachments = Set<MeetingFolderScan.Identity>()
         var links = [MeetingContext: MeetingFolderScan.Identity]()
+        var detachedExclusions = [MeetingFolderScan.Identity: MeetingContext]()
 
         var choices: Set<Choice> {
             if let savedID { return [.saved(source.kind, savedID)] }
@@ -67,6 +69,13 @@ final class MeetingSourceReview {
     private(set) var reading = false
     private(set) var warning: String?
     private var omitted = Set<Choice>()
+    // Keep only an opt-in fingerprint across a cancelled scan, never the text.
+    private struct Recheck {
+        let scope: MeetingContext
+        let digest: SHA256.Digest
+        let choices: Set<Choice>
+    }
+    private var rechecked = [Choice: Recheck]()
     private var task: Task<Void, Never>?
     private var generation = UUID()
 
@@ -86,11 +95,25 @@ final class MeetingSourceReview {
         if include {
             excluded.remove(current.id)
             omitted.subtract(current.choices)
+            for (parent, scope) in current.detachedExclusions {
+                let document = Choice.document(parent, current.source.label)
+                let digest = SHA256.hash(data: Data(current.source.text.utf8))
+                rechecked[document] = Recheck(scope: scope, digest: digest, choices: current.choices.union([document]))
+            }
         } else {
             excluded.insert(current.id)
-            omitted.formUnion(current.choices)
+            omit(current.choices)
         }
         measure()
+    }
+
+    private func omit(_ choices: Set<Choice>) {
+        omitted.formUnion(choices)
+        // A newer exclusion of either copy supersedes a pending opt-in.
+        for (document, prior) in rechecked where !prior.choices.isDisjoint(with: choices) {
+            omitted.insert(document)
+            rechecked[document] = nil
+        }
     }
 
     private func measure() {
@@ -101,6 +124,7 @@ final class MeetingSourceReview {
 
     func clear() {
         omitted = []
+        rechecked = [:]
         reset(for: .general)
         includePractice = true
     }
@@ -175,7 +199,7 @@ final class MeetingSourceReview {
         expanded = true
         if !includeExisting {
             excluded = Set(items.map(\.id))
-            omitted.formUnion(items.flatMap(\.choices))
+            omit(Set(items.flatMap(\.choices)))
             measure()
         }
         scan(urls: urls, group: group)
@@ -185,7 +209,14 @@ final class MeetingSourceReview {
     func changeFolder(_ url: URL?) {
         guard !reading, projects.set(url, for: group) else { return }
         items.removeAll { !$0.links.isEmpty && $0.attachments.isEmpty }
-        for index in items.indices where !items[index].links.isEmpty { items[index].links.removeAll() }
+        for index in items.indices where !items[index].links.isEmpty {
+            if excluded.contains(items[index].id) {
+                for (folder, parent) in items[index].links {
+                    items[index].detachedExclusions[parent] = folder.scopeKey
+                }
+            }
+            items[index].links.removeAll()
+        }
         companies = []
         excluded.formIntersection(items.map(\.id))
         warning = nil
@@ -201,12 +232,33 @@ final class MeetingSourceReview {
     private func merge(_ source: MeetingExcerpt, parent: MeetingFolderScan.Identity, folder: MeetingContext?) {
         let index = items.firstIndex { $0.source == source } ?? items.endIndex
         if index == items.endIndex { items.append(Row(source: source)) }
-        if let folder { items[index].links[folder] = parent }
-        else { items[index].attachments.insert(parent) }
+        applyRecheck(source, parent: parent, folder: folder)
+        if let folder {
+            items[index].detachedExclusions[parent] = nil
+            items[index].links[folder] = parent
+        } else {
+            items[index].attachments.insert(parent)
+        }
         let row = items[index]
         if excluded.contains(row.id) || !omitted.isDisjoint(with: row.choices) {
             excluded.insert(row.id)
-            omitted.formUnion(row.choices)
+            omit(row.choices)
+        }
+    }
+
+    // Add Files can bring back the original before its folder returns. Only a
+    // matching folder scan can also clear the old scope's exclusion.
+    private func applyRecheck(_ source: MeetingExcerpt, parent: MeetingFolderScan.Identity, folder: MeetingContext?) {
+        let document = Choice.document(parent, source.label)
+        guard let prior = rechecked[document] else { return }
+        guard prior.digest == SHA256.hash(data: Data(source.text.utf8)), folder == nil || folder?.scopeKey == prior.scope else {
+            omit([document])
+            return
+        }
+        omitted.remove(document)
+        if folder != nil {
+            omitted.remove(.file(prior.scope, source.label))
+            rechecked[document] = nil
         }
     }
 

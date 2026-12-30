@@ -282,6 +282,8 @@ All eight supplied regression cases failed on `9dedd1c`. The [Meeting test instr
 
 Additional tests cover two drafts sharing one input. The earlier private introduction and a guest-directed prefix could enter later requests. Progress now follows the transcript row and a displaced speculative request waits for final wording. Two other tests check that a silent reply cannot prevent a pending question from picking up a late constraint or dropping newly excluded guest context. The presentation tests also cover withdrawing a guest’s preview and dismissing a stream while another answer is arriving.
 
+On `1b1fa60`, unchecking a linked attachment, unlinking the folder, rechecking the attachment and linking the folder again lost the opt-in. The stale folder exclusion also affected an identical copy added from a different folder. The review now compares the parent, scope, name and a temporary fingerprint of the approved text. Tests repeat both sequences, including adding the original before relinking and switching companies mid-scan. A newer exclusion wins. Changed text stays excluded, including when a company folder becomes the shared folder.
+
 ### Approved sources and timing checks
 
 The assistant uses the reviewed source selection. Files at the root of a linked Interview folder are offered for each company. Only the selected company’s position is added. Previously excluded files stay excluded during the review. The fixture controls, question sheets and grading notes are outside the live context. Practice examples remain optional and separate from supporting facts. Personal ChatGPT memory synchronization stays deferred.
