@@ -258,16 +258,14 @@ final class MeetingCoach {
             performance.metrics.event("Skipped delayed or repeated question", stage: .matching)
             return
         }
-        let attendees = (invite?.guests ?? []) + speakerNames.compactMap { $0.key == "mic" ? nil : $0.value }
-        let multi = group || (live == nil && attendees.count > 1)
-        let recipient = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? speakerNames["mic"] ?? "" : name
-        let route = MeetingQuestion.route(turn.text, name: recipient, others: attendees, group: multi, remote: true, overlap: turn.overlap == true)
+        let audience = MeetingAudience(name: name, invite: invite, names: speakerNames, requireName: group, sharedMicrophone: microphoneOnly)
         let questionEnd = speechEnd.map { ($0 - started) / 1_000 }
         if let live {
-            let audience = MeetingAudience(name: name, invite: invite, names: speakerNames, requireName: group)
             live.guidance.hear(.init(turn: turn, speechEnd: speechEnd, end: questionEnd, role: .unknown), audience: audience)
             return
         }
+        let multi = group || audience.guests.count > 1
+        let route = MeetingQuestion.route(turn.text, name: audience.name, others: audience.guests, group: multi, remote: true, overlap: turn.overlap == true)
         // In an offline rehearsal a short “why” prompt is ambiguous without a unique practice card.
         let rehearsalOnly = route == .practiceOnly || MeetingTopic.normalized(turn.text).hasPrefix("why ")
         let prior = previousQuestion
@@ -338,11 +336,11 @@ final class MeetingCoach {
         return true
     }
 
-    func discardEcho(_ id: String) {
-        if latestReply?.turn.id == id { latestReply = nil }
-        pin?.discardEcho(id)
-        previous = previous.filter { $0.key != id && $0.value.online?.citedTurns.contains(id) != true }
-        if let anchor, anchor == id || online?.citedTurns.contains(id) == true { withdraw(anchor) }
+    func discardSpeech(_ ids: Set<String>) {
+        if let reply = latestReply, ids.contains(reply.turn.id) { latestReply = nil }
+        for id in ids { pin?.discardEcho(id) }
+        previous = previous.filter { !ids.contains($0.key) && ids.isDisjoint(with: $0.value.online?.citedTurns ?? []) }
+        if let anchor, ids.contains(anchor) || !ids.isDisjoint(with: online?.citedTurns ?? []) { withdraw(anchor) }
     }
 
     func withdraw(_ id: String) {
@@ -477,7 +475,7 @@ final class MeetingCoach {
                 performance.metrics.event("Requested a streaming answer", ["request": ticket.number, "shared_facts": facts.count, "excerpts": input.drafts.count])
                 deltas = try await plan.stream(request, headers: { [weak self] ms in
                     await self?.headers(ms, ticket: ticket)
-                }, update: update)
+                }, update: update).deltas
             } else {
                 try await MeetingResponses.local(question, update: update)
                 deltas = 0

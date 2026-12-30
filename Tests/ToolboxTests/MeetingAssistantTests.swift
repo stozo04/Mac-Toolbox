@@ -168,6 +168,40 @@ final class MeetingAssistantTests: XCTestCase {
         }
     }
 
+    func testStreamingFailuresKeepOnlyTheActionableStatusAndCategory() throws {
+        let events: [(String, Int?, String)] = [
+            (#"{"type":"error","code":"rate_limit_exceeded"}"#, 429, "failed"),
+            (#"{"type":"error","error":{"type":"rate_limit_error"}}"#, 429, "failed"),
+            (#"{"type":"error","status":400,"error":{"type":"authentication_error"}}"#, 401, "failed"),
+            (#"{"type":"error","status":400,"status_code":403}"#, 403, "failed"),
+            (#"{"type":"error","status":400,"code":"subscription_sharing_usage_limit_exceeded"}"#, 429, "failed"),
+            (#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit"}}}"#, 429, "failed"),
+            (#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#, 429, "failed"),
+            (#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_unavailable"}}}"#, 503, "failed"),
+            (#"{"type":"response.failed","response":{"error":null},"error":{"code":"subscription_sharing_usage_unavailable"}}"#, 503, "failed"),
+            (#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_user_not_eligible"}}}"#, 403, "failed"),
+            (#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_invalid_user"}}}"#, 401, "failed"),
+            (#"{"type":"error","error":{"code":"chatpass_v2_scope_not_authorized"}}"#, 403, "failed"),
+            (#"{"type":"response.failed","response":{"status_code":503,"error":{"code":"private-value"}}}"#, 503, "failed"),
+            (#"{"type":"response.failed","status_code":403}"#, 403, "failed"),
+            (#"{"type":"error","status":401}"#, 401, "failed"),
+            (#"{"type":"response.failed","response":{"error":{"code":"private-value"}}}"#, nil, "failed"),
+            (#"{"type":"response.incomplete"}"#, nil, "incomplete"),
+            (#"{"type":"response.completed","response":{"status":"completed","error":null}}"#, nil, "empty")
+        ]
+        for (event, status, reason) in events {
+            var stream = MeetingStream()
+            _ = try stream.accept("data: " + event)
+            XCTAssertThrowsError(try stream.accept("")) { error in
+                XCTAssertEqual((error as? MeetingFailure)?.httpStatus, status)
+                let details = MeetingMetrics.safeDetails(error)
+                XCTAssertEqual(details["response_issue"], reason)
+                XCTAssertFalse(String(describing: details).contains("private-value"))
+            }
+            XCTAssertFalse(stream.complete)
+        }
+    }
+
     func testInterruptedOrFailedEventsCannotBeMarkedComplete() throws {
         let invalid = [
             #"data: {"type":"response.completed","response":{"status":"completed"}}"#,

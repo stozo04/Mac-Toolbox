@@ -135,6 +135,14 @@ actor MeetingArchive {
     private let files: MeetingFiles
     private var folder: URL
     private var folderID: MeetingFolderID?
+    private struct PendingSave {
+        let record: MeetingRecord
+        let context: MeetingContext?
+        let completion: CheckedContinuation<MeetingVersion?, Error>
+    }
+
+    private var committingFolder = false
+    private var pendingSaves = [PendingSave]()
     private var fingerprints: [String: Data] = [:]
     private let fm = FileManager.default
     private let encoder: JSONEncoder = {
@@ -214,7 +222,14 @@ actor MeetingArchive {
         try fm.removeItem(at: journal)
     }
 
-    func save(_ record: MeetingRecord, context: MeetingContext? = nil) throws -> MeetingVersion? {
+    func save(_ record: MeetingRecord, context: MeetingContext? = nil) async throws -> MeetingVersion? {
+        guard committingFolder else { return try write(record, context: context) }
+        return try await withCheckedThrowingContinuation { completion in
+            pendingSaves.append(PendingSave(record: record, context: context, completion: completion))
+        }
+    }
+
+    private func write(_ record: MeetingRecord, context: MeetingContext?) throws -> MeetingVersion? {
         let file = try item(files.recovery, record.id)
         let entry = Journal(meeting: record, previous: fingerprints[record.id], destination: folder.standardizedFileURL.path,
                             folderID: folderID, context: context)
@@ -247,7 +262,7 @@ actor MeetingArchive {
     /// Titles are display text only. Every edit targets the exact file, folder and version the user saw.
     private func verified(_ target: MeetingSnapshot) throws -> (URL, Data) {
         let expected = target.meeting
-        guard !expected.isUnfinished, try pending().isEmpty, (try? checkFolder()) != nil,
+        guard !committingFolder, !expected.isUnfinished, try pending().isEmpty, (try? checkFolder()) != nil,
               target.version.folder == folder.resolvingSymlinksInPath() else {
             throw MeetingFailure("The meeting folder or pending saves changed. Review History and try again.")
         }
@@ -409,7 +424,7 @@ actor MeetingArchive {
 
     func importRecords(_ records: [MeetingRecord]) throws {
         try prepare()
-        guard try pending().isEmpty else { throw MeetingFailure("Resolve local recovery before importing meetings.") }
+        guard !committingFolder, try pending().isEmpty else { throw MeetingFailure("Resolve local recovery before importing meetings.") }
         for record in records {
             let destination = try item(folder, record.id)
             let bytes = try encoder.encode(record.validated())
@@ -419,8 +434,9 @@ actor MeetingArchive {
     }
 
     @discardableResult
-    func change(to directory: URL, persisting settings: MeetingSettings? = nil, copyExisting: Bool = true) throws -> MeetingFolderID {
-        guard try pending().isEmpty else { throw MeetingFailure("Resolve local recovery before changing folders.") }
+    func change(to directory: URL, copyExisting: Bool = true,
+                persist: @MainActor @Sendable (MeetingFolderID) throws -> Void = { _ in }) async throws -> MeetingFolderID {
+        guard !committingFolder, try pending().isEmpty else { throw MeetingFailure("Resolve local recovery before changing folders.") }
         let cleaned = directory.resolvingSymlinksInPath().standardizedFileURL
         guard cleaned != files.root.resolvingSymlinksInPath().standardizedFileURL,
               cleaned != files.recovery.resolvingSymlinksInPath().standardizedFileURL else {
@@ -444,11 +460,19 @@ actor MeetingArchive {
             try MeetingFiles.write(data, to: file, replacing: false)
             guard try MeetingFiles.data(at: file) == data else { throw MeetingFailure("Couldn’t verify the new meeting folder.") }
         }
-        if var settings {
-            settings.folder = directory.path
-            settings.folderID = identity
-            try files.store(settings, in: "settings.json")
+        // The preference write runs on MainActor so it includes edits
+        // made during the copy. No journal can target the old folder in
+        // that gap. Drain in actor order before History can reload, using
+        // the original destination if the preference write throws.
+        committingFolder = true
+        defer {
+            committingFolder = false
+            for save in pendingSaves {
+                save.completion.resume(with: Result { try write(save.record, context: save.context) })
+            }
+            pendingSaves.removeAll()
         }
+        try await persist(identity)
         folder = directory
         folderID = identity
         if !copyExisting { fingerprints.removeAll() }

@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.27.1"
+    static let current = "0.28.0"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,32 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.28.0", date: "2026-12-29", changes: [
+            .init(kind: .improved, text: "Live guidance opens with short talking points. Use the info button for the question and sources in the meeting or in Compact."),
+            .init(kind: .new, text: "When you get stuck or miss part of a question, Meeting Assistant can add a next step below your talking points."),
+            .init(kind: .fixed, text: "Meeting Assistant checks separate speakerphone turns even when both connections are busy and tells ChatGPT when an answer is visible."),
+            .init(kind: .fixed, text: "A rejected preview on a shared microphone no longer clears a valid answer or reopens one you dismissed."),
+            .init(kind: .fixed, text: "Meeting Assistant keeps private introductions and questions for other guests out of overlapping drafts sent for guidance."),
+            .init(kind: .fixed, text: "Changing the meeting folder while notes finish saving keeps the notes with the meeting."),
+            .init(kind: .fixed, text: "Speakerphone calls with one microphone no longer label everyone as you. You can name a line without renaming both sides."),
+            .init(kind: .fixed, text: "Correcting a name during a meeting also updates pending guidance so you don’t get an answer to another guest’s question."),
+            .init(kind: .improved, text: "NVIDIA can separate a question and quick reply on one microphone. Buffered speech no longer counts as silence."),
+            .init(kind: .improved, text: "Generated notes lead with next steps when available. History marks draft speech separately from interrupted recordings."),
+            .init(kind: .new, text: "Link one Interview folder to reuse your résumé for every interview. Put each job description in a subfolder named for the company."),
+            .init(kind: .improved, text: "Turn off Include practice to leave all saved rehearsal examples out of the current meeting without removing your facts or files."),
+            .init(kind: .fixed, text: "Unchecked files stay excluded when you change companies, even if you added the same file before linking its folder."),
+            .init(kind: .new, text: "Meeting Evals compares answer quality and speed in a ten-minute mock interview. See how often useful guidance appeared in under 800 ms and before the reply."),
+            .init(kind: .new, text: "Request Fast mode in Meeting Settings. In Evals, compare quality and speed with Fast mode off and on, and see which speed ChatGPT reported."),
+            .init(kind: .improved, text: "Meeting Assistant can show a short fact you approved in your own words, including important qualifications."),
+            .init(kind: .improved, text: "Meeting Metrics shows how many live answers were ready in under 800 ms and how much time went to waiting for ChatGPT’s first text."),
+            .init(kind: .fixed, text: "Meeting Metrics excludes withdrawn drafts and waits for the sixth word to stop changing before counting an opening."),
+            .init(kind: .fixed, text: "ChatGPT progress messages stay hidden and prevent an interrupted request from being sent again."),
+            .init(kind: .fixed, text: "Meeting Assistant keeps listening when ChatGPT finishes a check with an empty answer."),
+            .init(kind: .fixed, text: "Changing your meeting folder keeps any settings you updated while the files were copying."),
+            .init(kind: .fixed, text: "Meeting Assistant stops sharing on access or usage errors, even when an earlier request is still finishing."),
+            .init(kind: .fixed, text: "Meeting Assistant keeps filtered introductions out of shortened requests and discards answers when the introduction changes."),
+            .init(kind: .fixed, text: "An earlier version of a sentence is less likely to delay a revised request or hide a correction while you speak.")
+        ]),
         Release(version: "0.27.1", date: "2026-12-29", changes: [
             .init(kind: .fixed, text: "Meeting can ask macOS for Calendar access and show events from a calendar you choose."),
             .init(kind: .improved, text: "Choose a calendar synced to your Mac or open Internet Accounts to set up Google. Importing a Google client file is now an advanced option."),

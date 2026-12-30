@@ -50,6 +50,29 @@ final class MeetingConversationMemoryTests: XCTestCase {
         XCTAssertFalse(memory.context(for: question).contains { $0.text == early.turn.text })
     }
 
+    func testRecipientIndexMatchesFullRoutingAndLeavesTheListenersOwnWordsAlone() {
+        var memory = MeetingConversationMemory()
+        let turns = [
+            speech("Al, how do you check releases?", at: 2),
+            speech("Jo Lee, which region is live?", at: 4),
+            speech("What would you ask about Al?", at: 6),
+            speech("The release was on Tuesday.", at: 8),
+            speech("What remains open?", at: 10),
+            speech("Jo, could you clarify the plan?", at: 12, user: true),
+            speech("What remains open, Éva?", at: 14),
+            speech("Jo, is the new release ready?", at: 16)
+        ]
+        for turn in turns { memory.remember(turn) }
+        for strict in [false, true] {
+            for name in ["", "Al", "Jo Lee", "Éva"] {
+                let names = ["speaker-1": "Al Park", "speaker-2": "Jo Kay", "speaker-3": "Éva"]
+                let audience = MeetingAudience(name: name, invite: nil, names: names, requireName: strict)
+                let excluded = turns.filter { $0.role != .user && !audience.keepsAsContext($0.turn.text) }
+                XCTAssertEqual(memory.excluded(by: audience), Set(excluded.map(\.turn.id)))
+            }
+        }
+    }
+
     func testVeryLongSpeechKeepsTheQualificationAndUncertainRowsAreExcluded() throws {
         var memory = MeetingConversationMemory()
         let text = "The scope includes " + String(repeating: "regional details ", count: 200) + "except financial records."

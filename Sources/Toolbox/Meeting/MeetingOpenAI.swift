@@ -54,7 +54,7 @@ final class MeetingOpenAI {
         let data: (URLRequest) async throws -> Data
         let post: (String, [String: String]) async throws -> Data
 
-        typealias Stream = (URLRequest, @escaping @Sendable (Int) async -> Void, @escaping @Sendable (String) async -> Void) async throws -> Int
+        typealias Stream = (URLRequest, @escaping @Sendable (Int) async -> Void, @escaping @Sendable (String) async -> Void) async throws -> MeetingStream.Receipt
         var stream: Stream?
         var socket: ((URLRequest) -> MeetingResponseSocket)?
 
@@ -75,6 +75,7 @@ final class MeetingOpenAI {
     private(set) var busy = false
     var selected = ""
     var livePreferences = [String: String]()
+    var fastLiveModels = Set<String>()
     var welcome: Bool { session?.pendingReview == true }
     var account: MeetingAccount? { session?.account }
     var ready: Bool { account != nil && models.contains { $0.id == selected } && !busy }
@@ -240,7 +241,7 @@ final class MeetingOpenAI {
     }
 
     func stream(_ request: URLRequest, headers: @escaping @Sendable (Int) async -> Void,
-                update: @escaping @Sendable (String) async -> Void) async throws -> Int {
+                update: @escaping @Sendable (String) async -> Void) async throws -> MeetingStream.Receipt {
         guard let stream = services.stream else { throw MeetingFailure("The test service has no reply stream.") }
         return try await stream(request, headers, update)
     }
@@ -297,6 +298,7 @@ final class MeetingOpenAI {
         session = nil
         models = []
         livePreferences.removeAll()
+        fastLiveModels.removeAll()
         // Forget model choices even if the subsequent online revocation fails.
         locallyRemoved()
         selected = ""

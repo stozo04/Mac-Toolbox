@@ -138,8 +138,9 @@ struct MeetingPlanSettings: View {
                 Picker("Model", selection: Binding(get: { plan.selected }, set: model.selectChatModel)) {
                     ForEach(plan.models) { choice in Text(choice.label).tag(choice.slug) }
                 }.disabled(!model.serviceAvailable || model.running)
-                if model.canUsePlan, let choice = plan.selectedModel, let effort = plan.liveEffort {
-                    MeetingEffortPicker(choice: choice, effort: effort)
+                if model.canUsePlan, let choice = plan.selectedModel {
+                    if let effort = plan.liveEffort { MeetingEffortPicker(choice: choice, effort: effort) }
+                    MeetingFastModePicker(available: choice.fastTier != nil)
                 }
                 if plan.welcome { Button("Review usage before asking") { model.sheet = .welcome } }
                 Text("Review sources before each call. Assistant shares questions and recent conversation. Generate Notes requires separate approval.").meetingHint()
@@ -204,6 +205,36 @@ struct MeetingPlanSettings: View {
     }
 }
 
+private struct MeetingFastModePicker: View {
+    @Environment(MeetingModel.self) private var model
+    let available: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Toggle("Fast mode", isOn: Binding(get: { model.plan.liveTier != nil }, set: model.selectFastMode))
+                    .toggleStyle(ToolboxSwitchStyle())
+                    .accessibilityLabel("Fast mode")
+                    .disabled(!available || !model.serviceAvailable || model.running || model.library.readError)
+                Spacer()
+                Button("View Fast mode Evals") {
+                    model.evaluationPage = .fast
+                    model.tab = .evals
+                }
+                .buttonStyle(.link).font(.callout)
+            }
+            if available {
+                Text("Request faster live guidance. May use more of your plan. ChatGPT can still use Standard speed.").meetingHint()
+            } else {
+                Text("Fast mode isn’t offered for this model on your plan.").meetingHint()
+            }
+            if model.performance.processing.requested > 0 {
+                Text("Last run  ·  \(model.performance.processing.summary)").meetingHint()
+            }
+        }
+    }
+}
+
 private struct MeetingEffortPicker: View {
     @Environment(MeetingModel.self) private var model
     let choice: MeetingModelChoice
@@ -214,7 +245,10 @@ private struct MeetingEffortPicker: View {
             HStack {
                 Text("Live effort").font(.callout.weight(.semibold))
                 Spacer()
-                Button("Compare in Evals") { model.tab = .evals }
+                Button("Compare in Evals") {
+                    model.evaluationPage = .interview
+                    model.tab = .evals
+                }
                     .buttonStyle(.link).font(.callout)
             }
             if choice.efforts.count > 1 {
@@ -228,7 +262,7 @@ private struct MeetingEffortPicker: View {
                 Text(effort.title).font(.callout.weight(.medium)).foregroundStyle(Theme.info)
             }
             if model.running {
-                Text("End the meeting to change the model or effort.").meetingHint(Theme.caution)
+                Text("End the meeting to change the model, effort or speed.").meetingHint(Theme.caution)
             } else {
                 Text(effort.hint).meetingHint([.high, .xhigh, .max].contains(effort) ? Theme.caution : Theme.info)
             }

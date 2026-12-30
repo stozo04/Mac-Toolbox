@@ -92,10 +92,10 @@ final class MeetingSharingTests: XCTestCase {
         services.stream = { request, headers, update in
             requests.append(request)
             await headers(2)
-            if requests.count == 1 { await update("READY"); return 1 }
+            if requests.count == 1 { await update("READY"); return .init(deltas: 1) }
             await update("D1|I brought")
             await update("D1|I brought the team together to agree on the plan.")
-            return 2
+            return .init(deltas: 2)
         }
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
@@ -161,7 +161,7 @@ final class MeetingSharingTests: XCTestCase {
             requests.append(request)
             await headers(1)
             await update("D1,D2|I build tools and want to teach game design.")
-            return 1
+            return .init(deltas: 1)
         }
         let model = MeetingModel(files: files, planServices: services)
         await model.open(registerQuit: false)

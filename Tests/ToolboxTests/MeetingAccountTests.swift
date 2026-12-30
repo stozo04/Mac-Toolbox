@@ -394,12 +394,16 @@ final class MeetingAccountTests: XCTestCase {
         try await waitUntil("connected") { model.login == nil }
         model.selectChatModel("gpt-6-luna")
         model.selectLiveEffort(.max)
+        model.selectFastMode(true)
+        model.performance.recordProcessing(.standard, fastRequested: true, request: 1)
         fixture.rejectRevocation = true
         model.connect(fixture.first, disconnect: true)
         try await waitUntil("local removal") { model.login == nil }
         XCTAssertEqual(model.plan.registrations, .signedOut)
         XCTAssertTrue(model.connectionIssue?.contains("Local connection removed") == true)
         XCTAssertEqual(fixture.operations, ["revoke", "revoke"])
+        XCTAssertEqual(model.performance.processing, MeetingProcessingCounts())
+        XCTAssertNil(model.library.settings.fastOptIn)
         XCTAssertNil(model.library.settings.preferredChatModel)
         XCTAssertNil(model.library.settings.preferredLiveEfforts)
         try files.store([fixture.second], in: "accounts.json")
@@ -423,6 +427,7 @@ final class MeetingAccountTests: XCTestCase {
         try await waitUntil("connected") { model.login == nil }
         model.library.settings.preferredChatModel = "demo"
         model.library.settings.preferredLiveEfforts = ["gpt-6-luna": "high"]
+        model.performance.recordProcessing(.fast, fastRequested: true, request: 1)
         fixture.rejectRemoval = true
         model.connect(fixture.first, disconnect: true)
         try await waitUntil("disconnect failed") { model.login == nil }
@@ -431,6 +436,7 @@ final class MeetingAccountTests: XCTestCase {
         XCTAssertFalse(model.plan.registrations.permits(nil))
         XCTAssertEqual(try MeetingAccounts.read(files), .saved(fixture.first))
         XCTAssertTrue(fixture.operations.isEmpty && fixture.removed.isEmpty)
+        XCTAssertEqual(model.performance.processing.fast, 1)
         XCTAssertEqual(model.library.settings.preferredChatModel, "demo")
         XCTAssertEqual(model.library.settings.preferredLiveEfforts, ["gpt-6-luna": "high"])
     }

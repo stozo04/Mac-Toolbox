@@ -283,11 +283,29 @@ final class MeetingLayoutTests: XCTestCase {
         let model = MeetingModel(files: files, planServices: fixture.services)
         await model.open(registerQuit: false)
         model.tab = .evals
-        try render(model, dark: true, size: CGSize(width: 1_200, height: 872), name: "Live-calls")
-        try render(model, dark: true, size: CGSize(width: 1_200, height: 780), name: "Evals")
-        try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Evals")
+        try render(model, dark: true, size: CGSize(width: 1_200, height: 872), name: "Live-calls", evaluation: .calls)
+        try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Live-calls", state: .inactive, evaluation: .calls)
+        try render(model, dark: true, size: CGSize(width: 1_200, height: 780), name: "Evals", evaluation: .models)
+        try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Evals", evaluation: .models)
         try render(model, dark: true, size: CGSize(width: 1_200, height: 900), name: "Corrections", evaluation: .corrections)
         try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Corrections", state: .inactive, evaluation: .corrections)
+        try render(model, dark: true, size: CGSize(width: 1_200, height: 872), name: "Interview", evaluation: .interview)
+        try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Interview", state: .inactive, evaluation: .interview)
+        try render(model, dark: true, size: CGSize(width: 1_200, height: 872), name: "Fast-mode", evaluation: .fast)
+        try render(model, dark: false, size: CGSize(width: 900, height: 600), name: "Fast-mode", state: .inactive, evaluation: .fast)
+        model.performance.record(.liveFirstDelta, 542)
+        model.performance.record(.liveAfterDelta, 173)
+        model.performance.record(.cloudEndToEnd, 865)
+        model.performance.recordLiveAnswer(865)
+        model.performance.record(.liveFirstDelta, 521)
+        model.performance.record(.liveAfterDelta, 146)
+        model.performance.record(.cloudEndToEnd, 790)
+        model.performance.recordLiveAnswer(790)
+        model.performance.recordProcessing(.standard, fastRequested: true, request: 1)
+        model.performance.recordProcessing(.fast, fastRequested: true, request: 2)
+        model.sheet = .metrics
+        try renderDialog(model, name: "Live-timing")
+        model.sheet = nil
         XCTAssertTrue(fixture.requests.isEmpty)
         try files.store([fixture.first], in: "accounts.json")
         try fixture.save(fixture.first)
@@ -297,6 +315,7 @@ final class MeetingLayoutTests: XCTestCase {
         try await waitUntil("the test catalog is ready") { connected.login == nil }
         connected.tab = .settings
         connected.selectLiveEffort(.medium)
+        connected.selectFastMode(true)
         try render(connected, dark: true, size: CGSize(width: 1_200, height: 780), name: "Astra")
         connected.selectChatModel("gpt-6-luna")
         try render(connected, dark: false, size: CGSize(width: 900, height: 600), name: "Luna")
@@ -369,14 +388,18 @@ final class MeetingLayoutTests: XCTestCase {
             "We made coverage easier to see and let coordinators resolve conflicts without switching tools. " +
             "I’d like to bring that mix of technical work and time with customers to this role."
         let reminder = "Explain why the customer work led to applying for this particular role."
+        let checkout = "Check payment status. Reuse the original key. Avoid a duplicate charge."
+        let nextStep = "Find the payment by order ID. Reconcile any pending charge before retrying."
         let decisions = MeetingCoachingTestCase.Requests()
         decisions.respond = { input in
+            if input.utterance.hasPrefix("How would you retry") { return "IDEA|" + checkout }
+            if input.utterance.hasPrefix("I am stuck") { return "HINT:IDEA|" + nextStep }
             if input.speaker != "You" { return "D1|" + reply }
             return input.utterance.hasPrefix("I worked directly") ? "REFOCUS:IDEA|" + reminder : "SKIP|"
         }
         services.stream = { request, headers, update in
             await headers(1)
-            return try await decisions.send(request, update: update)
+            return .init(deltas: try await decisions.send(request, update: update))
         }
         let feed = MeetingFixture.Feed.makeStream()
         defer { feed.continuation.finish() }
@@ -433,6 +456,19 @@ final class MeetingLayoutTests: XCTestCase {
         model.coach.dismissPin(pin.id)
         model.library.transcript.showAll = true
         try render(model, dark: true, size: CGSize(width: 900, height: 600), name: "AllReplies")
+        let retry = "How would you retry checkout if the payment timed out?"
+        feed.continuation.yield(.text(.init(track: .system, text: retry, final: true, offset: 40, speaker: 1)))
+        try await waitUntil("three talking points") { model.coach.online?.text == checkout }
+        let replyStart = "I am stuck on how to tell if the customer paid."
+        feed.continuation.yield(.text(.init(track: .microphone, text: replyStart, final: true, offset: 48)))
+        try await waitUntil("extra hint") { model.coach.cue?.text == nextStep }
+        XCTAssertEqual(model.coach.pin?.question, retry)
+        XCTAssertEqual(model.coach.online?.text, checkout)
+        XCTAssertEqual(model.library.record?.segments.last?.text, replyStart)
+        for dark in [true, false] {
+            try render(model, dark: dark, size: CGSize(width: dark ? 1_200 : 900, height: dark ? 760 : 600), name: "Points")
+            try render(model, dark: dark, size: CGSize(width: dark ? 425 : 370, height: dark ? 470 : 365), name: "CompactPoints", compact: true)
+        }
         model.stop()
         try await waitUntil("test call ended") { model.finished }
     }
@@ -468,7 +504,31 @@ final class MeetingLayoutTests: XCTestCase {
         XCTAssertEqual(connected.sheet, .startAssistant)
         XCTAssertEqual(connected.review.count, 1)
         try renderDialog(connected, name: "Review")
+        let folder = files.root.appendingPathComponent("Interview", isDirectory: true)
+        let company = folder.appendingPathComponent("Acorn", isDirectory: true)
+        try MeetingFiles.create(company)
+        try "Software engineer".write(to: folder.appendingPathComponent("Résumé.md"), atomically: true, encoding: .utf8)
+        try "Engineering position".write(to: company.appendingPathComponent("Position.txt"), atomically: true, encoding: .utf8)
+        connected.review.changeFolder(folder)
+        XCTAssertFalse(connected.canConfirmAssistant)
+        try await waitUntil("both scopes offered for review") { connected.canConfirmAssistant }
+        XCTAssertEqual(connected.review.count, 3)
+        try renderDialog(connected, name: "Interview-folder", active: .inactive)
+        let extra = files.root.appendingPathComponent("Extra.txt")
+        try "Bring a question about the role.".write(to: extra, atomically: true, encoding: .utf8)
+        connected.review.add([extra])
+        try await waitUntil("one more document") { connected.canConfirmAssistant }
+        XCTAssertEqual(connected.review.count, 4)
+        try renderDialog(connected, name: "Interview-files")
+        connected.library.settings.system = false
+        connected.library.settings.requireName = true
+        connected.review.add([files.root.appendingPathComponent("Unsupported.bin")])
+        try await waitUntil("unsupported file notice") { !connected.review.reading && connected.review.warning != nil }
+        try renderDialog(connected, name: "Interview-notices")
+        connected.library.settings.system = true
+        connected.library.settings.requireName = false
         connected.offerSources(MeetingContext(.work, "Checkout"))
+        XCTAssertTrue(connected.review.items.isEmpty)
         try renderDialog(connected, name: "Work-review")
         connected.sheet = nil
         XCTAssertFalse(connected.running)
@@ -476,14 +536,23 @@ final class MeetingLayoutTests: XCTestCase {
         await connected.library.flush()
     }
 
-    @MainActor private func renderDialog(_ model: MeetingModel, name: String) throws {
+    func testOneTurnAndOneImportedMeetingUseSingularLabels() {
+        XCTAssertEqual(meetingCount(1, "turn"), "1 turn")
+        XCTAssertEqual(meetingCount(1, "meeting"), "1 meeting")
+        XCTAssertEqual(meetingCount(0, "turn"), "0 turns")
+        XCTAssertEqual(meetingCount(2, "meeting"), "2 meetings")
+    }
+}
+
+extension MeetingLayoutTests {
+    @MainActor private func renderDialog(_ model: MeetingModel, name: String, active: ControlActiveState = .key) throws {
         for dark in [true, false] {
             let state = AppState(arguments: ["--page", "Meeting"])
             state.isDark = dark
             let view = MeetingDialog().background(Theme.background).tint(Theme.selection)
                 .environment(state).environment(model)
                 .environment(\.colorScheme, dark ? .dark : .light)
-                .environment(\.controlActiveState, .key)
+                .environment(\.controlActiveState, active)
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 600, height: 550), styleMask: [.titled], backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -491,7 +560,11 @@ final class MeetingLayoutTests: XCTestCase {
             defer { window.contentView = nil }
             host.layoutSubtreeIfNeeded()
             let size = host.fittingSize
-            XCTAssertLessThanOrEqual(size.width, 600)
+            if model.sheet == .metrics {
+                XCTAssertEqual(size.width, 615 + 44)
+            } else {
+                XCTAssertLessThanOrEqual(size.width, 600)
+            }
             XCTAssertLessThanOrEqual(size.height, 545)
             XCTAssertGreaterThan(size.height, 90)
             window.setContentSize(size)
@@ -508,14 +581,15 @@ final class MeetingLayoutTests: XCTestCase {
     }
 
     @MainActor private func render(_ model: MeetingModel, dark: Bool, size: CGSize, name: String? = nil, state active: ControlActiveState = .key,
-                                   compact: Bool = false, evaluation: MeetingEvalsView.Page = .calls) throws {
+                                   compact: Bool = false, evaluation: MeetingEvalsView.Page = .interview) throws {
+        model.evaluationPage = evaluation
         let state = AppState(arguments: ["--page", "Meeting"])
         state.isDark = dark
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let view = VStack(spacing: 0) {
             if !model.focused { TopBar() }
-            if compact { MeetingCompactBody() } else { MeetingView(evaluationPage: evaluation) }
+            if compact { MeetingCompactBody() } else { MeetingView() }
             if !model.focused {
                 HStack { Spacer(); VersionBadge() }.padding(.horizontal, 12).padding(.bottom, 6)
             }
@@ -554,12 +628,5 @@ final class MeetingLayoutTests: XCTestCase {
             let name = "Meeting-\(name ?? model.tab.rawValue)-\(model.assistantOn ? "on" : "off")-\(Int(size.width)).png"
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name))
         }
-    }
-
-    func testOneTurnAndOneImportedMeetingUseSingularLabels() {
-        XCTAssertEqual(meetingCount(1, "turn"), "1 turn")
-        XCTAssertEqual(meetingCount(1, "meeting"), "1 meeting")
-        XCTAssertEqual(meetingCount(0, "turn"), "0 turns")
-        XCTAssertEqual(meetingCount(2, "meeting"), "2 meetings")
     }
 }

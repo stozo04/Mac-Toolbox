@@ -56,7 +56,7 @@ final class MeetingEvaluationTests: XCTestCase {
         let reviews = samples.compactMap { Study.NameCheck(sample: $0, files: files) }
         XCTAssertEqual(reviews.compactMap(\.employer), Array(repeating: label, count: 4))
         XCTAssertTrue(samples.allSatisfy { Study.NameCheck(sample: $0, files: other)?.employer == nil })
-        XCTAssertTrue(MeetingEvalsView.Page.allCases.allSatisfy { !$0.export.contains(label) })
+        XCTAssertTrue(MeetingEvalsView.Page.allCases.allSatisfy { !$0.export().contains(label) })
         XCTAssertFalse(Study.Column.flags.help.contains(label))
         let flagged = try XCTUnwrap(samples.first(where: \.checkName))
         for invalid in ["", "Two\nLines", "invalid@label", String(repeating: "A", count: 257)] {
@@ -112,7 +112,7 @@ final class MeetingEvaluationTests: XCTestCase {
     }
 
     func testOfflineExportsIncludeOnlyPublicLabelsAndNumbers() throws {
-        let rows = MeetingEvalsView.Page.models.export.split(separator: "\n").dropFirst()
+        let rows = MeetingEvalsView.Page.models.export().split(separator: "\n").dropFirst()
         XCTAssertEqual(rows.count, 55)
         for line in rows {
             let fields = line.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
@@ -122,12 +122,12 @@ final class MeetingEvaluationTests: XCTestCase {
             XCTAssertNotNil(Study.Question(rawValue: try fields.element(at: 2)))
             XCTAssertTrue(fields.dropFirst(3).allSatisfy { Int($0) != nil })
         }
-        let speech = MeetingEvalsView.Page.speech.export.split(separator: "\n").dropFirst()
+        let speech = MeetingEvalsView.Page.speech.export().split(separator: "\n").dropFirst()
         XCTAssertEqual(speech.count, 7)
         XCTAssertTrue(speech.allSatisfy { $0.split(separator: ",").compactMap { Int($0) }.count == 8 })
         XCTAssertEqual(Study.speech.filter { $0.cut == 0 && $0.split == 0 && $0.early == 0 }.map(\.id), [600, 720])
         XCTAssertEqual(Study.speech.first { $0.id == 440 }?.cut, 7)
-        let guide = MeetingEvalsView.Page.method.export
+        let guide = MeetingEvalsView.Page.method.export()
         XCTAssertEqual(Study.questions.count, 5)
         XCTAssertTrue(Study.questions.allSatisfy { guide.contains($0) })
         XCTAssertTrue(guide.contains("hill climbing"))
@@ -139,8 +139,10 @@ extension MeetingPlanFixture {
         Data("""
         {"models":[
           {"slug":"gpt-6-luna","display_name":"GPT-6 Luna","visibility":"list","default_reasoning_level":"medium",
+           "service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"],
            "supported_reasoning_levels":[{"effort":"max"},{"effort":"xhigh"},{"effort":"high"},{"effort":"medium"},{"effort":"low"}]},
           {"slug":"gpt-6.3-astra","display_name":"GPT-6.3 Astra","visibility":"list","default_reasoning_level":"high",
+           "service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"],
            "supported_reasoning_levels":[{"effort":"medium"},{"effort":"low"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"low"},{"effort":"future"}]},
           {"slug":"demo","visibility":"list","supported_reasoning_levels":[{"effort":"minimal"},{"effort":"high"}],"default_reasoning_level":"high"},
           {"slug":"legacy","visibility":"list"}
@@ -150,6 +152,39 @@ extension MeetingPlanFixture {
 }
 
 final class MeetingEffortTests: XCTestCase {
+    @MainActor func testFastConsentCannotFollowSettingsToAnotherAccount() async throws {
+        let fixture = MeetingPlanFixture()
+        fixture.testModels = MeetingPlanFixture.effortCatalog
+        let files = try meetingFiles()
+        try files.store([fixture.first], in: "accounts.json")
+        try fixture.save(fixture.first)
+        let model = MeetingModel(files: files, planServices: fixture.services)
+        await model.open(registerQuit: false)
+        try await waitUntil("first test account ready") { model.login == nil }
+        model.selectFastMode(true)
+        XCTAssertEqual(model.plan.liveTier, .priority)
+
+        // A disconnect can succeed while settings are read-only. Restore
+        // the stale file with a different registered account on next open.
+        try files.store([fixture.second], in: "accounts.json")
+        try fixture.save(fixture.second)
+        let next = MeetingModel(files: files, planServices: fixture.services)
+        await next.open(registerQuit: false)
+        try await waitUntil("second test account ready") { next.login == nil }
+        XCTAssertEqual(next.plan.account, fixture.second)
+        XCTAssertEqual(next.plan.selected, model.plan.selected)
+        XCTAssertNil(next.plan.liveTier)
+        XCTAssertTrue(next.plan.fastLiveModels.isEmpty)
+    }
+
+    func testFastRequiresAnExplicitRecognizedTierFromTheModelCatalog() throws {
+        for tier in [#"{"name":"Fast"}"#, #"[{"id":null}]"#, #"[{"name":"Fast","id":"unknown"}]"#, #"[{"id":"ultrafast"}]"#, #"[{"id":4}]"#] {
+            let json = #"{"slug":"demo","visibility":"list","service_tiers":\#(tier),"additional_speed_tiers":["fast"]}"#
+            let model = try JSONDecoder().decode(MeetingModelChoice.self, from: Data(json.utf8))
+            XCTAssertNil(model.fastTier)
+        }
+    }
+
     @MainActor func testValidatedModelControlsEffortAndRemembersSeparateChoices() async throws {
         let fixture = MeetingPlanFixture()
         fixture.testModels = MeetingPlanFixture.effortCatalog
@@ -165,10 +200,18 @@ final class MeetingEffortTests: XCTestCase {
         XCTAssertEqual(model.plan.selected, "gpt-6.3-astra")
         XCTAssertEqual(model.plan.selectedModel?.efforts, [.low, .medium, .high, .xhigh, .max])
         XCTAssertEqual(model.plan.liveEffort, .low)
+        XCTAssertNil(model.plan.liveTier)
+        model.selectFastMode(true)
+        XCTAssertEqual(model.plan.liveTier, .priority)
         model.selectLiveEffort(.off)
         XCTAssertEqual(model.plan.liveEffort, .low)
         model.selectLiveEffort(.high)
         model.selectChatModel("gpt-6-luna")
+        XCTAssertNil(model.plan.liveTier)
+        model.selectFastMode(true)
+        XCTAssertEqual(model.plan.liveTier, .priority)
+        model.selectFastMode(false)
+        XCTAssertNil(model.plan.liveTier)
         XCTAssertEqual(model.plan.selectedModel?.efforts, [.off, .low, .medium, .high, .xhigh, .max])
         XCTAssertEqual(model.plan.liveEffort, .off)
         model.selectLiveEffort(.medium)
@@ -176,6 +219,8 @@ final class MeetingEffortTests: XCTestCase {
         XCTAssertEqual(model.plan.liveEffort, .high)
         XCTAssertEqual(model.plan.selectedModel?.efforts, [.minimal, .high])
         model.selectChatModel("legacy")
+        model.selectFastMode(true)
+        XCTAssertNil(model.plan.liveTier)
         XCTAssertNil(model.plan.liveEffort)
         model.selectLiveEffort(.low)
         XCTAssertNil(model.plan.livePreferences["legacy"])
@@ -186,15 +231,24 @@ final class MeetingEffortTests: XCTestCase {
         try await waitUntil("choices restored") { next.login == nil }
         XCTAssertEqual(next.plan.selected, "gpt-6-luna")
         XCTAssertEqual(next.plan.liveEffort, .medium)
+        XCTAssertNil(next.plan.liveTier)
         next.selectChatModel("gpt-6.3-astra")
+        XCTAssertEqual(next.plan.liveTier, .priority)
         XCTAssertEqual(next.plan.liveEffort, .high)
         XCTAssertNil(next.coach.live)
         XCTAssertFalse(next.coach.automatic)
         XCTAssertTrue(next.coach.shared.isEmpty)
+        next.performance.recordProcessing(.fast, fastRequested: true, request: 1)
+        next.performance.recordProcessing(.standard, fastRequested: true, request: 2)
+        XCTAssertEqual(next.performance.processing.requested, 2)
         next.connect(fixture.first, disconnect: true)
         try await waitUntil("choices cleared") { next.login == nil }
+        XCTAssertEqual(next.performance.processing, MeetingProcessingCounts())
         XCTAssertTrue(next.plan.livePreferences.isEmpty)
         XCTAssertNil(next.library.settings.preferredLiveEfforts)
+        XCTAssertNil(next.library.settings.fastOptIn)
+        XCTAssertTrue(next.plan.fastLiveModels.isEmpty)
+        XCTAssertNil(next.plan.liveTier)
         XCTAssertNil(next.plan.liveEffort)
     }
 

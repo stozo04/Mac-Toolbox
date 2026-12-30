@@ -6,6 +6,7 @@ struct MeetingResponseSocket: Sendable {
     let send: @Sendable (String) async throws -> Void
     let read: @Sendable () async throws -> Data
     let close: @Sendable () -> Void
+    var handshakeStatus: @Sendable () -> Int? = { nil }
 
     static func open(_ request: URLRequest) -> Self {
         let session = MeetingHTTP.liveSession()
@@ -21,19 +22,34 @@ struct MeetingResponseSocket: Sendable {
         }, close: {
             socket.cancel(with: .goingAway, reason: nil)
             session.invalidateAndCancel()
-        })
+        }, handshakeStatus: { (socket.response as? HTTPURLResponse)?.statusCode })
     }
 
     struct Result {
         let id: String
         let deltas: Int
+        let processing: MeetingStream.Processing
     }
 
     /// Only retry a failed warmup, a closed connection before any answer, or an expired
     /// parent. Never retry an account, model or quota failure or a partial completion.
     enum Connection: Error { case unavailable, expired }
 
-    func run(_ payload: String, preparing: Bool, update: @escaping @Sendable (String) async -> Void) async throws -> Result {
+    /// A failed upgrade may surface as a transport error before there are
+    /// any response events. Preserve account restrictions on that path too.
+    private func checkTransport(_ error: Error) throws {
+        if let failure = error as? MeetingFailure { throw failure }
+        if let status = handshakeStatus(), MeetingFailure.requiresReview(status) {
+            throw MeetingStream.Fault.failure(status: status)
+        }
+        if let url = error as? URLError, [.userAuthenticationRequired, .userCancelledAuthentication].contains(url.code) {
+            throw MeetingStream.Fault.failure(status: 401)
+        }
+        try Task.checkCancellation()
+    }
+
+    func run(_ payload: String, preparing: Bool, onOutput: @escaping @MainActor @Sendable () -> Void = {},
+             update: @escaping @Sendable (String) async -> Void) async throws -> Result {
         let watchdog = Task {
             try await Task.sleep(for: .seconds(preparing ? 5 : 25))
             if !Task.isCancelled { close() }
@@ -42,57 +58,64 @@ struct MeetingResponseSocket: Sendable {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             do { try await send(payload) } catch {
-                try Task.checkCancellation()
+                try checkTransport(error)
                 throw Connection.unavailable
             }
             var response = MeetingStream()
+            var receivedOutput = false
             for _ in 0..<2_000 {
                 try Task.checkCancellation()
                 let data: Data
                 do { data = try await read() } catch {
-                    try Task.checkCancellation()
-                    if response.deltas == 0 { throw Connection.unavailable }
-                    throw MeetingFailure("The connection stopped during a suggestion. Review Assistant to reconnect.")
+                    try checkTransport(error)
+                    if !receivedOutput { throw Connection.unavailable }
+                    throw MeetingFailure("The connection stopped during a suggestion. Review Assistant to reconnect.", reply: .interrupted)
                 }
                 try Task.checkCancellation()
-                guard let event = try JSONSerialization.jsonObject(with: data) as? [String: Any], let type = event["type"] as? String else {
-                    throw MeetingFailure("Unexpected live response.")
+                guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = event["type"] as? String else {
+                    throw MeetingFailure("Unexpected live response.", reply: .malformed)
                 }
-                if type == "error" || type == "response.failed" {
-                    let result = event["response"] as? [String: Any]
-                    let reason = (result?["error"] ?? event["error"]) as? [String: Any]
-                    let code = (reason?["code"] ?? event["code"]) as? String ?? ""
-                    if !preparing && response.deltas == 0 && ["previous_response_not_found", "previous_response_id_not_found"].contains(code) {
+                if type == "error" || type == "response.failed" || type == "response.incomplete" {
+                    let fault = MeetingStream.Fault(event)
+                    if fault.failure.requiresReview { throw fault.failure }
+                    guard type != "response.incomplete", !receivedOutput else { throw fault.failure }
+                    if !preparing && ["previous_response_not_found", "previous_response_id_not_found"].contains(fault.code) {
                         throw Connection.expired
                     }
-                    let status = (event["status"] ?? event["status_code"]) as? Int
-                    if code.contains("usage") || code.contains("rate_limit") || status == 429 {
-                        throw MeetingFailure("ChatGPT usage limit reached. Check Manage usage.", httpStatus: 429)
-                    }
-                    if code.contains("auth") || status == 401 || status == 403 {
-                        throw MeetingFailure("Reconnect ChatGPT in Settings.", httpStatus: status ?? 401)
-                    }
-                    if preparing && ["unsupported_parameter", "websocket_unsupported", "unsupported_websocket", "unknown_parameter"].contains(code) {
+                    if preparing && ["unsupported_parameter", "websocket_unsupported", "unsupported_websocket", "unknown_parameter"].contains(fault.code) {
                         throw Connection.unavailable
                     }
-                    throw MeetingFailure("ChatGPT couldn’t finish this suggestion.", httpStatus: status)
+                    throw fault.failure
+                }
+                // Only an empty generate:false result can supply the first
+                // parent. Generated content also rules out an HTTP replay.
+                if !receivedOutput, MeetingStream.isOutput(type) {
+                    if preparing { throw MeetingFailure("Unexpected output during preparation.", reply: .malformed) }
+                    // Even an empty final message may have used the plan.
+                    // Never replay it when only the completion receipt is lost.
+                    receivedOutput = true
+                    await onOutput()
                 }
                 if type == "response.completed" {
                     guard let result = event["response"] as? [String: Any], result["status"] as? String == "completed",
                           result["error"] == nil || result["error"] is NSNull,
-                          let id = result["id"] as? String, !id.isEmpty, preparing || response.deltas > 0 else {
-                        throw MeetingFailure("ChatGPT returned an incomplete response.")
+                          let id = result["id"] as? String, !id.isEmpty else {
+                        throw MeetingStream.Fault(event).failure
                     }
-                    return Result(id: id, deltas: response.deltas)
+                    if preparing, let output = result["output"], !(output is NSNull), (output as? [Any])?.isEmpty != true {
+                        throw MeetingFailure("Unexpected output during preparation.", reply: .malformed)
+                    }
+                    if !preparing { try response.validateResult(result) }
+                    return Result(id: id, deltas: response.deltas, processing: preparing ? .unreported : .init(result))
                 }
-                if type == "response.incomplete" { throw MeetingFailure("ChatGPT stopped before completing its answer.") }
-                if type == "response.output_text.delta", !preparing {
-                    guard let event = String(data: data, encoding: .utf8) else { throw MeetingFailure("Couldn’t decode guidance.") }
-                    _ = try response.accept("data: " + event)
-                    if try response.accept("") { await update(response.text) }
+                if !preparing, type == "response.output_item.added" || type == "response.output_text.delta" {
+                    guard data.count < MeetingStream.eventLimit, String(data: data, encoding: .utf8) != nil else {
+                        throw MeetingFailure("Couldn’t decode guidance.", reply: .malformed)
+                    }
+                    if try response.acceptOutput(event, type: type) { await update(response.text) }
                 }
             }
-            throw MeetingFailure("Unexpected live response length.")
+            throw MeetingFailure("Unexpected live response length.", reply: .malformed)
         } onCancel: { close() }
     }
 }

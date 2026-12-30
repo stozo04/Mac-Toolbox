@@ -69,12 +69,6 @@ struct MeetingTurn: Codable, Equatable, Identifiable, Sendable {
     var speaker: Int?
     var overlap: Bool?
     var spokenAt: Date?
-    var speakerKey: String? {
-        guard overlap != true else { return nil }
-        if track == .microphone { return "mic" }
-        if let speaker { return "speaker-\(speaker)" }
-        return "turn-" + id
-    }
     var label: String {
         if overlap == true { return "Overlapping voices" }
         if let speaker, track == .system { return "Speaker \(speaker)" }
@@ -110,10 +104,36 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
     var generatedNotes: MeetingGeneratedNotes?
     var isUnfinished: Bool { ["connecting", "listening", "paused", "stopping"].contains(status) }
 
-    func name(for turn: MeetingTurn) -> String {
-        if let key = turn.speakerKey, let name = speakerNames?[key], !name.isEmpty { return name }
+    /// A room or speakerphone can carry both sides on the microphone.
+    /// An old recording's mic-wide name cannot establish who spoke a line.
+    var sharedMicrophone: Bool { input == MeetingSettings.microphoneOnly }
+
+    /// Two people on a shared microphone may get the same number. A
+    /// correction on one line takes precedence over a name for the group.
+    func speakerKey(for turn: MeetingTurn, allLines: Bool = false) -> String? {
+        guard turn.overlap != true else { return nil }
+        if turn.track == .microphone && !sharedMicrophone { return "mic" }
+        if turn.track == .microphone && !allLines { return "turn-" + turn.id }
+        if let speaker = turn.speaker { return "speaker-\(speaker)" }
+        return "turn-" + turn.id
+    }
+
+    func sourceLabel(for turn: MeetingTurn) -> String {
+        if turn.track == .microphone, sharedMicrophone, turn.overlap != true {
+            return turn.speaker.map { "Unknown speaker \($0)" } ?? "Unknown speaker"
+        }
         return turn.label
     }
+
+    func assignedName(for turn: MeetingTurn) -> String? {
+        guard let names = speakerNames, let key = speakerKey(for: turn) else { return nil }
+        if let name = names[key], !name.isEmpty { return name }
+        guard let group = speakerKey(for: turn, allLines: true), group != key,
+              let name = names[group], !name.isEmpty else { return nil }
+        return name
+    }
+
+    func name(for turn: MeetingTurn) -> String { assignedName(for: turn) ?? sourceLabel(for: turn) }
 
     static func date(_ text: String) -> Date? {
         let reader = ISO8601DateFormatter()
@@ -160,6 +180,11 @@ struct MeetingFact: Codable, Equatable, Identifiable, Sendable {
 }
 
 struct MeetingSettings: Codable, Equatable {
+    struct FastOptIn: Codable, Equatable {
+        let accountID: String
+        let models: Set<String>
+    }
+
     var microphoneID = ""
     var microphone = true
     var system = false
@@ -176,8 +201,10 @@ struct MeetingSettings: Codable, Equatable {
     var lastWarmup: MeetingWarmupRecord?
     var preferredChatModel: String?
     var preferredLiveEfforts: [String: String]?
+    var fastOptIn: FastOptIn?
     var engine: String { nvidia ? "NVIDIA Nemotron + Parakeet" : "Apple Speech" }
-    var input: String { microphone ? (system ? "Microphone + system audio" : "Microphone") : "System audio" }
+    static let microphoneOnly = "Microphone"
+    var input: String { microphone ? (system ? "Microphone + system audio" : Self.microphoneOnly) : "System audio" }
 }
 
 struct MeetingDraft: Codable, Equatable {

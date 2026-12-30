@@ -3,9 +3,34 @@ import Foundation
 /// A frozen study. No access to meeting files, sign-in, the network or the event log.
 /// Only paired measurements are distributable. Never add question text, outputs or identifiers.
 enum MeetingEvaluation {
+    enum ReplayVersion: String, CaseIterable {
+        case before = "Before", trial = "Trial", after = "After"
+
+        var liveCalls: [CallSeries] {
+            switch self {
+            case .before: MeetingEvaluation.calls
+            case .trial: MeetingEvaluation.trialCalls
+            case .after: MeetingEvaluation.updatedCalls
+            }
+        }
+    }
+
     enum Model: String, CaseIterable {
         case luna = "GPT-6 Luna"
         case astra = "GPT-6.3 Astra"
+    }
+
+    /// Nearest-rank p95 and the median in milliseconds, retaining half a millisecond on even samples.
+    struct Waits {
+        let median: Double?
+        let p95: Int?
+
+        init(_ times: [Int]) {
+            let values = times.sorted()
+            guard !values.isEmpty else { median = nil; p95 = nil; return }
+            median = (Double(values[(values.count - 1) / 2]) + Double(values[values.count / 2])) / 2
+            p95 = values[(values.count * 95 + 99) / 100 - 1]
+        }
     }
 
     enum Question: String, CaseIterable, Identifiable {

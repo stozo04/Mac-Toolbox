@@ -36,6 +36,8 @@ struct MeetingHistoryView: View {
                                         Text(MeetingRecord.date(item.startedAt)?.formatted() ?? item.startedAt).font(.callout).foregroundStyle(.secondary)
                                         if item.status == "interrupted" || item.status == "error" {
                                             Label("Interrupted", systemImage: "exclamationmark.circle").foregroundStyle(Theme.caution)
+                                        } else if item.segments.contains(where: { !$0.final }) {
+                                            Label("Includes draft speech", systemImage: "text.bubble").font(.caption).foregroundStyle(Theme.caution)
                                         } else { Text(meetingCount(item.segments.count, "turn")).font(.caption).foregroundStyle(.secondary) }
                                     }
                                     .padding(11).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

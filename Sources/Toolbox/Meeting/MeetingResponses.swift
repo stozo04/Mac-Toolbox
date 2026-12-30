@@ -6,33 +6,166 @@ import FoundationModels
 
 /// Content-Type was missing on the live plan route. Validate event framing and completion instead.
 struct MeetingStream {
+    /// Only the completed response can confirm the actual processing tier.
+    /// A request, a warm-up or an unknown value cannot confirm Fast mode.
+    enum Processing: String, Sendable {
+        case fast, standard, unreported
+
+        init(_ result: [String: Any]?) {
+            switch result?["service_tier"] as? String {
+            case "fast", "priority": self = .fast
+            case "default": self = .standard
+            default: self = .unreported
+            }
+        }
+    }
+
+    struct Receipt: Sendable {
+        let deltas: Int
+        var processing: Processing = .unreported
+    }
+
+    /// Both transports can report access or usage failures *inside* an
+    /// otherwise successful connection. Never retain server text in logs.
+    struct Fault {
+        let code: String
+        let failure: MeetingFailure
+
+        init(_ event: [String: Any]) {
+            let result = event["response"] as? [String: Any]
+            let details = [result?["error"], event["error"], event].compactMap { $0 as? [String: Any] }
+            code = details.compactMap { $0["code"] as? String }.first ?? ""
+            // A generic envelope status can accompany a specific plan error.
+            // Don't let that mask a restriction on subsequent requests.
+            let reported = (details + [result].compactMap { $0 }).flatMap { item in
+                [item["status"], item["status_code"]].compactMap { $0 as? Int }
+            }
+            let restriction = details.compactMap { Self.status(for: $0["code"] as? String ?? "", type: $0["type"] as? String) }.first
+            let status = reported.first(where: MeetingFailure.requiresReview) ?? restriction ?? reported.first
+            let kind: MeetingFailure.Reply = event["type"] as? String == "response.incomplete" ? .incomplete : .failed
+            failure = Self.failure(status: status, kind: kind)
+        }
+
+        static func failure(status: Int?, kind: MeetingFailure.Reply = .failed) -> MeetingFailure {
+            let message = switch status {
+            case 401: "Reconnect ChatGPT in Settings."
+            case 403: "ChatGPT access is unavailable. Check the selected account’s permissions."
+            case 429: "ChatGPT usage limit reached. Check Manage usage."
+            case 503: "ChatGPT is temporarily unavailable. Try again later."
+            default: "ChatGPT stopped before completing its answer."
+            }
+            return MeetingFailure(message, httpStatus: status, reply: kind)
+        }
+
+        private static func status(for code: String, type: String?) -> Int? {
+            switch code {
+            case "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable": return 503
+            case "subscription_sharing_user_not_eligible", "subscription_sharing_route_not_supported",
+                 "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context": return 403
+            case "subscription_sharing_invalid_user", "authentication_error", "invalid_api_key": return 401
+            case "subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_limit", "rate_limit_exceeded", "rate_limit", "insufficient_quota": return 429
+            default:
+                if type == "rate_limit_error" { return 429 }
+                return type == "authentication_error" ? 401 : nil
+            }
+        }
+    }
+
+    static let eventLimit = 1_048_576
     private var fields = [String]()
     private var size = 0
     private var bytes = Data()
     private var previousCR = false
 
+    private(set) var receivedOutput = false
+
+    static func isOutput(_ type: String) -> Bool {
+        type.hasPrefix("response.output_item.") || type.hasPrefix("response.output_text.") || type.hasPrefix("response.content_part.")
+    }
+
     /// AsyncBytes.lines omits the blank lines which delimit SSE events.
+    /// Wake the transport on first output even if the visible buffer is
+    /// still empty. Subsequent updates carry only changed answer text.
     mutating func accept(byte: UInt8) throws -> Bool {
         if previousCR && byte == 10 { previousCR = false; return false }
         previousCR = byte == 13
         if byte == 10 || previousCR {
-            guard let line = String(data: bytes, encoding: .utf8) else { throw MeetingFailure("Invalid stream encoding.") }
+            guard let line = String(data: bytes, encoding: .utf8) else { throw MeetingFailure("Invalid stream encoding.", reply: .malformed) }
             bytes.removeAll(keepingCapacity: true)
-            return try accept(line)
+            let started = receivedOutput
+            let changed = try accept(line)
+            return changed || (!started && receivedOutput)
         }
-        guard bytes.count < 1_048_576 else { throw MeetingFailure("Oversize response line.") }
+        guard bytes.count < Self.eventLimit else { throw MeetingFailure("Oversize response line.", reply: .malformed) }
         bytes.append(byte)
         return false
     }
 
     private(set) var text = ""
     private(set) var complete = false
+    private(set) var processing = Processing.unreported
     private(set) var deltas = 0
+    private var outputBytes = 0
+    private var commentary = [Int: String]()
+
+    /// A response may contain a progress message before the actual answer.
+    /// Count every delta for size and retry limits, but never show progress as
+    /// guidance or concatenate it with the final decision.
+    mutating func acceptOutput(_ event: [String: Any], type: String) throws -> Bool {
+        if type == "response.output_item.added" {
+            guard let item = event["item"] as? [String: Any], item["phase"] as? String == "commentary" else { return false }
+            guard let index = event["output_index"] as? Int else { throw MeetingFailure("Missing message index.", reply: .malformed) }
+            commentary[index] = item["id"] as? String ?? ""
+            return false
+        }
+        guard let delta = event["delta"] as? String, outputBytes + delta.utf8.count < 16_384 else {
+            throw MeetingFailure("Unexpected answer length.", reply: .malformed)
+        }
+        outputBytes += delta.utf8.count
+        deltas += 1
+        if !commentary.isEmpty {
+            guard let index = event["output_index"] as? Int else { throw MeetingFailure("Missing text index.", reply: .malformed) }
+            let id = event["item_id"] as? String ?? ""
+            if let expected = commentary[index] {
+                guard expected.isEmpty || id.isEmpty || id == expected else { throw MeetingFailure("Conflicting message ID.", reply: .malformed) }
+                return false
+            }
+            if !id.isEmpty && commentary.values.contains(id) { throw MeetingFailure("Conflicting message index.", reply: .malformed) }
+        }
+        text += delta
+        return !delta.isEmpty
+    }
+
+    /// A completed response can explicitly contain a blank final answer.
+    /// Otherwise verify the streamed bytes against the final message when
+    /// supplied. Losing even one digit could turn a D10 citation into D1.
+    func validateResult(_ response: [String: Any]?) throws {
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let failure = MeetingFailure("ChatGPT returned an incomplete response.", reply: empty ? .empty : .interrupted)
+        guard let items = response?["output"] else {
+            if empty { throw failure }
+            return
+        }
+        guard let output = items as? [[String: Any]], let final = output.last, final["type"] as? String == "message",
+              let content = final["content"] as? [[String: Any]], !content.isEmpty else { throw failure }
+        for item in output.dropLast() where item["type"] as? String != "reasoning" {
+            guard item["type"] as? String == "message", item["phase"] as? String == "commentary",
+                  let parts = item["content"] as? [[String: Any]], parts.allSatisfy({ $0["type"] as? String == "output_text" }) else { throw failure }
+        }
+        let phase = final["phase"] as? String
+        guard phase == "final_answer" || (phase == nil && !empty) else { throw failure }
+        var result = ""
+        for part in content {
+            guard part["type"] as? String == "output_text", let piece = part["text"] as? String else { throw failure }
+            result += piece
+        }
+        guard result.utf8.elementsEqual(text.utf8) else { throw failure }
+    }
 
     mutating func accept(_ line: String) throws -> Bool {
         guard !complete else { return false }
         size += line.utf8.count
-        guard size < 1_048_576 else { throw MeetingFailure("Oversize response event.") }
+        guard size < Self.eventLimit else { throw MeetingFailure("Oversize response event.", reply: .malformed) }
         if line.hasPrefix("data:") {
             fields.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
             return false
@@ -42,27 +175,21 @@ struct MeetingStream {
         guard !fields.isEmpty else { return false }
         let data = Data(fields.joined(separator: "\n").utf8)
         guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = event["type"] as? String else { throw MeetingFailure("Unexpected response format.") }
+              let type = event["type"] as? String else { throw MeetingFailure("Unexpected response format.", reply: .malformed) }
+        if Self.isOutput(type) { receivedOutput = true }
         switch type {
-        case "response.output_text.delta":
-            guard let delta = event["delta"] as? String, text.utf8.count + delta.utf8.count < 16_384 else {
-                throw MeetingFailure("Unexpected answer length.")
-            }
-            text += delta
-            deltas += 1
-            return !delta.isEmpty
+        case "response.output_item.added", "response.output_text.delta":
+            return try acceptOutput(event, type: type)
         case "response.completed":
             let response = event["response"] as? [String: Any]
-            guard response?["status"] as? String == "completed", response?["error"] == nil || response?["error"] is NSNull,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw MeetingFailure("The answer was incomplete.") }
+            guard response?["status"] as? String == "completed", response?["error"] == nil || response?["error"] is NSNull else {
+                throw Fault(event).failure
+            }
+            try validateResult(response)
+            processing = Processing(response)
             complete = true
         case "response.failed", "response.incomplete", "error":
-            let response = event["response"] as? [String: Any]
-            let reason = (response?["error"] ?? event["error"]) as? [String: Any]
-            if let code = (reason?["code"] ?? event["code"]) as? String, code.hasPrefix("subscription_sharing_usage") {
-                throw MeetingFailure("ChatGPT plan usage is unavailable. Check Manage usage.", httpStatus: 429)
-            }
-            throw MeetingFailure("ChatGPT stopped before completing its answer.")
+            throw Fault(event).failure
         default: break
         }
         return false
@@ -141,28 +268,45 @@ enum MeetingResponses {
     }
 
     static func request(model: String, text: String, token: String, instructions: String = directions) throws -> URLRequest {
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "instructions": instructions, "model": model, "stream": true, "store": false,
+            "input": [["role": "user", "content": text]]
+        ] as [String: Any])
+        return try request(payload: payload, token: token)
+    }
+
+    static func request(payload: Data, token: String) throws -> URLRequest {
         var request = URLRequest(url: try MeetingHTTP.url("https://api.openai.com/v1/responses"))
         request.httpMethod = "POST"
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "instructions": instructions, "model": model, "stream": true, "store": false,
-            "input": [["role": "user", "content": text]]
-        ] as [String: Any])
+        request.httpBody = payload
         return request
     }
+
+    private static let personalPronouns: Set<Substring> = [
+        "i", "me", "my", "mine", "myself", "we", "us", "our", "ours", "ourselves", "you", "your", "yours", "yourself", "yourselves"
+    ]
 
     // A suggestion to ask something must never provide a second path for personal claims.
     // Hold until the final question mark, since a partial question can read as a claim.
     static func clarification(_ text: String) -> MeetingSuggestion? {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.hasPrefix("ASK|") else { return nil }
-        let question = String(value.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return questionToAsk(String(value.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    // ASK and QUERY carry no citation. Seeing a name somewhere in the
+    // background does not verify the premise of a question about that person.
+    private static func questionToAsk(_ question: String) -> MeetingSuggestion? {
+        let words = MeetingTopic.normalized(question).split(separator: " ")
         guard (5...450).contains(question.count), question.last == "?",
               !question.dropLast().contains(where: { ".!?\n|".contains($0) || $0.isNumber }),
-              let first = MeetingTopic.normalized(question).split(separator: " ").first,
-              ["who", "what", "when", "where", "why", "which", "how", "can", "could", "is", "are", "does", "do", "would", "should", "will", "has", "have"].contains(first) else { return nil }
+              personalPronouns.isDisjoint(with: words), let first = words.first,
+              ["who", "what", "when", "where", "why", "which", "how", "can", "could", "is", "are", "does", "do",
+               "would", "should", "will", "has", "have", "may", "might", "must", "shall"].contains(first),
+              !unsupportedClaim(question, in: [], question: true) else { return nil }
         return .init(text: question, origin: "Assistant · Question to ask")
     }
 
@@ -182,8 +326,7 @@ enum MeetingResponses {
             return .unverified(engine)
         }
         if prefix == "IDEA" {
-            let terms = Set(words.split(separator: " ").map(String.init))
-            guard terms.isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "your", "you"]) else { return nil }
+            guard personalPronouns.isDisjoint(with: words.split(separator: " ")) else { return nil }
             return MeetingSuggestion(text: parts[1], origin: engine + " · Suggested approach")
         }
         if !drafts.isEmpty, prefix.hasPrefix("D") {
@@ -231,7 +374,7 @@ enum MeetingResponses {
     }
 
     static func online(_ request: URLRequest, headers: @escaping @Sendable (Int) async -> Void,
-                       update: @escaping @Sendable (String) async -> Void) async throws -> Int {
+                       update: @escaping @Sendable (String) async -> Void) async throws -> MeetingStream.Receipt {
         let start = MeetingMetrics.now
         let (bytes, response) = try await MeetingHTTP.session.bytes(for: request)
         await headers(MeetingMetrics.elapsed(start))
@@ -240,15 +383,15 @@ enum MeetingResponses {
         for try await byte in bytes {
             try Task.checkCancellation()
             if try stream.accept(byte: byte) { await update(stream.text) }
-            if stream.complete { return stream.deltas }
+            if stream.complete { return .init(deltas: stream.deltas, processing: stream.processing) }
         }
-        throw MeetingFailure("The reply stream was interrupted. Ask again when connected.")
+        throw MeetingFailure("The reply stream was interrupted. Ask again when connected.", reply: .interrupted)
     }
 }
 
 extension MeetingResponses {
     enum Intervention: String {
-        case answer = "Answer", correction = "Correction", refocus = "Wrap up", recall = "Prior decision", ask = "Ask"
+        case answer = "Answer", correction = "Correction", refocus = "Wrap up", hint = "Next point", recall = "Prior decision", ask = "Ask"
     }
 
     struct Guidance {
@@ -258,10 +401,21 @@ extension MeetingResponses {
         var replacesWrapUp = false
     }
 
+    private static func decisionFields(_ text: String, complete: Bool) -> [Substring] {
+        var parts = text.split(separator: "|", omittingEmptySubsequences: false)
+        // A finished general suggestion sometimes ends in a spare delimiter.
+        // Never strip a nonempty field, a citation or a second decision.
+        if complete, parts.count == 3, parts.first == "IDEA", parts[1].last == ".",
+           !parts[1].contains(where: \.isNewline), parts[2].allSatisfy(\.isWhitespace) {
+            parts.removeLast()
+        }
+        return parts
+    }
+
     /// Interpret the decision and its evidence in one pass. Never display a tag,
     /// a partial question, a tentative attribution or a model's explanation of a skip.
     static func live(_ text: String, sources: [MeetingExcerpt], complete: Bool, utterance: String = "", throughWords: Int = 0) -> Guidance? {
-        let parts = text.split(separator: "|", omittingEmptySubsequences: false)
+        let parts = decisionFields(text, complete: complete)
         guard let first = parts.first, let last = parts.last else { return nil }
         let tag = first.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = last.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -278,18 +432,22 @@ extension MeetingResponses {
                   !(" " + words + " ").contains(" " + MeetingSpokenTurn.wording(body) + " ") else { return nil }
         } else if parts.count != 2 { return nil }
         guard !body.isEmpty, body.count <= 600, body.split(whereSeparator: \.isWhitespace).count <= 70 else { return nil }
+        if complete && hasTrailingDecision(body) { return nil }
         let short = body.count <= 200 && !body.contains(where: \.isNewline) && body.split(whereSeparator: \.isWhitespace).count <= 32
-        if tag == "ASK" {
-            let words = Set(MeetingTopic.normalized(body).split(separator: " "))
-            guard complete, short, words.isDisjoint(with: ["i", "my", "mine", "me", "we", "us", "our", "ours"]), let value = clarification(text) else { return nil }
-            return Guidance(kind: .ask, value: value)
+        if tag == "ASK" || tag == "QUERY" {
+            guard complete, short, let value = questionToAsk(body) else { return nil }
+            // Keep a requested question visible as the answer. An unsolicited
+            // suggestion can expire as soon as the conversation moves on.
+            return Guidance(kind: tag == "ASK" ? .ask : .answer, value: value)
         }
         let fields = tag.split(separator: ":", omittingEmptySubsequences: false)
         guard (1...2).contains(fields.count), let evidence = fields.last else { return nil }
-        if fields.first == "QUOTE", fields.count == 2 {
-            guard complete, let source = sources.enumerated().first(where: { "D\($0.offset + 1)" == evidence })?.element,
-                  let sentence = source.quotation(startingWith: body) else { return nil }
-            let value = MeetingSuggestion(text: sentence, origin: "ChatGPT draft · " + source.label, citedTurns: [source.speech?.segmentIDs.first].compactMap { $0 })
+        if tag == "FACT" || (fields.first == "QUOTE" && fields.count == 2) {
+            // Wait for the full ID. D1 may be the start of D10.
+            let id = tag == "FACT" ? body : String(evidence)
+            guard complete, let source = sources.enumerated().first(where: { "D\($0.offset + 1)" == id })?.element,
+                  let words = tag == "FACT" ? source.shortFact : source.quotation(startingWith: body) else { return nil }
+            let value = MeetingSuggestion(text: words, origin: "ChatGPT draft · " + source.label, citedTurns: [source.speech?.segmentIDs.first].compactMap { $0 })
             return Guidance(kind: .answer, value: value, source: source.label)
         }
         let kind: Intervention
@@ -297,14 +455,13 @@ extension MeetingResponses {
         case "ANSWER": kind = .answer
         case "CORRECT": kind = .correction
         case "REFOCUS", "REPLACE": kind = .refocus
+        case "HINT": kind = .hint
         case "RECALL": kind = .recall
         default: return nil
         }
         guard kind == .answer || (complete && short) else { return nil }
         if evidence == "IDEA" {
-            guard kind != .recall, complete || body.contains(where: \.isWhitespace),
-                  let value = parse("IDEA|" + body, facts: [], engine: "ChatGPT"), !value.abstained,
-                  !body.contains(where: { "%‰$£€¥".contains($0) }), !unsupportedClaim(body, in: []) else { return nil }
+            guard kind != .recall, let value = idea(body, complete: complete, betweenWords: last.last?.isWhitespace == true) else { return nil }
             return Guidance(kind: kind, value: value, replacesWrapUp: fields.first == "REPLACE")
         }
         // Never paint a partial attribution. A later digit, negation or
@@ -315,7 +472,7 @@ extension MeetingResponses {
         guard (1...4).contains(ids.count), citations.count == ids.count, citations.allSatisfy({ $0.kind != .practice }),
               var value = parse(String(evidence) + "|" + body, facts: [], engine: "ChatGPT", drafts: sources), !value.abstained else { return nil }
         let words = MeetingTopic.normalized(body)
-        let personal = !Set(words.split(separator: " ")).isDisjoint(with: ["i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your", "yours"])
+        let personal = !personalPronouns.isDisjoint(with: words.split(separator: " "))
         if (personal || unsupportedClaim(body, in: citations)) && !citations.contains(where: { $0.verifies(body) }) { return nil }
         if body.contains(where: \.isNumber) {
             let cited = citations.map(\.evidenceText).joined(separator: " ")
@@ -323,6 +480,47 @@ extension MeetingResponses {
         }
         value.citedTurns = citations.compactMap { $0.speech?.segmentIDs.first }
         return Guidance(kind: kind, value: value, source: citations.map(\.label).joined(separator: " · "), replacesWrapUp: fields.first == "REPLACE")
+    }
+
+    private static func idea(_ body: String, complete: Bool, betweenWords: Bool) -> MeetingSuggestion? {
+        guard !body.contains(where: { "%‰$£€¥".contains($0) }) else { return nil }
+        var visible = body
+        if !complete {
+            guard !mayEndInTag(body) else { return nil }
+            // A delta ending in 1 can still turn into 100 or 1%. Keep the
+            // previous words available without showing a changing quantity.
+            if !betweenWords, let gap = body.lastIndex(where: \.isWhitespace), body[gap...].contains(where: \.isNumber) {
+                visible = body[..<gap].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !mayEndInTag(visible) else { return nil }
+            }
+            guard visible.contains(where: \.isWhitespace) else { return nil }
+        }
+        guard let value = parse("IDEA|" + visible, facts: [], engine: "ChatGPT"), !value.abstained,
+              !unsupportedClaim(visible, in: []) else { return nil }
+        return value
+    }
+
+    private static let controlWords = ["SKIP", "KEEP", "RESOLVED", "ANSWER", "IDEA", "FACT", "QUOTE", "QUERY", "ASK", "CORRECT", "REFOCUS", "REPLACE", "HINT", "RECALL"]
+
+    /// A second decision can begin in the same delta as the previous sentence.
+    /// Keep the last verified draft while the suffix could still be a tag.
+    /// Ordinary acronyms such as API can be displayed immediately.
+    private static func mayEndInTag(_ body: String) -> Bool {
+        let tail = body.reversed().prefix { $0.isUppercase || $0.isNumber || $0 == ":" || $0 == "," }
+        guard tail.contains(where: \.isUppercase) else { return false }
+        let suffix = String(tail.reversed())
+        let word = suffix.prefix { $0 != ":" }
+        if !word.isEmpty, controlWords.contains(where: { $0.hasPrefix(word) }) { return true }
+        return suffix == "D" || suffix.wholeMatch(of: #/D[0-9]+(,D[0-9]+)*(,D?)?/#) != nil
+    }
+
+    /// A stream can end immediately after the next control word, without
+    /// a second bar. Reject that frame while allowing ordinary acronyms.
+    private static func hasTrailingDecision(_ body: String) -> Bool {
+        guard let boundary = body.lastIndex(where: { $0.isNewline || ".?!".contains($0) }) else { return false }
+        let suffix = body[body.index(after: boundary)...].drop(while: \.isWhitespace)
+        let word = String(suffix.prefix { $0 != ":" })
+        return controlWords.contains(word) || suffix.wholeMatch(of: #/D[0-9]+(,D[0-9]+)*/#) != nil
     }
 
     /// Keep the sign, decimal and attached unit together. A date or a
@@ -335,7 +533,7 @@ extension MeetingResponses {
     /// first-person claims. Use the local English lemmatizer to reject a
     /// past-tense opening verb or an unsupported person's name. This is an
     /// output safeguard only. It never decides which speech goes to ChatGPT.
-    private static func unsupportedClaim(_ body: String, in citations: [MeetingExcerpt]) -> Bool {
+    private static func unsupportedClaim(_ body: String, in citations: [MeetingExcerpt], question: Bool = false) -> Bool {
         let tagger = NLTagger(tagSchemes: [.lemma, .lexicalClass, .nameType])
         tagger.string = body
         let range = body.startIndex..<body.endIndex
@@ -350,7 +548,9 @@ extension MeetingResponses {
             let beginning = tagger.tokenRange(at: start, unit: .sentence).lowerBound
             if sentence != beginning { sentence = beginning; introductory = true }
             defer { if tag != .adverb { introductory = false } }
-            if tag == .verb, introductory,
+            // A question can start with an inflected verb such as "Does".
+            // Its wording still cannot introduce unverified names.
+            if !question, tag == .verb, introductory,
                !token.hasSuffix("ing"), lemma.lowercased() != token {
                 unsupported = true
             } else if lemma.first?.isUppercase == true {
@@ -379,6 +579,16 @@ private extension MeetingExcerpt {
             }.joined(separator: " ")
         default: return text
         }
+    }
+
+    /// Preserve qualifications and attribution across sentences. A longer
+    /// fact still needs an explicit sentence selection or a grounded draft.
+    var shortFact: String? {
+        guard kind == .fact else { return nil }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.count <= 200, !value.contains(where: \.isNewline), !value.contains("|"),
+              value.split(whereSeparator: \.isWhitespace).count <= 25 else { return nil }
+        return value
     }
 
     /// Only a reviewed fact or the listener's actual speech can support a

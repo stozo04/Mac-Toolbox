@@ -23,8 +23,16 @@ struct MeetingContext: Codable, Hashable, Sendable {
     static let interview = Self(.interview)
     static let work = Self(.work)
 
+    var scopeKey: Self { Self(kind, name.folding(options: .caseInsensitive, locale: nil)) }
+
+    var reviewName: String {
+        if name.isEmpty { return kind == .interview ? "Shared" : "Choose project" }
+        if kind == .interview, name.caseInsensitiveCompare("Shared") == .orderedSame { return name + " (company)" }
+        return name
+    }
+
     var label: String {
-        if !name.isEmpty { return kind.rawValue + " · " + name }
+        if !name.isEmpty { return kind.rawValue + " · " + reviewName }
         return kind == .interview ? "Interview · Shared" : (kind == .general ? "Personal" : kind.rawValue)
     }
 
@@ -139,18 +147,25 @@ final class MeetingGroups {
 }
 
 extension MeetingModel {
-    var groups: [MeetingContext] {
+    var groups: [MeetingContext] { groups(including: []) }
+
+    // A folder discovered during review must never assign a meeting,
+    // influence calendar suggestions or extend the scope of work history.
+    var reviewGroups: [MeetingContext] { groups(including: review.companies) }
+
+    private func groups(including folders: [MeetingContext]) -> [MeetingContext] {
         let companies = (references.items.compactMap(\.company) + sources.facts.compactMap(\.company)).map { MeetingContext(.interview, $0) }
-        let all = library.groups.created + companies + library.history.map { library.context(for: $0) } + [coach.context]
+        let all = library.groups.created + companies + library.history.map { library.context(for: $0) } + [coach.context] + folders
         var distinct = Set<MeetingContext>()
         return all.filter { group in
-            let key = MeetingContext(group.kind, group.name.folding(options: .caseInsensitive, locale: nil))
-            return !key.name.isEmpty && distinct.insert(key).inserted
+            !group.name.isEmpty && distinct.insert(group.scopeKey).inserted
         }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
 
+    var groupLocked: Bool { running && !library.currentContext.name.isEmpty }
     var activeFacts: [MeetingFact] { sources.facts.filter { coach.context.includes(company: $0.company) } }
     var activePractice: [MeetingReference] { references.items.filter { coach.includes($0) } }
+    var cards: [MeetingCard] { coach.context.kind == .interview ? MeetingCard.prepared(for: coach.prep, facts: activeFacts) : [] }
 
     func prepareMaterials(sharing: Bool) {
         let rounds = library.rounds(in: coach.context)

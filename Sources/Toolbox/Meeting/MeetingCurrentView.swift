@@ -162,9 +162,9 @@ struct MeetingSpeechOptions: View {
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if store.settings.nvidia {
-                Toggle("Label speakers on the call", isOn: $store.settings.labelSpeakers)
+                Toggle(store.settings.system ? "Label speakers on the call" : "Separate voices on a shared microphone", isOn: $store.settings.labelSpeakers)
                     .toggleStyle(ToolboxSwitchStyle()).disabled(model.running || model.warming)
-                Text("Speaker numbers are estimates. A calendar invitation can’t identify a voice.").meetingHint()
+                Text("Speaker numbers are estimates. You can name a speaker in the transcript.").meetingHint()
             } else {
                 Text("Apple Speech starts automatically. No warm-up needed.").meetingHint()
             }
