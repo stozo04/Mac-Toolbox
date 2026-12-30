@@ -39,7 +39,7 @@ struct MeetingMetrics: Sendable {
         // An NSError from a file, URL or recognition service can include the entire input.
         let ns = error as NSError
         let known = [NSCocoaErrorDomain, NSURLErrorDomain, NSPOSIXErrorDomain, NSOSStatusErrorDomain, "AVFoundationErrorDomain",
-                     "SCStreamErrorDomain", "com.apple.ScreenCaptureKit.SCStreamErrorDomain"]
+                     "SCStreamErrorDomain", "com.apple.ScreenCaptureKit.SCStreamErrorDomain", "EKErrorDomain"]
         let failure = error as? MeetingFailure
         let audio = error as? MeetingTapFailure
         let domain = failure?.httpStatus != nil ? "MeetingHTTP" : known.contains(ns.domain) ? ns.domain : "Meeting"
@@ -48,6 +48,7 @@ struct MeetingMetrics: Sendable {
         var details = Log.details(redacted)
         if let audio { details["audio_step"] = audio.operation.rawValue }
         if let issue = failure?.reply { details["response_issue"] = issue.rawValue }
+        if let issue = failure?.calendar { details["calendar_issue"] = issue.rawValue }
         return details
     }
 
@@ -160,16 +161,21 @@ struct MeetingFailure: LocalizedError, Equatable {
         case other, micPermission, micUnavailable, micConfiguration, micStart, micDisconnected, micInterrupted, audioFormat, displayUnavailable
         case systemPermission, systemStart, systemOverrun, systemTimeout
     }
+    enum Calendar: String {
+        case unsignedApp, accessOff, calendarMissing, clientFile, signInDeclined, wrongScope, notConnected, revokeFailed, tooManyEvents
+    }
     let message: String
     let httpStatus: Int?
     let reply: Reply?
+    let calendar: Calendar?
     static func requiresReview(_ status: Int) -> Bool { [401, 403, 429, 503].contains(status) }
     var requiresReview: Bool { httpStatus.map(Self.requiresReview) ?? false }
     let diagnosticCode: Int
-    init(_ message: String, httpStatus: Int? = nil, capture: Capture = .other, reply: Reply? = nil) {
+    init(_ message: String, httpStatus: Int? = nil, capture: Capture = .other, reply: Reply? = nil, calendar: Calendar? = nil) {
         self.message = message
         self.httpStatus = httpStatus
         self.reply = reply
+        self.calendar = calendar
         diagnosticCode = capture.rawValue
     }
     var errorDescription: String? { message }

@@ -267,10 +267,10 @@ extension MeetingModel {
 
     func choices() async throws -> [MeetingCalendar.Choice] {
         guard Bundle.main.object(forInfoDictionaryKey: "NSCalendarsFullAccessUsageDescription") != nil else {
-            throw MeetingFailure("Open the signed Toolbox app to allow calendar access.")
+            throw MeetingFailure("Open the signed Toolbox app to allow calendar access.", calendar: .unsignedApp)
         }
         guard try await store.requestFullAccessToEvents() else {
-            throw MeetingFailure(MeetingCalendar.permissionMessage)
+            throw MeetingFailure(MeetingCalendar.permissionMessage, calendar: .accessOff)
         }
         return store.calendars(for: .event).map {
             MeetingCalendar.Choice(id: $0.calendarIdentifier, title: $0.source.title + " · " + $0.title)
@@ -278,8 +278,9 @@ extension MeetingModel {
     }
 
     func events(_ id: String, start: Date, end: Date) throws -> [MeetingInvite] {
-        guard authorized, let selected = store.calendar(withIdentifier: id) else {
-            throw MeetingFailure("Check Calendar permissions and select a calendar again.")
+        let selected = authorized ? store.calendar(withIdentifier: id) : nil
+        guard let selected else {
+            throw MeetingFailure("Check Calendar permissions and select a calendar again.", calendar: authorized ? .calendarMissing : .accessOff)
         }
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: [selected])
         return store.events(matching: predicate).compactMap { event in
@@ -354,12 +355,12 @@ enum MeetingGoogle {
         let data = try MeetingFiles.data(at: url, limit: 65_536)
         guard let client = try? JSONDecoder().decode(Desktop.self, from: data).installed,
               client.client_id.hasSuffix(".apps.googleusercontent.com") else {
-            throw MeetingFailure("Choose a Google desktop OAuth client JSON file.")
+            throw MeetingFailure("Choose a Google desktop OAuth client JSON file.", calendar: .clientFile)
         }
         let callback = try await MeetingAuthorization().start("https://accounts.google.com/o/oauth2/v2/auth", parameters: [
             "client_id": client.client_id, "scope": scope, "access_type": "offline", "prompt": "consent select_account"
         ])
-        guard let code = callback.fields["code"], !code.isEmpty else { throw MeetingFailure("Calendar access was declined.") }
+        guard let code = callback.fields["code"], !code.isEmpty else { throw MeetingFailure("Calendar access was declined.", calendar: .signInDeclined) }
         _ = try await exchange(client, form: ["code": code, "code_verifier": callback.attempt.verifier,
                                              "redirect_uri": callback.redirect, "grant_type": "authorization_code"])
     }
@@ -373,7 +374,7 @@ enum MeetingGoogle {
         if grant.refresh_token == nil { grant.refresh_token = form["refresh_token"] }
         guard grant.scope == scope || (grant.scope == nil && form["refresh_token"] != nil),
               grant.refresh_token?.isEmpty == false, !grant.access_token.isEmpty, grant.expires_in > 0 else {
-            throw MeetingFailure("Check that only read access to Google Calendar events is granted.")
+            throw MeetingFailure("Check that only read access to Google Calendar events is granted.", calendar: .wrongScope)
         }
         let login = Login(client: client, grant: grant, expires: Date().addingTimeInterval(Double(grant.expires_in)))
         try Task.checkCancellation()
@@ -386,13 +387,13 @@ enum MeetingGoogle {
         try MeetingKeychain.delete(key)
         if let token = saved?.grant.refresh_token {
             do { _ = try await MeetingHTTP.post("https://oauth2.googleapis.com/revoke", ["token": token]) }
-            catch { throw MeetingFailure("Disconnected locally. Remove access in your Google account to finish.") }
+            catch { throw MeetingFailure("Disconnected locally. Remove access in your Google account to finish.", calendar: .revokeFailed) }
         }
     }
 
     static func events(start: Date, end: Date) async throws -> [MeetingInvite] {
         guard let login = try MeetingKeychain.read(key, as: Login.self), let refresh = login.grant.refresh_token else {
-            throw MeetingFailure("Connect Google Calendar again.")
+            throw MeetingFailure("Connect Google Calendar again.", calendar: .notConnected)
         }
         var token = login.grant.access_token
         if login.expires.timeIntervalSinceNow < 120 {
@@ -413,6 +414,6 @@ enum MeetingGoogle {
             guard let next = page.nextPageToken else { return list }
             query["pageToken"] = next
         }
-        throw MeetingFailure("Too many events. Choose a smaller calendar synced to this Mac.")
+        throw MeetingFailure("Too many events. Choose a smaller calendar synced to this Mac.", calendar: .tooManyEvents)
     }
 }
