@@ -6,7 +6,7 @@ import Foundation
 /// "Versioning"). `scripts/make-app.sh` reads the version from this file for Info.plist, and
 /// `scripts/check-version-bump.sh` (the "Version bumped" CI job) fails if the version did not go up or the notes are missing.
 enum AppVersion {
-    static let current = "0.30.0"
+    static let current = "0.30.1"
 }
 
 struct Release: Identifiable, Equatable {
@@ -28,6 +28,9 @@ struct Release: Identifiable, Equatable {
 enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
+        Release(version: "0.30.1", date: "2026-12-30", changes: [
+            .init(kind: .improved, text: "The Mac Toolbox installer now shows exactly where to drag the app into Applications.")
+        ]),
         Release(version: "0.30.0", date: "2026-12-30", changes: [
             .init(kind: .new, text: "Choose Check for Updates… in the Toolbox menu to see what’s new and install a verified update. Turn on daily checks at launch in Settings."),
             .init(kind: .fixed, text: "Meeting can ask for Calendar access again without disconnecting your saved calendar.")
