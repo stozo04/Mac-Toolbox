@@ -239,4 +239,33 @@ final class MeetingAudienceUpdateTests: MeetingCoachingTestCase {
         XCTAssertFalse(requests.sent.contains { $0.utterance == privateDraft })
         XCTAssertEqual(requests.sent.count, 3)
     }
+
+    func testGuestCorrectionRefreshesAnEarlierSharedQuestionAfterASilentReply() async throws {
+        let model = try await meeting { $0.library.settings.system = false }
+        let held = Locked(true)
+        defer { held.set(false) }
+        requests.respond = { [answer, question] input in
+            guard input.utterance == question else { return "SKIP|" }
+            if input.recent.contains(where: { $0["text"]?.contains("Alex") == true }) {
+                try await waitUntil("guest confirmed") { !held.value }
+                return "SKIP|"
+            }
+            return "IDEA|" + answer
+        }
+        speak(redirected, at: 1, end: 3, mic: true)
+        try await waitUntil("address initially unrecognized") { model.performance.stats[.completion]?.count == 1 }
+        speak(question, at: 4, end: 6, mic: true)
+        try await waitUntil("question in flight") { self.requests.active == 1 }
+        speak("Let me think.", at: 7, end: 9, mic: true)
+        try await waitUntil("silent reply") { model.performance.stats[.completion]?.count == 2 }
+        model.library.name(try XCTUnwrap(model.library.record?.segments.first), as: "Alex")
+        held.set(false)
+        try await waitUntil("replacement decision complete") { model.performance.stats[.completion]?.count == 3 && self.requests.active == 0 }
+        let checks = requests.sent.filter { $0.utterance == question }
+        XCTAssertEqual(checks.count, 2)
+        XCTAssertEqual(checks.first?.recent.first?["text"], redirected)
+        XCTAssertEqual(checks.last?.recent.count, 0)
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertLessThanOrEqual(requests.peak, 2)
+    }
 }

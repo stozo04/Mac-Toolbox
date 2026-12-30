@@ -374,4 +374,31 @@ final class MeetingSpeakerphoneSchedulingTests: MeetingCoachingTestCase {
         XCTAssertNil(model.coach.pin)
         XCTAssertNil(model.coach.online)
     }
+
+    func testDelayedContextRefreshesAPendingQuestionBehindASilentSharedReply() async throws {
+        let model = try await sharedMic()
+        let earlier = "We cannot provision a second complete environment."
+        let held = Locked(true)
+        defer { held.set(false) }
+        requests.respond = { [prompt, response] input in
+            guard input.utterance == prompt else { return "SKIP|" }
+            if input.recent.isEmpty {
+                try await waitUntil("first request released") { !held.value }
+                return "IDEA|" + response
+            }
+            return "IDEA|Use a rolling update to fit capacity."
+        }
+        speak(prompt, at: 8, end: 10, mic: true)
+        try await waitUntil("question in flight") { self.requests.active == 1 }
+        speak("Let me think.", at: 11, end: 12, mic: true)
+        try await waitUntil("silent reply") { model.performance.stats[.completion]?.count == 1 }
+        speak(earlier, at: 1, end: 7, mic: true)
+        try await waitUntil("constraint available") { model.library.record?.segments.count == 3 }
+        held.set(false)
+        try await waitUntil("answer complete") { model.coach.online?.pending == false && self.requests.active == 0 }
+        let checks = requests.sent.filter { $0.utterance == prompt }
+        XCTAssertEqual(checks.count, 2)
+        XCTAssertEqual(checks.last?.recent.compactMap { $0["text"] }, [earlier])
+        XCTAssertEqual(model.coach.online?.text, "Use a rolling update to fit capacity.")
+    }
 }

@@ -139,8 +139,8 @@ final class MeetingGuidance {
             // context only before the first delta, never replay a reply.
             let speech = request.speech
             if speech.role != .user, speech.turn.final, !speech.precedes(newestQuestion),
-               let track = speech.turn.track, latest[track] === request, request.canRefresh {
-                consider(speech, priority: audience.directed(speech))
+               let track = speech.turn.track, speech.sharedMicrophone || latest[track] === request, request.canRefresh {
+                consider(speech, priority: audience.directed(speech), replacing: request)
             }
         }
         // A guest correction can withdraw a preview just like a malformed
@@ -380,11 +380,14 @@ final class MeetingGuidance {
         // The microphone and call can finish out of order. If the question
         // already left without earlier speech, refresh that revision only
         // before the first delta. Never replay a partial response.
-        let track: MeetingTrack = speech.sharedMicrophone ? .microphone : .system
-        guard let request = latest[track], request.current, request.speech.turn.final,
-              request.speech.turn.id != speech.turn.id, request.canRefresh,
-              let sent = request.context, sent != context(for: request.speech) else { return }
-        consider(request.speech, priority: request.priority)
+        for request in running.values where request.current && request.canRefresh {
+            let target = request.speech
+            guard target.turn.final, target.turn.id != speech.turn.id, speech.through <= target.through,
+                  target.sharedMicrophone || latest[.system] === request,
+                  let sent = request.context, sent != context(for: target) else { continue }
+            retire(request)
+            consider(target, priority: request.priority, replacing: request)
+        }
     }
 
     private func handleRedirect(_ incoming: MeetingSpokenTurn, _ audience: MeetingAudience) {
@@ -460,13 +463,13 @@ final class MeetingGuidance {
         return context
     }
 
-    private func consider(_ speech: MeetingSpokenTurn, priority: Bool, callerPrefix: Bool = false) {
+    private func consider(_ speech: MeetingSpokenTurn, priority: Bool, callerPrefix: Bool = false, replacing: Request? = nil) {
         guard let track = speech.turn.track else { return }
         let previous = latest[track]
         // Both sides can arrive on one microphone. A reply on a different row
         // need not cancel an implied request already being considered. Keep the
         // same two-stream bound and retire an older result when a newer one wins.
-        if let previous {
+        if replacing == nil, let previous {
             let independent = previous.speech.turn.final && speech.sharedMicrophone
             if previous.speech.turn.id == speech.turn.id || !previous.speech.turn.final || (!independent && !previous.priority) { retire(previous) }
         }
@@ -475,7 +478,9 @@ final class MeetingGuidance {
         let slot: QueueSlot = speech.sharedMicrophone ? .shared(speech.turn.id) : .input(track)
         if let prior = queued[slot], prior.current && prior.priority && !priority { return }
         queued.removeValue(forKey: slot)?.current = false
-        latest[track] = request
+        // Refreshing an earlier shared turn must not displace the latest
+        // draft, whose revisions and final still need to find its request.
+        if replacing == nil || latest[track] === replacing { latest[track] = request }
         if canLaunch(request) { launch(request) }
         else {
             queued[slot] = request
@@ -484,13 +489,9 @@ final class MeetingGuidance {
                 if queued.count > Self.sharedLimit {
                     // Drop a draft before a final, then the oldest ordinary
                     // statement before giving up a directed question.
-                    let victim = queued.min { lhs, rhs in
-                        let left = lhs.value, right = rhs.value
-                        if left.speech.turn.final != right.speech.turn.final { return !left.speech.turn.final }
-                        if left.priority != right.priority { return !left.priority }
-                        return left.number < right.number
+                    if let victim = queued.min(by: { $0.value.evictBefore($1.value) }) {
+                        queued.removeValue(forKey: victim.key)?.current = false
                     }
-                    if let victim { queued.removeValue(forKey: victim.key)?.current = false }
                 }
             }
             if request.current { makeRoom(for: request) }
@@ -513,14 +514,7 @@ final class MeetingGuidance {
 
     private func launchNext() {
         let ready = queued.filter { $0.value.current && canLaunch($0.value) }
-        let next = ready.max { left, right in
-            if left.value.priority != right.value.priority { return right.value.priority }
-            if left.value.speech.sharedMicrophone && right.value.speech.sharedMicrophone {
-                return left.value.number > right.value.number
-            }
-            return left.value.speech.through < right.value.speech.through
-        }
-        guard let next else { return }
+        guard let next = ready.min(by: { $0.value.launchBefore($1.value) }) else { return }
         queued[next.key] = nil
         launch(next.value)
     }

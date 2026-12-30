@@ -57,6 +57,18 @@ extension MeetingGuidance {
             }
         }
 
+        func launchBefore(_ other: Request) -> Bool {
+            if priority != other.priority { return priority }
+            if speech.sharedMicrophone && other.speech.sharedMicrophone { return number < other.number }
+            return speech.through > other.speech.through
+        }
+
+        func evictBefore(_ other: Request) -> Bool {
+            if speech.turn.final != other.speech.turn.final { return !speech.turn.final }
+            if priority != other.priority { return !priority }
+            return number < other.number
+        }
+
         func canPass(_ earlier: Request) -> Bool {
             if priority || speech.turn.track != earlier.speech.turn.track { return true }
             if speech.sharedMicrophone && speech.turn.final && earlier.speech.turn.final && speech.turn.id != earlier.speech.turn.id {
