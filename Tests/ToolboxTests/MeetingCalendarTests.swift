@@ -1,3 +1,4 @@
+import EventKit
 import XCTest
 @testable import Toolbox
 
@@ -164,6 +165,29 @@ final class MeetingCalendarTests: XCTestCase {
         XCTAssertTrue(model.calendar.events.isEmpty)
         XCTAssertNil(model.invite)
         await model.library.flush()
+    }
+
+    func testACalendarWarningNamesTheReasonWithoutTheMessage() async throws {
+        let sink = MemorySink(minimumLevel: .warning)
+        Log.configure(sinks: [sink])
+        defer { Log.configure(sinks: []) }
+        let access = MeetingMacCalendars()
+        let calendar = MeetingCalendar(performance: MeetingPerformance(), local: access)
+        let refreshed = await calendar.refresh("no-such-calendar")
+        XCTAssertFalse(refreshed)
+        let message = try XCTUnwrap(calendar.error)
+        let warning = try XCTUnwrap(sink.events.first { $0.message == "Calendar operation failed" })
+        XCTAssertEqual(warning.metadata["calendar_issue"], access.authorized ? "calendarMissing" : "accessOff")
+        XCTAssertEqual(warning.signature, "meeting | Calendar operation failed | Meeting | 1")
+        XCTAssertFalse(warning.metadata.values.contains { $0.contains(message) })
+    }
+
+    func testCalendarStoreErrorsKeepTheirDomainWithoutPrivateDetails() {
+        let error = NSError(domain: EKErrorDomain, code: 29, userInfo: [NSLocalizedDescriptionKey: "private fixture"])
+        let details = MeetingMetrics.safeDetails(error)
+        XCTAssertEqual(details["error_domain"], EKErrorDomain)
+        XCTAssertEqual(details["error_code"], "29")
+        XCTAssertFalse(details.values.joined().contains("private fixture"))
     }
 
     func testLosingCalendarAccessClearsStaleInvitationsAndAccountNames() async throws {

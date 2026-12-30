@@ -36,6 +36,9 @@ enum ReleaseNotes {
             .init(kind: .fixed, text: "The right panel keeps file controls in reach even in a small window."),
             .init(kind: .fixed, text: "Each Toolbox window keeps its own drawing or screenshot and responds only to its own editing shortcuts.")
         ]),
+        Release(version: "0.28.1", date: "2026-12-30", changes: [
+            .init(kind: .improved, text: "When Meeting can’t read your calendar, the Logs page says why, such as calendar access being off, without recording event details."),
+        ]),
         Release(version: "0.28.0", date: "2026-12-29", changes: [
             .init(kind: .improved, text: "Live guidance opens with short talking points. Use the info button for the question and sources in the meeting or in Compact."),
             .init(kind: .new, text: "When you get stuck or miss part of a question, Meeting Assistant can add a next step below your talking points."),
