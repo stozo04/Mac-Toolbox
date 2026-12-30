@@ -258,7 +258,9 @@ final class MeetingLiveAssistant {
             do {
                 let payload = try input.payload(socket: true)
                 request.dispatched = MeetingMetrics.elapsed(request.start)
-                let result = try await channel.run(payload, preparing: false, update: update)
+                let result = try await channel.run(payload, preparing: false, onOutput: {
+                    request.receivedOutput = true
+                }, update: update)
                 try check(id)
                 // The connection caches the latest response, which is now a
                 // suggestion. Keep the socket warm but never chain from it.
@@ -299,7 +301,10 @@ final class MeetingLiveAssistant {
             try check(id)
             // A lost speculative HTTP lookup need not close a healthy socket.
             // Never replay a partial result or suppress an account or usage error.
-            guard socket != nil, request.current, request.callerPrefix, !request.speech.turn.final, request.text.isEmpty,
+            if request.receivedOutput {
+                throw MeetingFailure("The connection stopped during a suggestion. Review Assistant to reconnect.", reply: .interrupted)
+            }
+            guard socket != nil, request.current, request.callerPrefix, !request.speech.turn.final,
                   [.networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut, .notConnectedToInternet].contains(error.code) else { throw error }
             request.current = false
             performance.lostPreview(error, request: request.number)

@@ -42,6 +42,8 @@ final class MeetingGuidance {
         var current = true
         var usingSocket = false
         var task: Task<Void, Never>?
+        var receivedOutput = false
+        var canRefresh: Bool { !receivedOutput && !finished }
         var text = ""
         var finished = false
         var dispatched: Int?
@@ -170,6 +172,7 @@ final class MeetingGuidance {
         for track in audiences.keys { audiences[track] = audience }
         let excluded = memory.excluded(by: audience)
         var withdrawn = excluded
+        var rerouted = Set<Int>()
         var pending = running
         for request in queued.values { pending[request.number] = request }
         for request in latest.values { pending[request.number] = request }
@@ -185,20 +188,22 @@ final class MeetingGuidance {
             let recipient = MeetingQuestion.recipient(request.speech.routingText, name: audience.name, others: audience.guests)
             if !recipient.allows(requireName: audience.requireName) {
                 withdrawn.insert(request.speech.turn.id)
-            } else if request.speech.role == .caller, request.context == nil {
-                request.speech.recipient = audience.signal(for: recipient)
+            } else if request.speech.role == .caller {
+                let signal = audience.signal(for: recipient)
+                if request.context != nil, signal != request.speech.recipient { rerouted.insert(request.number) }
+                request.speech.recipient = signal
             }
         }
         // Strict mode still permits unnamed statements in future context.
         if !excluded.isEmpty { memory.removeAll(excluded) }
         if !withdrawn.isEmpty { withdrawGuidance(for: withdrawn) }
-        for request in pending.values where request.current && request.includesAny(excluded) {
+        for request in pending.values where request.current && (rerouted.contains(request.number) || request.includesAny(excluded)) {
             retire(request)
             // A separate question is still valid. Replace its stale
             // context only before the first delta, never replay a reply.
             let speech = request.speech
             if speech.role != .user, speech.turn.final, !speech.precedes(newestQuestion),
-               let track = speech.turn.track, latest[track] === request, request.firstDelta == nil, !request.finished {
+               let track = speech.turn.track, latest[track] === request, request.canRefresh {
                 consider(speech, priority: audience.directed(speech))
             }
         }
@@ -433,7 +438,7 @@ final class MeetingGuidance {
         // before the first delta. Never replay a partial response.
         let track: MeetingTrack = speech.sharedMicrophone ? .microphone : .system
         guard let request = latest[track], request.current, request.speech.turn.final,
-              request.speech.turn.id != speech.turn.id, request.text.isEmpty, !request.finished,
+              request.speech.turn.id != speech.turn.id, request.canRefresh,
               let sent = request.context, sent != context(for: request.speech) else { return }
         consider(request.speech, priority: request.priority)
     }
@@ -607,7 +612,9 @@ final class MeetingGuidance {
 
     private func receive(_ text: String, request: Request) {
         guard request.current, !Task.isCancelled, coach?.live?.connected == true else { return }
-        if request.firstDelta == nil, !text.isEmpty { request.firstDelta = MeetingMetrics.elapsed(request.start) }
+        request.receivedOutput = true
+        guard !text.isEmpty else { return }
+        if request.firstDelta == nil { request.firstDelta = MeetingMetrics.elapsed(request.start) }
         request.text = text
         display(request)
     }

@@ -48,7 +48,8 @@ struct MeetingResponseSocket: Sendable {
         try Task.checkCancellation()
     }
 
-    func run(_ payload: String, preparing: Bool, update: @escaping @Sendable (String) async -> Void) async throws -> Result {
+    func run(_ payload: String, preparing: Bool, onOutput: @escaping @MainActor @Sendable () -> Void = {},
+             update: @escaping @Sendable (String) async -> Void) async throws -> Result {
         let watchdog = Task {
             try await Task.sleep(for: .seconds(preparing ? 5 : 25))
             if !Task.isCancelled { close() }
@@ -88,11 +89,12 @@ struct MeetingResponseSocket: Sendable {
                 }
                 // Only an empty generate:false result can supply the first
                 // parent. Generated content also rules out an HTTP replay.
-                if type.hasPrefix("response.output_item.") || type.hasPrefix("response.output_text.") || type.hasPrefix("response.content_part.") {
+                if !receivedOutput, MeetingStream.isOutput(type) {
                     if preparing { throw MeetingFailure("Unexpected output during preparation.", reply: .malformed) }
                     // Even an empty final message may have used the plan.
                     // Never replay it when only the completion receipt is lost.
                     receivedOutput = true
+                    await onOutput()
                 }
                 if type == "response.completed" {
                     guard let result = event["response"] as? [String: Any], result["status"] as? String == "completed",

@@ -77,14 +77,24 @@ struct MeetingStream {
     private var bytes = Data()
     private var previousCR = false
 
+    private(set) var receivedOutput = false
+
+    static func isOutput(_ type: String) -> Bool {
+        type.hasPrefix("response.output_item.") || type.hasPrefix("response.output_text.") || type.hasPrefix("response.content_part.")
+    }
+
     /// AsyncBytes.lines omits the blank lines which delimit SSE events.
+    /// Wake the transport on first output even if the visible buffer is
+    /// still empty. Subsequent updates carry only changed answer text.
     mutating func accept(byte: UInt8) throws -> Bool {
         if previousCR && byte == 10 { previousCR = false; return false }
         previousCR = byte == 13
         if byte == 10 || previousCR {
             guard let line = String(data: bytes, encoding: .utf8) else { throw MeetingFailure("Invalid stream encoding.", reply: .malformed) }
             bytes.removeAll(keepingCapacity: true)
-            return try accept(line)
+            let started = receivedOutput
+            let changed = try accept(line)
+            return changed || (!started && receivedOutput)
         }
         guard bytes.count < Self.eventLimit else { throw MeetingFailure("Oversize response line.", reply: .malformed) }
         bytes.append(byte)
@@ -166,6 +176,7 @@ struct MeetingStream {
         let data = Data(fields.joined(separator: "\n").utf8)
         guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = event["type"] as? String else { throw MeetingFailure("Unexpected response format.", reply: .malformed) }
+        if Self.isOutput(type) { receivedOutput = true }
         switch type {
         case "response.output_item.added", "response.output_text.delta":
             return try acceptOutput(event, type: type)
