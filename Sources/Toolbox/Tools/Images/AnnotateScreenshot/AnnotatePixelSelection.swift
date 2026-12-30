@@ -160,6 +160,7 @@ enum AnnotatePixelOps {
 
 extension AnnotateScreenshotModel {
     func setPixelSelection(_ shape: PixelSelectionShape?) {
+        guard document?.image != nil else { return }
         commitPixelSelection()
         pixelSelection = shape.map { PixelSelection(shape: $0) }
         touch()
@@ -167,9 +168,9 @@ extension AnnotateScreenshotModel {
 
     /// Lifts an in-place selection off the image, leaving solid white behind (classic MS Paint behavior).
     func beginMovingPixelSelection() {
-        guard let doc = document, var sel = pixelSelection, !sel.isFloating else { return }
-        guard let cutout = AnnotatePixelOps.extract(from: doc.image, shape: sel.shape),
-              let erased = AnnotatePixelOps.erase(shape: sel.shape, in: doc.image) else { return }
+        guard let doc = document, let image = doc.image, var sel = pixelSelection, !sel.isFloating else { return }
+        guard let cutout = AnnotatePixelOps.extract(from: image, shape: sel.shape),
+              let erased = AnnotatePixelOps.erase(shape: sel.shape, in: image) else { return }
         record(doc)
         updateImage(erased)
         let origin = sel.shape.pixelBounds(clampedTo: doc.size).origin
@@ -196,8 +197,8 @@ extension AnnotateScreenshotModel {
     /// Stamps any floating cutout onto the base image and clears the selection marquee.
     func commitPixelSelection() {
         guard let sel = pixelSelection else { return }
-        if let floating = sel.floatingImage, let doc = document,
-           let stamped = AnnotatePixelOps.stamp(floating, at: sel.currentFloatingOrigin, onto: doc.image) {
+        if let floating = sel.floatingImage, let image = document?.image,
+           let stamped = AnnotatePixelOps.stamp(floating, at: sel.currentFloatingOrigin, onto: image) {
             updateImage(stamped)
         }
         pixelSelection = nil
@@ -211,12 +212,12 @@ extension AnnotateScreenshotModel {
         if let floating = sel.floatingImage {
             cutout = floating
         } else {
-            guard let doc = document else { return false }
-            cutout = AnnotatePixelOps.extract(from: doc.image, shape: sel.currentShape)
+            guard let image = document?.image else { return false }
+            cutout = AnnotatePixelOps.extract(from: image, shape: sel.currentShape)
         }
         guard let cutout, let png = try? AnnotateScreenshot.encode(cutout, as: .png, quality: 1) else { return false }
         pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
+        guard pasteboard.setData(png, forType: .png) else { return false }
         if let tiff = NSBitmapImageRep(cgImage: cutout).tiffRepresentation {
             pasteboard.setData(tiff, forType: .tiff)
         }
@@ -228,14 +229,14 @@ extension AnnotateScreenshotModel {
 
     @discardableResult
     func cutPixelSelection(to pasteboard: NSPasteboard = .general) -> Bool {
-        guard let doc = document, let sel = pixelSelection else { return false }
+        guard let doc = document, let image = doc.image, let sel = pixelSelection else { return false }
         guard copyPixelSelection(to: pasteboard) else { return false }
         if sel.isFloating {
             pixelSelection = nil
             touch()
             return true
         }
-        guard let erased = AnnotatePixelOps.erase(shape: sel.currentShape, in: doc.image) else { return false }
+        guard let erased = AnnotatePixelOps.erase(shape: sel.currentShape, in: image) else { return false }
         record(doc)
         updateImage(erased)
         pixelSelection = nil
@@ -244,13 +245,13 @@ extension AnnotateScreenshotModel {
     }
 
     func deletePixelSelection() {
-        guard let doc = document, let sel = pixelSelection else { return }
+        guard let doc = document, let image = doc.image, let sel = pixelSelection else { return }
         if sel.isFloating {
             pixelSelection = nil
             touch()
             return
         }
-        guard let erased = AnnotatePixelOps.erase(shape: sel.currentShape, in: doc.image) else { return }
+        guard let erased = AnnotatePixelOps.erase(shape: sel.currentShape, in: image) else { return }
         record(doc)
         updateImage(erased)
         pixelSelection = nil
@@ -270,7 +271,7 @@ extension AnnotateScreenshotModel {
         guard let found = AnnotateScreenshot.image(from: pasteboard) else { return false }
         commitEditing()
         commitPixelSelection()
-        guard let doc = document else { return false }
+        guard let doc = document, doc.image != nil else { return false }
         record(doc)
         let width = CGFloat(found.image.width), height = CGFloat(found.image.height)
         let origin = CGPoint(

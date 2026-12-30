@@ -5,14 +5,17 @@ struct RootView: View {
     @Environment(AppState.self) private var state
     @Environment(MeetingModel.self) private var meeting
     @Environment(VaultModel.self) private var vault
+    @State private var annotation = AnnotateWindowSession()
 
-    private var focusedMeeting: Bool {
-        state.page == .meeting && state.search.isEmpty && meeting.tab == .current && meeting.focused
+    private var focusedWorkspace: Bool {
+        guard state.search.isEmpty else { return false }
+        if case .tool(let tool) = state.page, tool.input == .annotateScreenshot { return annotation.model.focusMode.isActive }
+        return state.page == .meeting && meeting.tab == .current && meeting.focused
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !focusedMeeting { TopBar() }
+            if !focusedWorkspace { TopBar() }
             Group {
                 if !state.search.isEmpty {
                     SearchResultsView()
@@ -24,13 +27,13 @@ struct RootView: View {
                     case .meeting: MeetingView()
                     case .vault: VaultView()
                     case .logs: LogsView()
-                    case .tool(let t): ToolView(tool: t).id(t.id)
+                    case .tool(let t): ToolView(tool: t, showHeader: !focusedWorkspace).id(t.id)
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Own row so it never covers a tool's buttons in the bottom-right corner.
-            if !focusedMeeting {
+            if !focusedWorkspace {
                 HStack {
                     MeetingIndicator()
                     Spacer()
@@ -39,6 +42,11 @@ struct RootView: View {
                 .padding(.horizontal, 12).padding(.bottom, 6)
             }
         }
+        .environment(annotation.model)
+        // A window can inherit a closed drawing even if it never visits Annotate Screenshot.
+        .background(AnnotateWindow(focus: annotation.model.focusMode))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification), perform: annotation.model.focusMode.windowEntered)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification), perform: annotation.model.focusMode.windowExited)
         .tint(Theme.selection)
         .background(Theme.background)
         .onAppear {
@@ -55,7 +63,10 @@ struct RootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if let window = note.object as? NSWindow { meeting.closing(window) }
+            if let window = note.object as? NSWindow {
+                annotation.closing(window)
+                meeting.closing(window)
+            }
         }
         .onChange(of: state.page) { old, _ in
             if old == .vault { Task { await vault.lock() } }

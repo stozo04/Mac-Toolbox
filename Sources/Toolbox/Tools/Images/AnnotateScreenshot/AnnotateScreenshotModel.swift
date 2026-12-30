@@ -4,18 +4,23 @@ import SwiftUI
 
 @MainActor @Observable
 final class AnnotateScreenshotModel {
-    /// Shared so the picture and its marks survive switching to another tool and back.
-    static let shared = AnnotateScreenshotModel()
-
     /// Everything undo has to bring back: the picture (it changes when cropped or replaced) and what is drawn on it.
     struct Document {
-        var image: CGImage
+        enum Source { case screenshot(CGImage), canvas(CanvasSession) }
+        var source: Source
         var annotations: [Annotation] = []
         /// What a saved file is called.
         var name: String
 
-        var size: CGSize { CGSize(width: image.width, height: image.height) }
-        func matches(_ other: Document) -> Bool { image === other.image && annotations == other.annotations }
+        var image: CGImage? { if case .screenshot(let image) = source { image } else { nil } }
+        var canvas: CanvasSession? { if case .canvas(let session) = source { session } else { nil } }
+        var size: CGSize { image.map { CGSize(width: $0.width, height: $0.height) } ?? .zero }
+        mutating func refreshArrows(touching id: UUID) {
+            guard annotations.contains(where: { $0.startShape == id || $0.endShape == id }) else { return }
+            CanvasConnections.refresh(in: &annotations, touching: id)
+        }
+
+        func matches(_ other: Document) -> Bool { image === other.image && canvas === other.canvas && annotations == other.annotations }
     }
 
     private(set) var document: Document?
@@ -29,12 +34,18 @@ final class AnnotateScreenshotModel {
     var pixelSelection: PixelSelection?
     /// Shown when the user clicks New / Clear or presses ⌘N.
     var confirmClear = false
+    var showExport = false
+    var showsPreview = true
     /// The text being typed right now. The canvas shows an editor for it and leaves it out of the drawing.
     private(set) var editingID: UUID?
     var format = AnnotateFormat.png
     var jpegQuality = 0.9
 
-    private(set) var notice: String?
+    private(set) var notice: String? {
+        didSet {
+            if notice != nil { savedURL = nil; copied = false }
+        }
+    }
     private(set) var savedURL: URL?
     private(set) var copied = false
     private(set) var isCapturing = false
@@ -42,8 +53,11 @@ final class AnnotateScreenshotModel {
     private(set) var revision = 0
 
     let blurs = AnnotateBlurCache()
+    let focusMode = CanvasFocus()
+    /// Target only this window, even when another window opened the same file and has the same mark IDs.
+    @ObservationIgnored var startEditing: ((UUID) -> Void)?
     /// Set by the canvas while a text editor is open; ends it and stores what was typed.
-    var finishEditing: (() -> Void)?
+    @ObservationIgnored var finishEditing: (() -> Void)?
 
     private var undoStack: [Document] = []
     private var redoStack: [Document] = []
@@ -53,11 +67,14 @@ final class AnnotateScreenshotModel {
     private var copiedTask: Task<Void, Never>?
 
     var hasDocument: Bool { document != nil }
+    var canvas: CanvasSession? { document?.canvas }
+    var isCanvas: Bool { canvas != nil }
+    var canExport: Bool { hasDocument && (!isCanvas || !annotations.isEmpty) }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var annotations: [Annotation] { document?.annotations ?? [] }
     var selected: Annotation? { annotations.first { $0.id == selectedID } }
-    var unit: CGFloat { document.map { AnnotateGeometry.unit(for: $0.size) } ?? 1 }
+    var unit: CGFloat { isCanvas ? 1 : document.map { AnnotateGeometry.unit(for: $0.size) } ?? 1 }
     var pixelSize: CGSize { document?.size ?? .zero }
     var isCropping: Bool { tool == .crop && cropRect != nil }
     var cropChanged: Bool { cropRect.map { $0 != fullRect } ?? false }
@@ -71,30 +88,43 @@ final class AnnotateScreenshotModel {
     // MARK: Opening
 
     func open(url: URL) {
+        if url.pathExtension.lowercased() == CanvasFile.ext {
+            openCanvas(url)
+            return
+        }
         guard let image = AnnotateScreenshot.load(url) else {
             notice = "macOS could not read \(url.lastPathComponent) as an image."
             return
         }
-        replace(with: image, name: url.deletingPathExtension().lastPathComponent + " annotated")
+        open(image: image, name: url.deletingPathExtension().lastPathComponent)
     }
 
     func open(image: CGImage, name: String? = nil) {
-        replace(with: image, name: name.map { $0 + " annotated" } ?? "Annotated " + AnnotateScreenshot.dateName())
+        if let canvas {
+            insertPicture(image, at: canvas.viewport.center)
+            return
+        }
+        replace(with: Document(source: .screenshot(image), name: name.map { $0 + " annotated" } ?? "Annotated " + AnnotateScreenshot.dateName()))
     }
 
     /// Takes whatever picture the pasteboard holds. Returns false when there is none.
     @discardableResult
-    func open(from pasteboard: NSPasteboard) -> Bool {
+    func open(from pasteboard: NSPasteboard, at point: CGPoint? = nil) -> Bool {
+        if let url = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first,
+           url.pathExtension.lowercased() == CanvasFile.ext {
+            return openCanvas(url)
+        }
         guard let found = AnnotateScreenshot.image(from: pasteboard) else {
             notice = "There is no image on the clipboard."
             return false
         }
+        if let canvas { return insertPicture(found.image, at: point ?? canvas.viewport.center) }
         open(image: found.image, name: found.name)
         return true
     }
 
     func paste(from pasteboard: NSPasteboard = .general) {
-        if !hasDocument {
+        if !hasDocument || isCanvas {
             open(from: pasteboard)
             return
         }
@@ -109,19 +139,29 @@ final class AnnotateScreenshotModel {
     }
 
     /// A new picture replaces the old one, which stays one undo away.
-    private func replace(with image: CGImage, name: String) {
+    private func replace(with next: Document) {
         commitEditing()
         commitPixelSelection()
         if let old = document { record(old) }
-        document = Document(image: image, name: name)
+        document = next
+        session = nil
+        lastStyleEdit = nil
+        colorBeforeHighlighter = nil
         selectedID = nil
         cropRect = nil
         pixelSelection = nil
         editingID = nil
         savedURL = nil
+        copied = false
+        showExport = false
         notice = nil
-        style = AnnotationStyle(color: style.color, width: style.width, shadow: style.shadow, textSize: style.textSize)
-        if tool == .crop { tool = .arrow }
+        if isCanvas {
+            style = AnnotationStyle(color: .black, width: 2, shadow: false, textSize: 18)
+            tool = annotations.isEmpty ? .rectangle : .select
+        } else {
+            style = AnnotationStyle(color: style.color, width: style.width, shadow: style.shadow, textSize: style.textSize)
+            if tool == .crop { tool = .arrow }
+        }
         touch()
     }
 
@@ -133,7 +173,9 @@ final class AnnotateScreenshotModel {
 
     func close() {
         commitEditing()
+        if isCanvas { focusMode.exit(); tool = .arrow; style = AnnotationStyle() }
         document = nil
+        session = nil
         undoStack = []
         redoStack = []
         selectedID = nil
@@ -141,6 +183,8 @@ final class AnnotateScreenshotModel {
         pixelSelection = nil
         confirmClear = false
         savedURL = nil
+        copied = false
+        showExport = false
         notice = nil
         touch()
     }
@@ -166,7 +210,8 @@ final class AnnotateScreenshotModel {
     // MARK: Tools
 
     func setTool(_ new: AnnotationTool) {
-        guard new != tool else { return }
+        guard new != tool, new.available(onCanvas: isCanvas) else { return }
+        if new == .image { choosePicture(); return }
         commitEditing()
         commitPixelSelection()
         if tool == .highlight, let before = colorBeforeHighlighter {
@@ -207,7 +252,12 @@ final class AnnotateScreenshotModel {
 
     /// Topmost mark at `point` (image pixels). `tolerance` is in pixels.
     func annotation(at point: CGPoint, tolerance: CGFloat) -> Annotation? {
-        annotations.last { AnnotateGeometry.hit($0, at: point, tolerance: tolerance, unit: unit) }
+        annotations.last {
+            if isCanvas, $0.kind.supportsLabel {
+                return CanvasConnections.contains(point, in: $0, tolerance: tolerance)
+            }
+            return AnnotateGeometry.hit($0, at: point, tolerance: tolerance, unit: unit)
+        }
     }
 
     // MARK: Editing
@@ -235,7 +285,17 @@ final class AnnotateScreenshotModel {
 
     func update(_ a: Annotation) {
         guard let i = annotations.firstIndex(where: { $0.id == a.id }) else { return }
-        document?.annotations[i] = a
+        var mark = a
+        if isCanvas, mark.kind.supportsLabel {
+            let previous = annotations[i]
+            if previous.text != mark.text || previous.style.textSize != mark.style.textSize || previous.box.size != mark.box.size {
+                mark.makeRoomForLabel()
+            }
+            document?.annotations[i] = mark
+            document?.refreshArrows(touching: mark.id)
+        } else {
+            document?.annotations[i] = mark
+        }
         touch()
     }
 
@@ -244,6 +304,7 @@ final class AnnotateScreenshotModel {
         let kind = annotations[i].kind
         document?.annotations.remove(at: i)
         if kind == .step { renumber() }
+        if isCanvas, kind.supportsLabel { document?.refreshArrows(touching: id) }
         if selectedID == id { selectedID = nil }
         touch()
     }
@@ -255,8 +316,9 @@ final class AnnotateScreenshotModel {
     }
 
     func duplicateSelected() {
-        guard var copy = selected else { return }
         commitEditing()
+        guard var copy = selected else { return }
+        if let picture = copy.picture, checkedPicture(picture) == nil { return }
         copy.id = UUID()
         copy = AnnotateGeometry.moved(copy, by: CGSize(width: 14 * unit, height: 14 * unit))
         if copy.kind == .step { copy.number = nextStepNumber }
@@ -299,7 +361,7 @@ final class AnnotateScreenshotModel {
     func commitText(_ text: String, for id: UUID) {
         defer { editingID = nil; touch() }
         guard let a = annotations.first(where: { $0.id == id }) else { return }
-        if text.isEmpty {
+        if text.isEmpty && a.kind == .text {
             remove(id)
         } else {
             var copy = a
@@ -348,13 +410,13 @@ final class AnnotateScreenshotModel {
 
     func applyCrop() {
         guard let doc = document, let rect = cropRect?.integral.intersection(fullRect), rect.width >= 1, rect.height >= 1,
-              rect != fullRect, let cropped = doc.image.cropping(to: rect) else {
+              rect != fullRect, let cropped = doc.image?.cropping(to: rect) else {
             cancelCrop()
             return
         }
         record(doc)
         var next = doc
-        next.image = cropped
+        next.source = .screenshot(cropped)
         // Marks keep their place on the picture, so they move with the new corner.
         next.annotations = doc.annotations.map { AnnotateGeometry.moved($0, by: CGSize(width: -rect.minX, height: -rect.minY)) }
         document = next
@@ -373,13 +435,14 @@ final class AnnotateScreenshotModel {
     // MARK: Undo
 
     func record(_ before: Document) {
+        lastStyleEdit = nil
         undoStack.append(before)
         if undoStack.count > 100 { undoStack.removeFirst() }
         redoStack = []
     }
 
     func updateImage(_ image: CGImage) {
-        document?.image = image
+        document?.source = .screenshot(image)
         touch()
     }
 
@@ -389,8 +452,10 @@ final class AnnotateScreenshotModel {
     }
 
     func clearNotice() { notice = nil }
+    func clearSaved() { savedURL = nil }
 
     func markCopied() {
+        savedURL = nil
         notice = nil
         copied = true
         copiedTask?.cancel()
@@ -403,9 +468,9 @@ final class AnnotateScreenshotModel {
     func undo() {
         commitEditing()
         guard let previous = undoStack.popLast(), var current = document else { return }
-        if let sel = pixelSelection, let floating = sel.floatingImage,
-           let stamped = AnnotatePixelOps.stamp(floating, at: sel.currentFloatingOrigin, onto: current.image) {
-            current.image = stamped
+        if let sel = pixelSelection, let floating = sel.floatingImage, let image = current.image,
+           let stamped = AnnotatePixelOps.stamp(floating, at: sel.currentFloatingOrigin, onto: image) {
+            current.source = .screenshot(stamped)
         }
         pixelSelection = nil
         redoStack.append(current)
@@ -422,43 +487,73 @@ final class AnnotateScreenshotModel {
     }
 
     private func restore(_ doc: Document) {
+        if doc.canvas == nil { focusMode.exit() }
+        if canvas !== doc.canvas {
+            tool = .select
+            savedURL = nil
+            notice = nil
+        }
         document = doc
         pixelSelection = nil
-        if selected == nil { selectedID = nil }
+        if let selected { style = selected.style } else { selectedID = nil }
         cropRect = tool == .crop ? CGRect(origin: .zero, size: doc.size) : nil
         lastStyleEdit = nil
         touch()
     }
 
+}
+
+extension AnnotateScreenshotModel {
     // MARK: Output
 
     /// The finished picture at full size, or at `scale` for a thumbnail.
     func rendered(scale: CGFloat = 1, opaque: Bool? = nil) -> CGImage? {
         guard let doc = document else { return nil }
-        return AnnotateRenderer.render(image: doc.image, annotations: doc.annotations, blurs: blurs, scale: scale,
+        guard let image = doc.image else { return BlankCanvas.render(doc.annotations) }
+        return AnnotateRenderer.render(image: image, annotations: doc.annotations, blurs: blurs, scale: scale,
                                        opaque: opaque ?? (format == .jpeg), floating: floatingOverlay)
     }
 
     func copy(to pasteboard: NSPasteboard = .general) {
         commitEditing()
-        guard let image = rendered(opaque: false), let png = try? AnnotateScreenshot.encode(image, as: .png, quality: 1) else {
-            notice = AnnotateError.encodeFailed.localizedDescription
+        guard canExport else { return }
+        if hasPixelSelection {
+            if !copyPixelSelection(to: pasteboard) {
+                notice = AnnotateError.copyFailed.localizedDescription
+                Log.error("Pixel selection copy failed", category: "annotate-screenshot", Log.details(AnnotateError.copyFailed))
+            }
             return
         }
-        pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
-        if let tiff = NSBitmapImageRep(cgImage: image).tiffRepresentation { pasteboard.setData(tiff, forType: .tiff) }
+        do {
+            guard let image = rendered(opaque: false) else { throw AnnotateError.encodeFailed }
+            let png = try AnnotateScreenshot.encode(image, as: .png, quality: 1)
+            pasteboard.clearContents()
+            guard pasteboard.setData(png, forType: .png) else { throw AnnotateError.copyFailed }
+            if let tiff = NSBitmapImageRep(cgImage: image).tiffRepresentation { pasteboard.setData(tiff, forType: .tiff) }
+        } catch {
+            notice = error.localizedDescription
+            Log.error("Annotated image copy failed", category: "annotate-screenshot", Log.details(error, ["marks": "\(annotations.count)"]))
+            return
+        }
         markCopied()
         Log.info("Annotated image copied", category: "annotate-screenshot", ["marks": "\(annotations.count)"])
     }
 
-    /// Saves a new file in Downloads. The original is never touched.
-    func save() {
+    func requestExport() {
         commitEditing()
-        guard let doc = document, let image = rendered() else { return }
-        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        showExport = canExport
+    }
+
+    /// Exports a new file in Downloads. The original is never touched.
+    func exportImage(into folder: URL? = nil) {
+        showExport = false
+        commitEditing()
+        guard let doc = document, canExport else { return }
+        let downloads = folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         do {
+            guard let image = rendered() else { throw AnnotateError.encodeFailed }
             savedURL = try AnnotateScreenshot.save(image, name: doc.name, format: format, quality: jpegQuality, into: downloads)
+            copied = false
             notice = nil
             Log.info("Annotated image saved", category: "annotate-screenshot", ["format": format.rawValue, "marks": "\(doc.annotations.count)"])
         } catch {
@@ -470,14 +565,15 @@ final class AnnotateScreenshotModel {
     /// A file to drag into a chat or an email, in the chosen format.
     func dragFile(into folder: URL = FileManager.default.temporaryDirectory.appendingPathComponent("Toolbox Annotated", isDirectory: true)) -> URL? {
         commitEditing()
-        guard let doc = document, let image = rendered() else { return nil }
+        guard let doc = document, canExport else { return nil }
         do {
+            guard let image = rendered() else { throw AnnotateError.encodeFailed }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let url = try AnnotateScreenshot.save(image, name: doc.name, format: format, quality: jpegQuality, into: folder)
             notice = nil
             return url
         } catch {
-            notice = "The image could not be made ready to drag. Use Save or Copy instead."
+            notice = "The image could not be made ready to drag. Use Export or Copy instead."
             Log.error("Annotated image drag failed", category: "annotate-screenshot", Log.details(error, ["format": format.rawValue, "image_name": doc.name]))
             return nil
         }
@@ -487,78 +583,91 @@ final class AnnotateScreenshotModel {
 
     func touch() { revision += 1 }
 
-    // MARK: Keys
+    // MARK: Blank canvas
 
-    /// Handles a key press while this tool is on screen. Returns true when the key was used.
-    func handle(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let key = event.charactersIgnoringModifiers ?? ""
+    func startCanvas() {
+        replace(with: Document(source: .canvas(CanvasSession()), name: AnnotateScreenshot.dateName(prefix: "Canvas")))
+    }
 
-        if flags.contains(.command) {
-            return handleCommand(key: key.lowercased(), flags: flags)
-        }
-        guard !flags.contains(.control), !flags.contains(.option) else { return false }
-
-        switch event.keyCode {
-        case 51, 117: // delete, forward delete
-            guard hasPixelSelection || selected != nil else { return false }
-            deleteSelectionOrAnnotation()
+    @discardableResult
+    func openCanvas(_ url: URL) -> Bool {
+        do {
+            let file = try CanvasFile.read(url)
+            replace(with: Document(source: .canvas(CanvasSession(file: file)), annotations: file.marks, name: file.baseName(of: url)))
+            Log.info("Canvas opened", category: "annotate-screenshot", ["marks": "\(file.marks.count)"])
             return true
-        case 53: // escape
-            return handleEscape()
-        case 36, 76: // return, enter
-            if hasPixelSelection { commitPixelSelection(); return true }
-            if isCropping { applyCrop(); return true }
-            if let a = selected, a.kind == .text { NotificationCenter.default.post(name: .annotateEditSelectedText, object: a.id); return true }
+        } catch {
+            notice = error.localizedDescription
+            Log.warning("Canvas open failed", category: "annotate-screenshot", Log.details(error, file: url))
             return false
-        case 123, 124, 125, 126: // arrows
-            guard hasPixelSelection || selected != nil else { return false }
-            let step: CGFloat = flags.contains(.shift) ? 10 : 1
-            let dx: CGFloat = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
-            let dy: CGFloat = event.keyCode == 125 ? step : event.keyCode == 126 ? -step : 0
-            if hasPixelSelection { nudgePixelSelection(dx, dy) } else { nudge(dx, dy) }
-            return true
-        default:
-            break
         }
-        guard hasDocument, let character = key.first, !flags.contains(.shift) || character.isLetter, let picked = AnnotationTool(key: character) else { return false }
-        setTool(picked)
+    }
+
+    @discardableResult
+    func saveCanvas(into folder: URL? = nil) -> Task<Bool, Never>? {
+        commitEditing()
+        guard let doc = document, let canvas else { return nil }
+        let downloads = folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let file = CanvasFile(showsGrid: canvas.viewport.showsGrid, marks: doc.annotations)
+        savedURL = nil
+        return CanvasSaves.shared.enqueue(file, name: doc.name, into: downloads) { [weak self] result in
+            let details = ["marks": "\(file.marks.count)"]
+            switch result {
+            case .success(let url):
+                Log.info("Canvas saved", category: "annotate-screenshot", details)
+                guard let self, self.canvas === canvas else { return }
+                self.savedURL = url
+                self.copied = false
+                self.notice = nil
+            case .failure(let error):
+                Log.error("Canvas save failed", category: "annotate-screenshot", Log.details(error, details))
+                if self?.canvas === canvas { self?.notice = error.localizedDescription }
+            }
+        }
+    }
+
+    func fitCanvas() {
+        guard let canvas else { return }
+        commitEditing()
+        canvas.viewport.fit(BlankCanvas.frame(for: annotations), in: canvas.size)
+    }
+
+    private func choosePicture() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = AnnotateScreenshot.supportedContentTypes
+        panel.prompt = "Add Image"
+        if panel.runModal() == .OK, let url = panel.url { open(url: url) }
+    }
+
+    private func checkedPicture(_ make: @autoclosure () throws -> CanvasPicture) -> CanvasPicture? {
+        do {
+            let picture = try make()
+            try CanvasFile.validatePictures(in: annotations, adding: picture)
+            return picture
+        } catch {
+            if case CanvasFile.Problem.tooLarge = error {
+                notice = "Adding this image would make the canvas too large to save. Try a smaller image."
+            } else {
+                notice = "Couldn’t add this image. \(error.localizedDescription)"
+            }
+            Log.warning("Canvas image not added", category: "annotate-screenshot", Log.details(error, ["marks": "\(annotations.count)"]))
+            return nil
+        }
+    }
+
+    @discardableResult
+    private func insertPicture(_ image: CGImage, at point: CGPoint) -> Bool {
+        guard let canvas, let picture = checkedPicture(try CanvasPicture(image)) else { return false }
+        commitEditing()
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let scale = min(1, max(120, canvas.size.width * 0.6) / width, max(100, canvas.size.height * 0.6) / height) / canvas.viewport.zoom
+        let dx = width * scale / 2, dy = height * scale / 2
+        let mark = Annotation(kind: .image, start: CGPoint(x: point.x - dx, y: point.y - dy), end: CGPoint(x: point.x + dx, y: point.y + dy),
+                              style: style, picture: picture)
+        setTool(.select)
+        perform { add(mark) }
+        select(mark.id)
+        notice = nil
         return true
     }
-
-    private func handleCommand(key: String, flags: NSEvent.ModifierFlags) -> Bool {
-        guard !flags.contains(.option), !flags.contains(.control) else { return false }
-        switch key {
-        case "v": paste(); return true
-        case "z": if flags.contains(.shift) { redo() } else { undo() }; return true
-        case "c":
-            guard hasDocument else { return false }
-            if hasPixelSelection { copyPixelSelection() } else { copy() }
-            return true
-        case "x":
-            guard hasDocument, hasPixelSelection else { return false }
-            cutPixelSelection()
-            return true
-        case "n":
-            guard hasDocument else { return false }
-            requestClear()
-            return true
-        case "s": guard hasDocument else { return false }; save(); return true
-        case "d": guard selected != nil else { return false }; duplicateSelected(); return true
-        default: return false
-        }
-    }
-
-    private func handleEscape() -> Bool {
-        if hasPixelSelection { commitPixelSelection(); return true }
-        if isCropping { cancelCrop(); return true }
-        if selected != nil { select(nil); return true }
-        if tool != .select, hasDocument { setTool(.select); return true }
-        return false
-    }
-}
-
-extension Notification.Name {
-    /// Asks the canvas to open the editor for the selected text.
-    static let annotateEditSelectedText = Notification.Name("AnnotateEditSelectedText")
 }

@@ -7,6 +7,8 @@ struct AnnotateCanvas: NSViewRepresentable {
     let model: AnnotateScreenshotModel
     /// Changes whenever anything on screen should be drawn again.
     let revision: Int
+    /// Navigation redraws the view without invalidating the export thumbnail.
+    let viewport: CanvasViewport?
 
     func makeNSView(context: Context) -> AnnotateCanvasView { AnnotateCanvasView(model: model) }
 
@@ -21,6 +23,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     private enum Gesture {
         /// A press that may become a new mark once the pointer has really moved.
         case pending(tool: AnnotationTool, start: CGPoint)
+        case pan(last: CGPoint)
         case create(id: UUID, tool: AnnotationTool, start: CGPoint)
         case pen(id: UUID)
         case move(id: UUID, original: Annotation, start: CGPoint)
@@ -34,9 +37,9 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     }
 
     private var gesture: Gesture?
+    private var connectionTarget: UUID? { didSet { if connectionTarget != oldValue { needsDisplay = true } } }
     private var editor: AnnotateTextView?
     private var editedID: UUID?
-    private var observer: NSObjectProtocol?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -47,21 +50,16 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         super.init(frame: .zero)
         wantsLayer = true
         registerForDraggedTypes([.fileURL, .png, .tiff])
-        observer = NotificationCenter.default.addObserver(forName: .annotateEditSelectedText, object: nil, queue: .main) { [weak self] note in
-            guard let id = note.object as? UUID else { return }
-            MainActor.assumeIsolated { self?.beginEditing(id) }
-        }
+        model.startEditing = { [weak self] id in self?.beginEditing(id) }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
-
-    deinit { observer.map(NotificationCenter.default.removeObserver) }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
         DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, !(window.firstResponder is AnnotateTextView) else { return }
+            guard let self, let window, self.window === window, !(window.firstResponder is AnnotateTextView) else { return }
             window.makeFirstResponder(self)
         }
     }
@@ -85,6 +83,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
     /// Points on screen per image pixel, and where the picture's top left corner sits.
     private var placement: (scale: CGFloat, origin: CGPoint) {
+        if let viewport = model.canvas?.viewport { return (viewport.zoom, viewport.origin(in: bounds.size)) }
         let size = imageSize
         guard size.width > 0, size.height > 0 else { return (1, .zero) }
         let inset: CGFloat = 22
@@ -112,7 +111,8 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     private func pixels(_ points: CGFloat) -> CGFloat { points / max(placement.scale, 0.0001) }
 
     private func clamped(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(p.x, 0), imageSize.width), y: min(max(p.y, 0), imageSize.height))
+        if model.isCanvas { return p }
+        return CGPoint(x: min(max(p.x, 0), imageSize.width), y: min(max(p.y, 0), imageSize.height))
     }
 
     // MARK: Drawing
@@ -120,7 +120,23 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let doc = model.document else { return }
         let (scale, origin) = placement
-        let frame = toView(CGRect(origin: .zero, size: doc.size))
+        if let canvas = doc.canvas {
+            canvas.viewport.drawPaper(in: bounds, context: ctx)
+            ctx.saveGState()
+            ctx.translateBy(x: origin.x, y: origin.y)
+            ctx.scaleBy(x: scale, y: scale)
+            AnnotateRenderer.drawMarks(doc.annotations, unit: 1, in: ctx, scale: scale, baseIsFlipped: true, skipping: model.editingID)
+            ctx.restoreGState()
+            drawConnectionTargets()
+        } else if let image = doc.image {
+            drawScreenshot(image, in: ctx)
+        }
+        if model.tool != .crop, let a = model.selected, model.editingID != a.id { drawSelection(of: a) }
+    }
+
+    private func drawScreenshot(_ image: CGImage, in ctx: CGContext) {
+        let (scale, origin) = placement
+        let frame = toView(CGRect(origin: .zero, size: imageSize))
 
         // A hairline and a soft shadow lift the picture off the card.
         ctx.saveGState()
@@ -133,7 +149,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         ctx.clip(to: frame)
         ctx.translateBy(x: origin.x, y: origin.y)
         ctx.scaleBy(x: scale, y: scale)
-        AnnotateRenderer.draw(image: doc.image, annotations: doc.annotations, blurs: model.blurs, in: ctx, scale: scale,
+        AnnotateRenderer.draw(image: image, annotations: model.annotations, blurs: model.blurs, in: ctx, scale: scale,
                               baseIsFlipped: true, skipping: model.editingID, floating: model.floatingOverlay)
         ctx.restoreGState()
 
@@ -142,7 +158,20 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
         if let crop = model.cropRect, model.tool == .crop { drawCrop(crop, frame: frame) }
         if let shape = activePixelSelectionShape { drawPixelSelection(shape) }
-        if model.tool != .crop, let a = model.selected, model.editingID != a.id { drawSelection(of: a) }
+    }
+
+    private func drawConnectionTargets() {
+        guard model.tool == .arrow || model.selected?.kind == .arrow else { return }
+        let selected = model.selected
+        for mark in model.annotations where mark.kind.supportsLabel {
+            guard (model.tool == .arrow && mark.id == connectionTarget) || mark.id == selected?.startShape || mark.id == selected?.endShape else { continue }
+            let box = toView(mark.box).insetBy(dx: -4, dy: -4)
+            let path = mark.kind == .ellipse ? NSBezierPath(ovalIn: box) : NSBezierPath(roundedRect: box, xRadius: 7, yRadius: 7)
+            path.setLineDash([4, 3], count: 2, phase: 0)
+            path.lineWidth = 1.5
+            NSColor(Theme.selection).setStroke()
+            path.stroke()
+        }
     }
 
     private var activePixelSelectionShape: PixelSelectionShape? {
@@ -254,12 +283,38 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
     // MARK: Mouse
 
+    override func scrollWheel(with event: NSEvent) {
+        guard let canvas = model.canvas else { super.scrollWheel(with: event); return }
+        if event.hasPreciseScrollingDeltas && !event.modifierFlags.contains(.command) {
+            canvas.viewport.pan(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+        } else {
+            let speed: CGFloat = event.hasPreciseScrollingDeltas ? 0.01 : 0.12
+            zoom(by: exp(event.scrollingDeltaY * speed), at: event.locationInWindow)
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard model.isCanvas else { super.magnify(with: event); return }
+        zoom(by: 1 + event.magnification, at: event.locationInWindow)
+    }
+
+    private func zoom(by factor: CGFloat, at location: CGPoint) {
+        let point = convert(location, from: nil)
+        model.canvas?.viewport.zoom(by: factor, around: CGSize(width: point.x - bounds.midX, height: point.y - bounds.midY))
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         guard model.hasDocument else { return }
         // A click away from the text being typed ends the typing first.
         model.commitEditing()
-        let point = toImage(convert(event.locationInWindow, from: nil))
+        let raw = convert(event.locationInWindow, from: nil)
+        if model.canvas?.spaceDown == true {
+            gesture = .pan(last: raw)
+            NSCursor.closedHand.set()
+            return
+        }
+        let point = toImage(raw)
         let tool = model.tool
 
         if let sel = model.pixelSelection {
@@ -289,6 +344,12 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
             return
         }
         let slack = pixels(7)
+        if model.isCanvas, event.clickCount == 2, tool == .select || tool.isLine || tool.isBox,
+           let shape = model.annotation(at: point, tolerance: slack), shape.kind.supportsLabel {
+            gesture = nil
+            beginEditing(shape.id)
+            return
+        }
         // The grips of the selected mark work with every tool.
         if let a = model.selected, let h = AnnotateGeometry.handle(at: point, in: AnnotateGeometry.handles(of: a), radius: pixels(9)) {
             gesture = .handle(id: a.id, handle: h, original: a)
@@ -305,6 +366,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
                 gesture = .move(id: hit.id, original: hit, start: point)
             } else {
                 model.select(nil)
+                if model.isCanvas { gesture = .pan(last: raw) }
             }
             return
         }
@@ -345,20 +407,24 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         let constrain = event.modifierFlags.contains(.shift)
 
         switch gesture {
+        case .pan(let last):
+            model.canvas?.viewport.pan(by: CGSize(width: raw.x - last.x, height: raw.y - last.y))
+            self.gesture = .pan(last: raw)
+            NSCursor.closedHand.set()
         case .pending(let tool, let start):
             let end = clamped(point)
             let moved = hypot(end.x - start.x, end.y - start.y) * placement.scale
             guard moved >= 3 else { return }
             var a = makeAnnotation(tool, at: start)
             a.end = constrain ? clamped(AnnotateGeometry.constrained(end, from: start, for: tool)) : end
-            model.add(a)
+            model.add(snapped(a, from: start))
             model.select(a.id)
             self.gesture = .create(id: a.id, tool: tool, start: start)
         case .create(let id, let tool, let start):
             guard var a = model.annotations.first(where: { $0.id == id }) else { return }
             let end = clamped(point)
             a.end = constrain ? clamped(AnnotateGeometry.constrained(end, from: start, for: tool)) : end
-            model.update(a)
+            model.update(snapped(a, from: start))
         case .pen(let id):
             guard var a = model.annotations.first(where: { $0.id == id }) else { return }
             let p = clamped(point)
@@ -368,12 +434,15 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         case .move(_, let original, let start):
             // The mark follows the pointer but never leaves the picture entirely.
             var delta = CGSize(width: point.x - start.x, height: point.y - start.y)
-            let box = AnnotateGeometry.bounds(of: original, unit: model.unit)
-            delta.width = min(max(delta.width, -box.maxX + 4), imageSize.width - box.minX - 4)
-            delta.height = min(max(delta.height, -box.maxY + 4), imageSize.height - box.minY - 4)
+            if !model.isCanvas {
+                let box = AnnotateGeometry.bounds(of: original, unit: model.unit)
+                delta.width = min(max(delta.width, -box.maxX + 4), imageSize.width - box.minX - 4)
+                delta.height = min(max(delta.height, -box.maxY + 4), imageSize.height - box.minY - 4)
+            }
             model.update(AnnotateGeometry.moved(original, by: delta))
         case .handle(_, let handle, let original):
-            model.update(AnnotateGeometry.resized(original, handle: handle, to: clamped(point), constrain: constrain))
+            let mark = AnnotateGeometry.resized(original, handle: handle, to: clamped(point), constrain: constrain)
+            model.update(snapped(mark, handle: handle))
         case .cropNew(let start):
             let end = clamped(point)
             model.setCrop(AnnotateGeometry.rect(from: start, to: constrain ? clamped(AnnotateGeometry.constrained(end, from: start, for: .crop)) : end))
@@ -400,10 +469,24 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
+    private func snapped(_ mark: Annotation, from start: CGPoint? = nil, handle: AnnotateGeometry.Handle? = nil) -> Annotation {
+        guard model.isCanvas, mark.kind == .arrow else { return mark }
+        var arrow = mark
+        if let start {
+            arrow.start = start
+            arrow.startShape = nil
+            arrow.endShape = nil
+        }
+        connectionTarget = nil
+        return CanvasConnections.snap(arrow, handle: handle, among: model.annotations, tolerance: pixels(10))
+    }
+
     override func mouseUp(with event: NSEvent) {
         let finished = gesture
         gesture = nil
         switch finished {
+        case .pan:
+            cursor(at: convert(event.locationInWindow, from: nil)).set()
         case .pixelRect(let start, let current):
             let rect = AnnotateGeometry.rect(from: start, to: current)
             if rect.width * placement.scale >= 3, rect.height * placement.scale >= 3 {
@@ -430,6 +513,8 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
             if model.editingID == nil { model.endEdit() }
         }
         guard case .create(let id, let tool, _)? = finished, let a = model.annotations.first(where: { $0.id == id }) else { return }
+        // A connector has already passed the drag threshold. Snapping can leave no gap between its two shapes.
+        if a.startShape != nil, a.endShape != nil { return }
         // A box or line too small to be on purpose is a stray click.
         let size = hypot(a.end.x - a.start.x, a.end.y - a.start.y) * placement.scale
         if size < 3 || (tool.isBox && (a.box.width * placement.scale < 3 || a.box.height * placement.scale < 3)) {
@@ -466,13 +551,21 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
-    override func mouseMoved(with event: NSEvent) { cursor(at: convert(event.locationInWindow, from: nil)).set() }
+    override func mouseMoved(with event: NSEvent) {
+        let location = convert(event.locationInWindow, from: nil)
+        if model.isCanvas, model.tool == .arrow {
+            connectionTarget = CanvasConnections.target(at: toImage(location), among: model.annotations, tolerance: pixels(10))?.id
+        }
+        cursor(at: location).set()
+    }
+    override func mouseExited(with event: NSEvent) { connectionTarget = nil }
     override func cursorUpdate(with event: NSEvent) { cursor(at: convert(event.locationInWindow, from: nil)).set() }
 
     private func cursor(at viewPoint: CGPoint) -> NSCursor {
         guard model.hasDocument, editor == nil else { return .arrow }
         let point = toImage(viewPoint)
-        guard CGRect(origin: .zero, size: imageSize).insetBy(dx: -pixels(10), dy: -pixels(10)).contains(point) else { return .arrow }
+        if model.canvas?.spaceDown == true { return .openHand }
+        guard model.isCanvas || CGRect(origin: .zero, size: imageSize).insetBy(dx: -pixels(10), dy: -pixels(10)).contains(point) else { return .arrow }
 
         if model.tool == .crop, let crop = model.cropRect {
             if let h = AnnotateGeometry.handle(at: point, in: AnnotateGeometry.handles(of: crop), radius: pixels(9)) { return Self.cursor(for: h) }
@@ -497,16 +590,20 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
-    // MARK: Text
+}
 
+// MARK: Text
+
+extension AnnotateCanvasView {
     private func beginEditing(_ id: UUID) {
-        guard let a = model.annotations.first(where: { $0.id == id }), a.kind == .text else { return }
+        guard let a = model.annotations.first(where: { $0.id == id }), a.kind == .text || (model.isCanvas && a.kind.supportsLabel) else { return }
         closeEditor()
         model.select(id)
         model.beginTextEditing(id)
         let view = AnnotateTextView(frame: .zero)
         view.delegate = self
         view.string = a.text
+        if a.kind.supportsLabel { view.alignment = .center }
         view.onFinish = { [weak self] in self?.window?.makeFirstResponder(self) }
         editor = view
         editedID = id
@@ -524,13 +621,22 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         let (scale, _) = placement
         let font = NSFont.systemFont(ofSize: CGFloat(a.style.textSize) * model.unit * scale, weight: .semibold)
         editor.font = font
-        editor.textColor = a.style.color.nsColor
-        editor.insertionPointColor = a.style.color.nsColor
+        let color = a.kind.supportsLabel ? a.labelColor : a.style.color
+        editor.textColor = color.nsColor
+        editor.insertionPointColor = color.nsColor
         if let layout = editor.layoutManager, let container = editor.textContainer {
+            let isLabel = a.kind.supportsLabel
+            let box = toView(a.box)
+            if isLabel {
+                let textWidth = (editor.string as NSString).size(withAttributes: [.font: font]).width
+                container.size.width = max(box.width, ceil(textWidth) + 8)
+            }
             layout.ensureLayout(for: container)
             let used = layout.usedRect(for: container).size
-            let origin = toView(a.start)
-            editor.frame = CGRect(x: origin.x, y: origin.y, width: max(used.width + 6, font.pointSize), height: max(used.height, font.boundingRectForFont.height))
+            let width = isLabel ? container.size.width : max(used.width + 6, font.pointSize)
+            let height = max(used.height, font.boundingRectForFont.height)
+            let origin = isLabel ? CGPoint(x: box.midX - width / 2, y: box.midY - height / 2) : toView(a.start)
+            editor.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
         }
     }
 
@@ -564,7 +670,9 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
 
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { model.open(from: sender.draggingPasteboard) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        model.open(from: sender.draggingPasteboard, at: toImage(convert(sender.draggingLocation, from: nil)))
+    }
 }
 
 /// The box you type a text mark into. Return finishes; Shift-Return starts a new line.

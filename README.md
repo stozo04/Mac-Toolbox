@@ -79,7 +79,7 @@ Download Video can also copy finished downloads to a Google Drive folder, and wi
 | **Remove Background** | Lift the subject out of photos and save it with a transparent or solid background. |
 | **Remove Metadata** | Strip location, camera and date info from photos. JPEGs are copied without losing quality, and the result is checked. |
 | **Redact Image** | Blur, pixelate or black out areas you drag, or let Find & Cover find names and faces for you. |
-| **Annotate Screenshot** | Add arrows, shapes, text, numbered steps, pen marks and blur to a screenshot, crop it, then copy, save or drag it out. |
+| **Annotate Screenshot** | Mark up, blur or crop a screenshot. Draw a diagram with labeled shapes, connected arrows and pictures on a blank canvas. Save it for editing or export a PNG or JPEG. |
 | **Beautify Screenshot** | Put screenshots on a soft background with padding, rounded corners and a shadow. |
 | **Color Picker** | Pick any color on screen and copy it as HEX, rgb(), hsl(), OKLCH, SwiftUI, NSColor, UIColor or the nearest Tailwind color. Keeps your last 20 colors, finds the main colors of an image and checks text against its background for WCAG contrast. |
 

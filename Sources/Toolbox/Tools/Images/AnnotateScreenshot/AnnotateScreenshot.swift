@@ -4,105 +4,9 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Tools
-
-enum AnnotationTool: String, CaseIterable, Identifiable {
-    case select, freeformSelect, rectSelect, arrow, line, rectangle, ellipse, text, highlight, step, pen, blur, crop
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .select: "Select"
-        case .freeformSelect: "Free-Form Select"
-        case .rectSelect: "Rectangle Select"
-        case .arrow: "Arrow"
-        case .line: "Line"
-        case .rectangle: "Rectangle"
-        case .ellipse: "Ellipse"
-        case .text: "Text"
-        case .highlight: "Highlighter"
-        case .step: "Numbered Step"
-        case .pen: "Pen"
-        case .blur: "Blur"
-        case .crop: "Crop"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .select: "cursorarrow"
-        case .freeformSelect: "lasso"
-        case .rectSelect: "rectangle.dashed"
-        case .arrow: "arrow.up.right"
-        case .line: "line.diagonal"
-        case .rectangle: "rectangle"
-        case .ellipse: "circle"
-        case .text: "textformat"
-        case .highlight: "highlighter"
-        case .step: "1.circle.fill"
-        case .pen: "pencil.tip"
-        case .blur: "drop.halffull"
-        case .crop: "crop"
-        }
-    }
-
-    /// The key that picks the tool.
-    var key: Character {
-        switch self {
-        case .select: "v"
-        case .freeformSelect: "f"
-        case .rectSelect: "m"
-        case .arrow: "a"
-        case .line: "l"
-        case .rectangle: "r"
-        case .ellipse: "e"
-        case .text: "t"
-        case .highlight: "h"
-        case .step: "n"
-        case .pen: "p"
-        case .blur: "b"
-        case .crop: "c"
-        }
-    }
-
-    init?(key: Character) {
-        guard let tool = Self.allCases.first(where: { $0.key == Character(key.lowercased()) }) else { return nil }
-        self = tool
-    }
-
-    /// Tools that select raw image pixels (MS Paint-style).
-    var isPixelSelect: Bool { self == .freeformSelect || self == .rectSelect }
-    /// Tools that leave a mark on the picture (Select, pixel selectors and Crop only change what you see or keep).
-    var draws: Bool { self != .select && self != .crop && !isPixelSelect }
-    /// Tools whose mark is dragged out between two corners.
-    var isBox: Bool { self == .rectangle || self == .ellipse || self == .highlight || self == .blur }
-    var isLine: Bool { self == .arrow || self == .line }
-
-    var summary: String {
-        switch self {
-        case .select: "Click, move, resize, or restyle arrows, shapes, and text"
-        case .freeformSelect: "Draw a freehand outline to cut, copy, move, or erase part of the image"
-        case .rectSelect: "Drag a rectangle to cut, copy, move, or erase part of the image"
-        case .arrow: "Draw a directional arrow (hold Shift for 45° angles)"
-        case .line: "Draw a straight line (hold Shift for 45° angles)"
-        case .rectangle: "Draw an outlined or filled rectangle (hold Shift for a square)"
-        case .ellipse: "Draw an outlined or filled oval (hold Shift for a circle)"
-        case .text: "Click anywhere on the image to add a text label"
-        case .highlight: "Drag to highlight an area with translucent color"
-        case .step: "Click to place auto-numbered callout badges (1, 2, 3…)"
-        case .pen: "Draw smooth freehand strokes on the image"
-        case .blur: "Drag to blur or pixelate sensitive areas underneath"
-        case .crop: "Trim the image to a smaller frame"
-        }
-    }
-
-    var help: String { "\(label) (\(key.uppercased())) — \(summary)" }
-}
-
 // MARK: - Style
 
-struct AnnotationColor: Equatable, Hashable {
+struct AnnotationColor: Equatable, Hashable, Codable {
     var red: Double
     var green: Double
     var blue: Double
@@ -149,7 +53,12 @@ struct AnnotationColor: Equatable, Hashable {
     }
 }
 
-enum BlurStyle: String, CaseIterable, Identifiable {
+enum ArrowDirection: String, CaseIterable, Codable {
+    case oneWay = "One Way"
+    case twoWay = "Two Way"
+}
+
+enum BlurStyle: String, CaseIterable, Identifiable, Codable {
     case blur = "Blur"
     case pixelate = "Pixelate"
     var id: String { rawValue }
@@ -157,7 +66,7 @@ enum BlurStyle: String, CaseIterable, Identifiable {
 
 /// Sizes are in "canvas points": the picture's longest side counts as 900 of them, so a 3 point line looks the same
 /// on a small screenshot and on a 5K one. `AnnotateGeometry.unit` turns them into pixels.
-struct AnnotationStyle: Equatable {
+struct AnnotationStyle: Equatable, Codable {
     var color = AnnotationColor.red
     /// 1 to 12.
     var width = 3.0
@@ -168,11 +77,17 @@ struct AnnotationStyle: Equatable {
     var blurStyle = BlurStyle.blur
     /// 1 to 8.
     var blurAmount = 4.0
+    /// A missing direction in an earlier drawing is the original one-headed arrow.
+    var arrowDirection: ArrowDirection?
+    var direction: ArrowDirection {
+        get { arrowDirection ?? .oneWay }
+        set { arrowDirection = newValue }
+    }
 }
 
 // MARK: - Annotation
 
-struct Annotation: Identifiable, Equatable {
+struct Annotation: Identifiable, Equatable, Codable {
     var id = UUID()
     /// Never `.select` or `.crop`.
     var kind: AnnotationTool
@@ -183,6 +98,10 @@ struct Annotation: Identifiable, Equatable {
     var text = ""
     var number = 1
     var style: AnnotationStyle
+    /// A blank canvas keeps pictures and connections editable alongside the ordinary marks.
+    var picture: CanvasPicture?
+    var startShape: UUID?
+    var endShape: UUID?
 
     var box: CGRect { AnnotateGeometry.rect(from: start, to: end) }
 }
@@ -237,12 +156,12 @@ enum AnnotateGeometry {
         var head: [CGPoint]
     }
 
-    static func arrow(from a: CGPoint, to b: CGPoint, lineWidth lw: CGFloat, unit: CGFloat) -> ArrowShape {
+    static func arrow(from a: CGPoint, to b: CGPoint, lineWidth lw: CGFloat, unit: CGFloat, twoWay: Bool = false) -> ArrowShape {
         let length = hypot(b.x - a.x, b.y - a.y)
         guard length > 0 else { return ArrowShape(shaftEnd: b, head: [b, b, b, b]) }
         let dir = CGPoint(x: (b.x - a.x) / length, y: (b.y - a.y) / length)
         let normal = CGPoint(x: -dir.y, y: dir.x)
-        let headLength = min(length * 0.7, 3.2 * lw + 7 * unit)
+        let headLength = min(length * (twoWay ? 0.45 : 0.7), 3.2 * lw + 7 * unit)
         let half = headLength * 0.5
         let base = CGPoint(x: b.x - dir.x * headLength, y: b.y - dir.y * headLength)
         let notch = CGPoint(x: b.x - dir.x * headLength * 0.74, y: b.y - dir.y * headLength * 0.74)
@@ -276,7 +195,7 @@ enum AnnotateGeometry {
             return a.box.insetBy(dx: -lw / 2, dy: -lw / 2)
         case .rectangle, .ellipse:
             return a.box.insetBy(dx: -lw / 2, dy: -lw / 2)
-        case .highlight, .blur:
+        case .highlight, .image, .blur:
             return a.box
         case .text:
             return CGRect(origin: a.start, size: textSize(of: a, unit: unit))
@@ -320,7 +239,7 @@ enum AnnotateGeometry {
             let scale = min(box.width, box.height) / 2
             if a.style.filled { return (radial - 1) * scale <= lw / 2 + tolerance }
             return abs(radial - 1) * scale <= lw / 2 + tolerance
-        case .highlight, .blur:
+        case .highlight, .image, .blur:
             return a.box.insetBy(dx: -tolerance, dy: -tolerance).contains(point)
         case .text:
             return bounds(of: a, unit: unit).insetBy(dx: -tolerance, dy: -tolerance).contains(point)
@@ -343,6 +262,9 @@ enum AnnotateGeometry {
         copy.start = shift(a.start)
         copy.end = shift(a.end)
         copy.points = a.points.map(shift)
+        // Moving the arrow itself (or a duplicate) makes it independent of the old targets.
+        copy.startShape = nil
+        copy.endShape = nil
         return copy
     }
 
@@ -351,7 +273,7 @@ enum AnnotateGeometry {
         switch a.kind {
         case .arrow, .line:
             return [(.start, a.start), (.end, a.end)]
-        case .rectangle, .ellipse, .highlight, .blur:
+        case .rectangle, .ellipse, .highlight, .image, .blur:
             return handles(of: a.box)
         default:
             return []
@@ -395,14 +317,31 @@ enum AnnotateGeometry {
             } else {
                 copy.end = constrain ? constrained(point, from: a.start, for: a.kind) : point
             }
-        case .rectangle, .ellipse, .highlight, .blur:
-            let box = resized(a.box, handle: handle, to: point)
+        case .rectangle, .ellipse, .highlight, .image, .blur:
+            var box = resized(a.box, handle: handle, to: point)
+            if a.kind == .image, handle.isCorner, let picture = a.picture {
+                box = fittedPicture(picture.image, in: a.box, handle: handle, to: point)
+            } else if a.kind == .image && (box.width < 1 || box.height < 1) {
+                return a
+            }
             copy.start = box.origin
             copy.end = CGPoint(x: box.maxX, y: box.maxY)
         default:
             break
         }
         return copy
+    }
+
+    /// Project the drag onto the picture diagonal. Both axes resize it, with the opposite corner fixed.
+    private static func fittedPicture(_ image: CGImage, in box: CGRect, handle: Handle, to point: CGPoint) -> CGRect {
+        let left = handle == .topLeft || handle == .bottomLeft
+        let top = handle == .topLeft || handle == .topRight
+        let anchor = CGPoint(x: left ? box.maxX : box.minX, y: top ? box.maxY : box.minY)
+        let dx = CGFloat(image.width) * (left ? -1 : 1)
+        let dy = CGFloat(image.height) * (top ? -1 : 1)
+        let scale = ((point.x - anchor.x) * dx + (point.y - anchor.y) * dy) / (dx * dx + dy * dy)
+        let size = max(1 / min(abs(dx), abs(dy)), scale)
+        return rect(from: anchor, to: CGPoint(x: anchor.x + dx * size, y: anchor.y + dy * size))
     }
 
     /// Clamps a rectangle into `0...size`, keeping its size where it can.
@@ -487,10 +426,21 @@ enum AnnotateRenderer {
         for a in annotations where a.kind == .blur && a.id != skipping {
             drawBlur(a, source: image, blurs: blurs, unit: unit, ctx)
         }
+        drawMarks(annotations, unit: unit, in: ctx, scale: scale, baseIsFlipped: baseIsFlipped, skipping: skipping)
+    }
+
+    static func drawMarks(_ annotations: [Annotation], unit: CGFloat, in ctx: CGContext, scale: CGFloat, baseIsFlipped: Bool, skipping: UUID? = nil) {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        for a in annotations where a.kind != .blur && a.id != skipping {
+        let visible = ctx.boundingBoxOfClipPath.insetBy(dx: -12 * unit, dy: -12 * unit)
+        for a in annotations where a.kind != .blur {
+            if a.id == skipping && a.kind == .text { continue }
+            if a.kind != .pen && !visible.intersects(AnnotateGeometry.bounds(of: a, unit: unit)) { continue }
             drawAnnotation(a, unit: unit, scale: scale, down: baseIsFlipped ? 1 : -1, ctx)
+            if a.id != skipping, let label = a.label {
+                let height = ceil(label.size().height)
+                label.draw(in: CGRect(x: a.box.minX, y: a.box.midY - height / 2, width: a.box.width, height: height))
+            }
         }
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -521,17 +471,21 @@ enum AnnotateRenderer {
         shadowed(a, unit: unit, scale: scale, down: down, ctx) {
             switch a.kind {
             case .arrow:
-                let shape = AnnotateGeometry.arrow(from: a.start, to: a.end, lineWidth: lw, unit: unit)
+                let twoWay = a.style.direction == .twoWay
+                let tip = AnnotateGeometry.arrow(from: a.start, to: a.end, lineWidth: lw, unit: unit, twoWay: twoWay)
+                let tail = twoWay ? AnnotateGeometry.arrow(from: a.end, to: a.start, lineWidth: lw, unit: unit, twoWay: true) : nil
                 ctx.setStrokeColor(color)
                 ctx.setLineWidth(lw)
                 ctx.setLineCap(.round)
-                ctx.move(to: a.start)
-                ctx.addLine(to: shape.shaftEnd)
+                ctx.move(to: tail?.shaftEnd ?? a.start)
+                ctx.addLine(to: tip.shaftEnd)
                 ctx.strokePath()
                 ctx.setFillColor(color)
-                ctx.addLines(between: shape.head)
-                ctx.closePath()
-                ctx.fillPath()
+                for shape in [tip, tail].compactMap({ $0 }) {
+                    ctx.addLines(between: shape.head)
+                    ctx.closePath()
+                    ctx.fillPath()
+                }
             case .line:
                 ctx.setStrokeColor(color)
                 ctx.setLineWidth(lw)
@@ -545,6 +499,11 @@ enum AnnotateRenderer {
                 paint(path, filled: a.style.filled, color: color, lineWidth: lw, ctx)
             case .ellipse:
                 paint(CGPath(ellipseIn: a.box, transform: nil), filled: a.style.filled, color: color, lineWidth: lw, ctx)
+            case .image:
+                if let picture = a.picture {
+                    ctx.interpolationQuality = .high
+                    drawUpright(picture.image, in: a.box, ctx)
+                }
             case .highlight:
                 let radius = min(3 * unit, a.box.width / 2, a.box.height / 2)
                 ctx.setFillColor(a.style.color.nsColor.withAlphaComponent(0.4).cgColor)
@@ -667,12 +626,14 @@ enum AnnotateFormat: String, CaseIterable, Identifiable {
 enum AnnotateError: LocalizedError, CustomNSError, Equatable {
     case unreadable
     case encodeFailed
+    case copyFailed
     case saveFailed(underlying: NSError? = nil)
 
     var errorDescription: String? {
         switch self {
         case .unreadable: "macOS could not read that image."
         case .encodeFailed: "The image could not be put together."
+        case .copyFailed: "The image could not be copied to the clipboard."
         case .saveFailed: "The image could not be saved."
         }
     }
@@ -731,10 +692,10 @@ enum AnnotateScreenshot {
     }
 
     /// "Screenshot 2026-10-28 at 14.30.05", the way macOS names its own.
-    static func dateName(_ date: Date = Date()) -> String {
+    static func dateName(_ date: Date = Date(), prefix: String = "Screenshot") -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "Screenshot \(f.string(from: date))"
+        return "\(prefix) \(f.string(from: date))"
     }
 }
