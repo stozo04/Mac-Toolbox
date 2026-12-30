@@ -420,7 +420,9 @@ struct Engine {
             const auto text = transcribe(0, handoff ? nullptr : roomAudio.front().data(), stats, input && allowPreview);
             if (!handoff) roomAudio.pop_front();
             if (stats[0] == segment || (input && stats[0] != none)) {
-                stats[2] += roomAudio.size() * frame;
+                // The queued tail can already contain another voice. It
+                // shifts the audio timestamp but is not observed silence.
+                stats[8] = roomAudio.size() * frame;
                 return text;
             }
             // During drain only completed speech is delivered.
@@ -544,9 +546,9 @@ TOOLBOX_API void *meeting_open_v2(const char *first, const char *second, const c
 // One 320-sample, 16 kHz mono frame. Use 0 (mic) and/or 1 (call). Shared mode accepts only 0.
 // Pass null until no text remains to drain a shared mic. Output lives until its next call.
 // Kinds: 1 draft, 2 segment, 3 speech onset or continuation, 4 quiet after cut, 5 draft during quiet, 6 preview failure (ASR status in stats[5]).
-// stats contains kind, start sample, trailing samples, speaker, overlap, ASR us, diarization us, forced cut.
-TOOLBOX_API const char *meeting_push(void *context, int32_t index, const float *frameData, int64_t *stats, int32_t allowPreview) noexcept {
-    std::fill_n(stats, 8, 0);
+// stats contains kind, start sample, quiet samples, speaker, overlap, ASR us, diarization us, forced cut, buffered samples.
+TOOLBOX_API const char *meeting_push_v2(void *context, int32_t index, const float *frameData, int64_t *stats, int32_t allowPreview) noexcept {
+    std::fill_n(stats, 9, 0);
     if (!context || index < 0 || index > 1) { stats[0] = -1; return nullptr; }
     try { return static_cast<Engine *>(context)->push(index, frameData, stats, allowPreview != 0); }
     catch (int code) { stats[0] = -std::abs(code); } catch (...) { stats[0] = -1; }

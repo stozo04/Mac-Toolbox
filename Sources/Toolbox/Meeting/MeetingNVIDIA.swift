@@ -31,7 +31,7 @@ final class MeetingNVIDIABridge: @unchecked Sendable {
     static func bundled(in bundle: Bundle) -> MeetingNVIDIABridge? {
         guard let path = bundle.privateFrameworksURL?.appendingPathComponent("MeetingSpeech.dylib").path,
               let handle = dlopen(path, RTLD_LOCAL | RTLD_NOW | RTLD_FIRST) else { return nil }
-        guard let initFn = dlsym(handle, "meeting_open_v2"), let feedFn = dlsym(handle, "meeting_push"), let closeFn = dlsym(handle, "meeting_close") else {
+        guard let initFn = dlsym(handle, "meeting_open_v2"), let feedFn = dlsym(handle, "meeting_push_v2"), let closeFn = dlsym(handle, "meeting_close") else {
             dlclose(handle)
             return nil
         }
@@ -102,7 +102,7 @@ actor MeetingNVIDIA {
     }
 
     private func push(_ input: UnsafePointer<Float>?, track: MeetingTrack) throws -> MeetingSignal? {
-        var stats = [Int64](repeating: 0, count: 8)
+        var stats = [Int64](repeating: 0, count: 9)
         let canPreview = last[track].map { MeetingMetrics.elapsed($0) < 250 } ?? false
         // One diarizer per meeting. With two inputs, only the call is
         // diarized. With a room mic the two sides share the mic stream.
@@ -121,10 +121,11 @@ actor MeetingNVIDIA {
         let offset = position(stats[1])
         // Use the same audio clock on both sides of a shared-mic
         // handoff. Callback jitter still counts toward visible latency.
-        let endOffset = sharedMicrophone ? position(sharedSamples - stats[2]) : nil
+        let sinceVoice = stats[2] + stats[8]
+        let endOffset = sharedMicrophone ? position(sharedSamples - sinceVoice) : nil
         let quiet = Int(stats[2] / 16)
         let final = stats[0] == 2 && stats[7] != 2
-        let end = (last[track] ?? MeetingMetrics.now) - Double(quiet)
+        let end = (last[track] ?? MeetingMetrics.now) - Double(sinceVoice) / 16
         let measureSpeakers = final && (track == .system || sharedMicrophone)
         defer { if measureSpeakers { speakerUS = 0 } }
         return .text(MeetingUtterance(track: track, text: text, final: final, offset: offset, speechEnd: end,

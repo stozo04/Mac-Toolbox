@@ -304,4 +304,21 @@ final class MeetingNVIDIAReplayTests: MeetingCoachingTestCase {
         }
         return samples
     }
+
+    func testQuestionQuietTimeDoesNotIncludeNextSpeaker() async throws {
+        let engine = try await sharedEngine()
+        var replySample: Int?
+        let audio = try await sharedAudio(exchange, handoff: 0) { replySample = $0 }
+        let origin = MeetingMetrics.now
+        let finals = try await transcribe(engine, audio, origin: origin).filter(\.final)
+        XCTAssertEqual(finals.map(\.speaker), [1, 2, 1, 2])
+        let question = try finals.element(at: 2)
+        let end = try XCTUnwrap(question.endOffset) * 1_000
+        let reply = Double(try XCTUnwrap(replySample)) / 16
+        let gap = reply - end
+        let quiet = try XCTUnwrap(question.quietMS)
+        XCTAssertEqual(try XCTUnwrap(question.speechEnd) - origin, end, accuracy: 1)
+        XCTAssertEqual(end, reply, accuracy: 20)
+        XCTAssertLessThanOrEqual(Double(quiet), max(0, gap) + 20)
+    }
 }
