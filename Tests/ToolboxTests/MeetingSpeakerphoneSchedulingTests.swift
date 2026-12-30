@@ -184,4 +184,163 @@ final class MeetingSpeakerphoneSchedulingTests: MeetingCoachingTestCase {
         XCTAssertEqual(model.coach.online?.text, "Use a rolling update to fit capacity.")
         XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
     }
+
+    func testImpliedQuestionSurvivesAQueuedReply() async throws {
+        try await busy(prompt: "Compare rolling and blue-green deployments.", next: "Let me think.")
+    }
+
+    func testQueuedClarificationDoesNotReplaceTheOriginalQuestion() async throws {
+        try await busy(prompt: question, next: "Do you mean on the application servers?")
+    }
+
+    private func busy(prompt: String, next: String) async throws {
+        let model = try await meeting { $0.library.settings.system = false }
+        let stalled = Locked(true)
+        defer { stalled.set(false) }
+        requests.respond = { [answer] input in
+            if input.utterance == prompt { return "IDEA|" + answer }
+            if input.utterance == next { return "SKIP|" }
+            try await waitUntil("release both older checks") { !stalled.value }
+            return "SKIP|"
+        }
+        speak("We use a search index.", at: 1, end: 3, mic: true)
+        try await waitUntil("first stream occupied") { self.requests.active == 1 }
+        speak("The pilot uses a small corpus.", at: 4, end: 6, mic: true)
+        try await waitUntil("both streams occupied") { self.requests.active == 2 }
+        speak(prompt, at: 7, end: 9, mic: true)
+        speak(next, at: 9.1, end: 12, mic: true)
+        try await waitUntil("both speakers heard") { model.library.record?.segments.count == 4 }
+        XCTAssertEqual(requests.sent.count, 2)
+        stalled.set(false)
+        try await waitUntil("last sent") { self.requests.sent.contains { $0.utterance == next } && self.requests.active == 0 }
+        XCTAssertEqual(requests.sent.map(\.utterance).suffix(2), [prompt, next])
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertEqual(requests.peak, 2)
+    }
+
+    func testSharedQueueStaysBoundedAndCoalescesDraftRevisions() async throws {
+        let model = try await sharedMic()
+        let held = Locked(true)
+        defer { held.set(false) }
+        requests.respond = { _ in
+            try await waitUntil("release initial requests") { !held.value }
+            return "SKIP|"
+        }
+        speak("We use a search index.", at: 1, end: 3, mic: true)
+        try await waitUntil("first active") { self.requests.active == 1 }
+        speak("The pilot uses a small corpus.", at: 4, end: 6, mic: true)
+        try await waitUntil("both active") { self.requests.active == 2 }
+        let batch = (1...10).map { "How would you approach case \($0)?" }
+        for (index, text) in batch.enumerated() {
+            let time = Double(7 + 3 * index)
+            speak("How would you", at: time, mic: true, draft: true)
+            preview(text, at: time, mic: true)
+            speak(text, at: time, end: time + 2, mic: true)
+        }
+        try await waitUntil("all finalized") { model.library.record?.segments.last?.text == batch.last && model.library.record?.segments.last?.final == true }
+        held.set(false)
+        try await waitUntil("newest turn checked") { self.requests.sent.last?.utterance == batch.last && self.requests.active == 0 }
+        XCTAssertEqual(requests.peak, 2)
+        XCTAssertEqual(Array(requests.sent.dropFirst(2).map(\.utterance)), Array(batch.suffix(8)))
+        XCTAssertFalse(requests.sent.contains(where: \.draft))
+    }
+
+    func testAnInvalidAnswerToAClarificationDoesNotDiscardTheEarlierAnswer() async throws {
+        let model = try await meeting { $0.library.settings.system = false }
+        let held = Locked(true)
+        defer { held.set(false) }
+        let clarification = "Do you mean on the application servers?"
+        requests.stream = { [answer] input, update in
+            if input.utterance == clarification {
+                let text = "IDEA|Check the result on a separate set."
+                await update(text)
+                await update(text + "|invalid")
+                return 2
+            }
+            try await waitUntil("earlier question released") { !held.value }
+            await update("IDEA|" + answer)
+            return 1
+        }
+        speak(question, at: 1, end: 4, mic: true)
+        try await waitUntil("first dispatched") { self.requests.active == 1 }
+        speak(clarification, at: 4.1, end: 6, mic: true)
+        try await waitUntil("newer response rejected") { model.performance.stats[.completion]?.count == 1 && model.coach.pin == nil }
+        held.set(false)
+        try await waitUntil("old stream drained") { self.requests.active == 0 }
+        XCTAssertEqual(model.coach.online?.text, answer)
+    }
+
+    func testEarlierAnswerFinishingDuringInvalidPreviewIsRestored() async throws {
+        try await competingAnswers(valid: false)
+    }
+
+    func testEarlierAnswerNeverOverwritesAValidPreview() async throws {
+        try await competingAnswers(valid: true)
+    }
+
+    func testDismissingTheNewPreviewDoesNotResurfaceAnOlderAnswer() async throws {
+        try await competingAnswers(valid: false, dismiss: true)
+    }
+
+    private func competingAnswers(valid: Bool, dismiss: Bool = false) async throws {
+        let model = try await sharedMic()
+        let earlier = Locked(true)
+        let later = Locked(true)
+        defer { earlier.set(false); later.set(false) }
+        let clarification = "Do you mean on the application servers?"
+        let newAnswer = "Check the result on a separate set."
+        requests.stream = { [answer] input, update in
+            if input.utterance == clarification {
+                let text = "IDEA|" + newAnswer
+                await update(text)
+                try await waitUntil("validate the newer answer") { !later.value }
+                if !valid { await update(text + "|invalid") }
+                return valid ? 1 : 2
+            }
+            try await waitUntil("earlier question released") { !earlier.value }
+            await update("IDEA|" + answer)
+            return 1
+        }
+        speak(question, at: 1, end: 4, mic: true)
+        try await waitUntil("earlier dispatched") { self.requests.active == 1 }
+        speak(clarification, at: 4.1, end: 6, mic: true)
+        try await waitUntil("new preview") { model.coach.online?.pending == true }
+        let pin = try XCTUnwrap(model.coach.pin)
+        if dismiss { model.coach.dismissPin(pin.id) }
+        earlier.set(false)
+        try await waitUntil("earlier finished") { self.requests.active == 1 }
+        XCTAssertEqual(model.coach.online?.text, newAnswer)
+        XCTAssertEqual(model.coach.pin?.visible, !dismiss)
+        later.set(false)
+        try await waitUntil("newer finished") { self.requests.active == 0 && model.coach.online?.pending != true }
+        if dismiss {
+            XCTAssertNil(model.coach.pin)
+        } else {
+            XCTAssertEqual(model.coach.online?.text, valid ? newAnswer : answer)
+            XCTAssertEqual(model.coach.pin?.question, valid ? clarification : question)
+            XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+        }
+        XCTAssertEqual(requests.sent.count, 2)
+    }
+
+    func testInvalidClarificationRestoresThePreviouslyCompletedAnswer() async throws {
+        let model = try await sharedMic()
+        requests.stream = { [question, answer] input, update in
+            if input.utterance == question {
+                await update("IDEA|" + answer)
+                return 1
+            }
+            let preview = "IDEA|Check the result on a separate set."
+            await update(preview)
+            await update(preview + "|invalid")
+            return 2
+        }
+        speak(question, at: 1, end: 4, mic: true)
+        try await waitUntil("complete answer") { model.coach.online?.pending == false }
+        speak("Do you mean on the application servers?", at: 4.1, end: 6, mic: true)
+        try await waitUntil("clarification rejected") { model.performance.stats[.completion]?.count == 2 }
+        XCTAssertEqual(model.coach.online?.text, answer)
+        XCTAssertEqual(model.coach.pin?.question, question)
+        XCTAssertEqual(model.performance.stats[.opening]?.count, 1)
+    }
 }

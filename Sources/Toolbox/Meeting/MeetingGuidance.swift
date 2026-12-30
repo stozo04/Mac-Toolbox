@@ -1,23 +1,5 @@
 import Foundation
 
-/// Keep the timestamp of the first six words that survive streaming. A
-/// delta may split the sixth word. This text lives only on its request.
-struct MeetingAnswerOpening {
-    private var words = [Substring]()
-    private var instant: Double?
-
-    mutating func observe(_ text: String, at time: Double, complete: Bool) {
-        let prefix = Array(text.split(maxSplits: 6, whereSeparator: \.isWhitespace).prefix(6))
-        guard complete || prefix.count == 6, prefix != words else { return }
-        words = prefix
-        instant = time
-    }
-
-    func delay(since start: Double) -> Int? {
-        instant.map { max(0, Int(($0 - start).rounded())) }
-    }
-}
-
 @MainActor @Observable
 final class MeetingGuidance {
     struct Cue: Identifiable {
@@ -28,58 +10,6 @@ final class MeetingGuidance {
         let text: String
         let citedTurns: [String]
         let evidence: String
-    }
-
-    @MainActor final class Request {
-        let number: Int
-        let start = MeetingMetrics.now
-        var context: [MeetingExcerpt]?
-        var activeQuestion: String?
-        let priority: Bool
-        let callerPrefix: Bool
-        var existingCue: (kind: MeetingResponses.Intervention, words: Int)?
-        var speech: MeetingSpokenTurn
-        var current = true
-        var usingSocket = false
-        var task: Task<Void, Never>?
-        var receivedOutput = false
-        var canRefresh: Bool { !receivedOutput && !finished }
-        var text = ""
-        var finished = false
-        var dispatched: Int?
-        var firstDelta: Int?
-        var first: Int?
-        var opening = MeetingAnswerOpening()
-        var published = false
-        var ready = false
-
-        init(_ number: Int, speech: MeetingSpokenTurn, priority: Bool, callerPrefix: Bool) {
-            self.number = number
-            self.speech = speech
-            self.priority = priority
-            self.callerPrefix = callerPrefix
-        }
-
-        func includesAny(_ ids: Set<String>) -> Bool {
-            guard let context else { return false }
-            return context.contains { item in
-                guard let source = item.speech else { return false }
-                return !ids.isDisjoint(with: source.segmentIDs)
-            }
-        }
-
-        func canPass(_ earlier: Request) -> Bool {
-            if priority || speech.turn.track != earlier.speech.turn.track { return true }
-            if speech.sharedMicrophone && speech.turn.final && earlier.speech.turn.final && speech.turn.id != earlier.speech.turn.id {
-                return true
-            }
-            guard !earlier.current else { return false }
-            let same = earlier.speech.turn.id == speech.turn.id
-            if speech.turn.final { return same || !earlier.speech.turn.final }
-            // A shorter, contradictory preview may be transient. Coalesce
-            // those revisions until the new wording is confirmed.
-            return same && speech.role == .caller && !callerPrefix && speech.decisionText.hasPrefix(earlier.speech.decisionText + " ")
-        }
     }
 
     weak var coach: MeetingCoach?
@@ -114,11 +44,15 @@ final class MeetingGuidance {
     private var silentChecks = [(id: String, text: String)]()
     private var latest = [MeetingTrack: Request]()
     private var running = [Int: Request]()
-    // A shared microphone can carry both sides. Keep the latest question
-    // and the latest reply independently while the two streams are busy.
-    private enum QueueSlot: Hashable { case input(MeetingTrack), sharedQuestion }
+    // A single microphone can carry both sides, including consecutive
+    // questions. Coalesce revisions by row and bound the unsent backlog.
+    private enum QueueSlot: Hashable { case input(MeetingTrack), shared(String) }
+    private static let sharedLimit = 8
     private var queued = [QueueSlot: Request]()
     private var serial = 0
+    // Keep the last validated shared answer and any competing streams
+    // until a newer answer validates. Never send these texts as evidence.
+    private var sharedAnswers = [Int: Request]()
     private var newestQuestion: MeetingTurn?
     private var awaitingHandoff: Request?
     private var awaitingCallerWords = false
@@ -156,6 +90,7 @@ final class MeetingGuidance {
         lastCue = nil
         shown.removeAll()
         newestQuestion = nil
+        sharedAnswers.removeAll()
         awaitingHandoff = nil
         awaitingCallerWords = false
     }
@@ -173,7 +108,7 @@ final class MeetingGuidance {
         let excluded = memory.excluded(by: audience)
         var withdrawn = excluded
         var rerouted = Set<Int>()
-        var pending = running
+        var pending = running.merging(sharedAnswers) { first, _ in first }
         for request in queued.values { pending[request.number] = request }
         for request in latest.values { pending[request.number] = request }
         if let held = awaitingHandoff { pending[held.number] = held }
@@ -362,10 +297,12 @@ final class MeetingGuidance {
     private func retire(_ request: Request) {
         request.current = false
         if awaitingHandoff === request { awaitingHandoff = nil }
+        sharedAnswers[request.number] = nil
         if request.published, !request.finished { coach?.withdraw(request.speech.turn.id) }
     }
 
     private func invalidateRequests(where matches: (MeetingSpokenTurn) -> Bool) {
+        sharedAnswers = sharedAnswers.filter { !matches($0.value.speech) }
         if let held = awaitingHandoff, matches(held.speech) { retire(held) }
         for request in running.values where matches(request.speech) { retire(request) }
         for (slot, request) in queued where matches(request.speech) {
@@ -528,14 +465,28 @@ final class MeetingGuidance {
         }
         serial += 1
         let request = Request(serial, speech: speech, priority: priority, callerPrefix: callerPrefix)
-        let slot: QueueSlot = speech.sharedMicrophone && priority ? .sharedQuestion : .input(track)
+        let slot: QueueSlot = speech.sharedMicrophone ? .shared(speech.turn.id) : .input(track)
         if let prior = queued[slot], prior.current && prior.priority && !priority { return }
         queued.removeValue(forKey: slot)?.current = false
         latest[track] = request
         if canLaunch(request) { launch(request) }
         else {
             queued[slot] = request
-            makeRoom(for: request)
+            if speech.sharedMicrophone {
+                queued = queued.filter { $0.value.current }
+                if queued.count > Self.sharedLimit {
+                    // Drop a draft before a final, then the oldest ordinary
+                    // statement before giving up a directed question.
+                    let victim = queued.min { lhs, rhs in
+                        let left = lhs.value, right = rhs.value
+                        if left.speech.turn.final != right.speech.turn.final { return !left.speech.turn.final }
+                        if left.priority != right.priority { return !left.priority }
+                        return left.number < right.number
+                    }
+                    if let victim { queued.removeValue(forKey: victim.key)?.current = false }
+                }
+            }
+            if request.current { makeRoom(for: request) }
         }
     }
 
@@ -557,6 +508,9 @@ final class MeetingGuidance {
         let ready = queued.filter { $0.value.current && canLaunch($0.value) }
         let next = ready.max { left, right in
             if left.value.priority != right.value.priority { return right.value.priority }
+            if left.value.speech.sharedMicrophone && right.value.speech.sharedMicrophone {
+                return left.value.number > right.value.number
+            }
             return left.value.speech.through < right.value.speech.through
         }
         guard let next else { return }
@@ -653,6 +607,40 @@ final class MeetingGuidance {
         return true
     }
 
+    private func commitAnswer(_ turn: MeetingTurn) {
+        newestQuestion = turn
+        invalidateRequests { $0.precedes(turn) }
+    }
+
+    private func holdSharedAnswer(_ request: Request, coach: MeetingCoach) -> Bool {
+        let speech = request.speech
+        sharedAnswers[request.number] = request
+        if request.finished { commitAnswer(speech.turn) }
+        // Older results can finish while the newer preview is in view.
+        // Hold them without flashing or counting an opening.
+        if sharedAnswers.values.contains(where: { speech.precedes($0.speech.turn) }) { return true }
+        if let pin = coach.pin, !pin.visible, pin.id != speech.turn.id {
+            sharedAnswers = sharedAnswers.filter { $0.value.speech.turn.id != pin.id }
+        }
+        return false
+    }
+
+    private func rejectAnswer(_ request: Request, coach: MeetingCoach) {
+        sharedAnswers[request.number] = nil
+        let turn = request.speech.turn
+        guard request.published, coach.anchor == turn.id else { return }
+        let dismissed = coach.pin?.visible == false
+        coach.withdraw(turn.id)
+        request.published = false
+        guard request.speech.sharedMicrophone else { return }
+        if dismissed {
+            // Dismissing a provisional answer also closes the earlier pin.
+            commitAnswer(turn)
+        } else if let earlier = sharedAnswers.values.max(by: { $0.speech.precedes($1.speech.turn) }) {
+            display(earlier)
+        }
+    }
+
     private func display(_ request: Request) {
         guard let coach, let live = coach.live, live.connected, live.guidance === self, request.current else { return }
         let speech = request.speech
@@ -674,10 +662,7 @@ final class MeetingGuidance {
                                                    utterance: speech.turn.text, throughWords: request.existingCue?.words ?? 0) else {
             // A delta can end inside a word. Keep the last verified prefix
             // and its dismissal state until the complete answer is known.
-            if request.finished && request.published {
-                coach.withdraw(speech.turn.id)
-                request.published = false
-            }
+            if request.finished { rejectAnswer(request, coach: coach) }
             // Silence means there is nothing new to add. A cue expires on
             // revised evidence, a new turn, dismissal or explicit resolution.
             if request.finished, decision == "RESOLVED|", let existing = request.existingCue,
@@ -700,13 +685,10 @@ final class MeetingGuidance {
             answer.pending = !request.finished
             answer.firstMS = request.first ?? elapsed
             answer.elapsedMS = elapsed
+            if speech.sharedMicrophone && holdSharedAnswer(request, coach: coach) { return }
             guard coach.publish(answer, for: speech, pin: recent.pin(for: speech)) else {
-                request.current = false
+                retire(request)
                 return
-            }
-            if speech.sharedMicrophone && newestQuestion?.id != speech.turn.id {
-                newestQuestion = speech.turn
-                invalidateRequests { $0.precedes(speech.turn) }
             }
         } else {
             if guidance.kind == .hint {
