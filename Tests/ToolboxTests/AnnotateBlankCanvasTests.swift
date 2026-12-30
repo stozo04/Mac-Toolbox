@@ -481,7 +481,7 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         }
         let before = model.annotations
         model.duplicateSelected()
-        XCTAssertNotNil(model.notice)
+        XCTAssertTrue(model.notice?.contains("would make the canvas too large") == true)
         XCTAssertEqual(model.selectedID, first.id)
         XCTAssertEqual(before, model.annotations)
         let board = makeScratchPasteboard()
@@ -547,11 +547,43 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         session.model.perform { session.model.add(box) }
         let other = AnnotateWindowSession()
         XCTAssertFalse(other.model.hasDocument)
+        let secondWindow = NSWindow(contentRect: window.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        other.model.focusMode.window = secondWindow
+        other.model.startCanvas()
+        let circle = mark(.ellipse, 0, 0, 30, 30)
+        other.model.perform { other.model.add(circle) }
+        session.model.showsPreview = false
         session.closing(window)
+        session.closing(window)
+        other.closing(window)
+        XCTAssertEqual(other.model.annotations, [circle])
+        other.closing(secondWindow)
+        let recent = AnnotateWindowSession()
+        XCTAssertEqual(recent.model.annotations, [circle])
+        XCTAssertTrue(recent.model.showsPreview)
         let reopened = AnnotateWindowSession()
         XCTAssertEqual(reopened.model.annotations, [box])
+        XCTAssertFalse(reopened.model.showsPreview)
         XCTAssertTrue(reopened.model.canUndo)
         XCTAssertFalse(AnnotateWindowSession().model.hasDocument)
+    }
+
+    @MainActor func testQuitWaitsForEveryPendingCanvasSaveAndRefusesIfAnyFailed() async throws {
+        let quit = QuitPreparation()
+        let saves = CanvasSaves(quit: quit)
+        let folder = try scratchFolder()
+        let file = CanvasFile(showsGrid: true, marks: [mark(.ellipse, 0, 0, 30, 30)])
+        let failed = saves.enqueue(file, name: "One", into: folder.appendingPathComponent("missing")) { _ in }
+        let saved = saves.enqueue(file, name: "Two", into: folder) { _ in }
+        var mayQuit: Bool?
+        XCTAssertEqual(quit.terminateReply { mayQuit = $0 }, .terminateLater)
+        try await waitUntil("both pending canvas saves completed") { mayQuit != nil }
+        XCTAssertEqual(mayQuit, false)
+        let first = await failed.value
+        let second = await saved.value
+        XCTAssertFalse(first)
+        XCTAssertTrue(second)
+        XCTAssertEqual(quit.terminateReply { _ in }, .terminateNow)
     }
 
     func testCenteredLabelsUseDarkInkOnBrightFillAndWhiteOnDarkFill() {

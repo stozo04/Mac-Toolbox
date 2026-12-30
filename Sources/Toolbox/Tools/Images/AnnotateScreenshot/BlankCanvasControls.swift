@@ -1,24 +1,21 @@
 import SwiftUI
 
-/// Keep a separate editing session in each window. Like the other tools, the last session
-/// survives closing the main window and opening it again from the Dock until Toolbox quits.
+/// Closed drawings stay in memory until quit. Reopening a window takes the last one back,
+/// even if a second window stayed open. New windows reuse closed sessions before making more.
 @MainActor
 final class AnnotateWindowSession {
-    private static var lastClosed: AnnotateScreenshotModel?
+    private static var closed: [AnnotateScreenshotModel] = []
 
     // SwiftUI may construct many RootView values for one window. Only the installed state
     // should take the document left by the previous window.
-    lazy var model: AnnotateScreenshotModel = {
-        defer { Self.lastClosed = nil }
-        return Self.lastClosed ?? AnnotateScreenshotModel()
-    }()
+    lazy var model = Self.closed.popLast() ?? AnnotateScreenshotModel()
 
     func closing(_ window: NSWindow) {
         guard window === model.focusMode.window, model.hasDocument else { return }
-        let another = NSApp.windows.contains { $0 !== window && $0.isToolboxWorkspace && ($0.isVisible || $0.isMiniaturized) }
-        guard !another else { return }
         model.commitEditing()
-        Self.lastClosed = model
+        model.focusMode.window = nil
+        model.focusMode.exit()
+        Self.closed.append(model)
     }
 }
 
@@ -85,20 +82,21 @@ struct BlankCanvasControls: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Toggle("Dot grid", isOn: $canvas.viewport.showsGrid)
-                .toggleStyle(ToolboxSwitchStyle()).controlSize(.small)
+            Toggle(isOn: $canvas.viewport.showsGrid) { Text("Dot grid").padding(.trailing, 4) }
+                .toggleStyle(ToolboxSwitchStyle()).controlSize(.small).fixedSize()
                 .help("Show guide dots on the canvas. Exports always use plain white.")
             Toggle("Preview", isOn: $showsPreview)
-                .toggleStyle(.checkbox).font(.callout).tint(Theme.selection)
+                .toggleStyle(.checkbox).font(.callout).tint(Theme.selection).fixedSize()
                 .help("Show a movable preview of the entire drawing")
-            Spacer(minLength: 4)
-            ViewThatFits(in: .horizontal) {
-                Text("Space-drag to pan · Pinch to zoom").fixedSize()
-                Text("Space-drag to pan").fixedSize()
-                EmptyView()
+            // The hint only gets leftover space. It should never wrap or displace a control.
+            Spacer(minLength: 4).overlay {
+                ViewThatFits(in: .horizontal) {
+                    Text("Space-drag to pan · Pinch to zoom").fixedSize()
+                    Text("Space-drag to pan").fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
-            .font(.caption).foregroundStyle(.secondary)
-            Spacer(minLength: 4)
             HStack(spacing: 2) {
                 Button { canvas.viewport.zoom(by: 0.8) } label: {
                     Image(systemName: "minus").frame(width: 24, height: 24).contentShape(Rectangle())

@@ -150,30 +150,35 @@ struct CanvasFile: Codable {
 /// previous write also keeps numbering unique when two windows save at the same time.
 @MainActor
 final class CanvasSaves {
-    static let shared = CanvasSaves()
+    static let shared = CanvasSaves(quit: .shared)
 
-    private var latest: Task<Bool, Never>?
-    private var pending = 0
+    private var pending: [Task<Bool, Never>] = []
 
-    private init() {
-        QuitPreparation.shared.add(patience: .seconds(15), mayQuitUnfinished: { false }) { [weak self] in self?.latest }
+    init(quit: QuitPreparation) {
+        quit.add(patience: .seconds(15), mayQuitUnfinished: { false }) { [weak self] in
+            guard let jobs = self?.pending, !jobs.isEmpty else { return nil }
+            // Every save already requested must succeed, even if a later window saves successfully.
+            return Task {
+                var succeeded = true
+                for job in jobs where await !job.value { succeeded = false }
+                return succeeded
+            }
+        }
     }
 
     func enqueue(_ file: CanvasFile, name: String, into folder: URL,
                  completion: @escaping (Result<URL, Error>) -> Void) -> Task<Bool, Never> {
-        pending += 1
-        let task = Task { [previous = latest] in
+        let task = Task { [previous = pending.last] in
             _ = await previous?.value
             let result = await Task.detached(priority: .userInitiated) {
                 try file.save(name: name, into: folder)
             }.result
-            pending -= 1
-            if pending == 0 { latest = nil }
+            pending.removeFirst()
             completion(result)
             if case .success = result { return true }
             return false
         }
-        latest = task
+        pending.append(task)
         return task
     }
 }

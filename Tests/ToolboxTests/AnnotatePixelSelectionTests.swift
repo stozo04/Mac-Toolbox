@@ -386,10 +386,18 @@ final class AnnotatePixelSelectionTests: XCTestCase {
         func renderView(named filename: String, dark: Bool, size: CGSize = CGSize(width: 1120, height: 740)) throws {
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let host = NSHostingView(rootView: AnnotateScreenshotView().environment(model).padding(16).background(Theme.background))
+            let controller = NSHostingController(rootView: AnnotateScreenshotView().environment(model).padding(16).background(Theme.background))
+            let host = controller.view
             host.frame = CGRect(origin: .zero, size: size)
             window.contentView = host
             host.layoutSubtreeIfNeeded()
+            if model.isCanvas {
+                // The toolbar can use a wider layout when space is unlimited. Measure the layout
+                // SwiftUI actually chooses for this window, including its compact toolbar.
+                let layout = controller.sizeThatFits(in: size)
+                XCTAssertLessThanOrEqual(layout.width, size.width)
+                XCTAssertLessThanOrEqual(layout.height, size.height)
+            }
             let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
             XCTAssertEqual(rep.pixelsWide, Int(size.width * window.backingScaleFactor))
@@ -412,6 +420,17 @@ final class AnnotatePixelSelectionTests: XCTestCase {
         model.beginMovingPixelSelection()
         model.movePixelSelection(toOffset: CGSize(width: 120, height: 90))
         try renderView(named: "04_editor_freeform_moved.png", dark: true)
+
+        // The minimum Toolbox window leaves about 450 points for the editor below its header.
+        model.startCanvas()
+        let box = Annotation(kind: .rectangle, start: CGPoint(x: -95, y: -48), end: CGPoint(x: 95, y: 48),
+                             text: "In review", style: AnnotationStyle(color: .blue, width: 2, shadow: false, textSize: 18))
+        model.add(box)
+        model.select(box.id)
+        try renderView(named: "05_canvas_small_dark.png", dark: true, size: CGSize(width: 900, height: 450))
+        model.setTool(.arrow)
+        model.restyle { $0.direction = .twoWay }
+        try renderView(named: "06_canvas_arrows_light.png", dark: false, size: CGSize(width: 900, height: 450))
     }
 
     // MARK: Supported Formats

@@ -35,6 +35,7 @@ final class AnnotateScreenshotModel {
     /// Shown when the user clicks New / Clear or presses ⌘N.
     var confirmClear = false
     var showExport = false
+    var showsPreview = true
     /// The text being typed right now. The canvas shows an editor for it and leaves it out of the drawing.
     private(set) var editingID: UUID?
     var format = AnnotateFormat.png
@@ -644,7 +645,11 @@ extension AnnotateScreenshotModel {
             try CanvasFile.validatePictures(in: annotations, adding: picture)
             return picture
         } catch {
-            notice = "Couldn’t add this image. \(error.localizedDescription)"
+            if case CanvasFile.Problem.tooLarge = error {
+                notice = "Adding this image would make the canvas too large to save. Try a smaller image."
+            } else {
+                notice = "Couldn’t add this image. \(error.localizedDescription)"
+            }
             Log.warning("Canvas image not added", category: "annotate-screenshot", Log.details(error, ["marks": "\(annotations.count)"]))
             return nil
         }

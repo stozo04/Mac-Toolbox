@@ -52,7 +52,7 @@ Tools and keys: Select `V`, Free-Form Select `F`, Rectangle Select `M`, Arrow `A
 - **Save Canvas** (⌘S) creates an editable `.toolboxcanvas` file in Downloads. Each copy includes the shapes, labels, arrow connections, pictures and grid preference. Repeated saves get a number. Use **Open Saved Canvas…** on the start screen or **Open…** at the bottom of the canvas panel. You can undo opening another drawing.
 - **Copy** (⌘C) and **Export** (⇧⌘S) in the toolbar produce a flat image of the entire drawing, including content outside the window. The background is white. Guide dots, the preview and selection handles stay out of the image. Large drawings scale down to fit a 16,384-pixel side and about 32 million pixels total.
 - The file uses a versioned binary property list with embedded PNG images. The editor checks file size (256 MiB), total embedded picture pixels (128 million), annotation values and connector references on save and open. It checks pictures before adding or duplicating them and saves a snapshot in the background. A failed open leaves the current drawing in place.
-- Each window has its own document, history, zoom, preview and full-screen controls. When you close the last window, Toolbox keeps that document in memory until you quit. Save Canvas keeps an editable copy across launches.
+- Each window has its own document, history, zoom, preview and full-screen controls. Toolbox keeps closed drawings in memory until you quit. Opening another window restores the most recently closed drawing. Save Canvas keeps an editable copy across launches.
 
 ## How to use Annotate Screenshot
 1. Open Annotate Screenshot and drop an image, press Command-V to paste one, or click Capture Area to select part of the screen.

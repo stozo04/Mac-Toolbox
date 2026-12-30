@@ -5,7 +5,6 @@ struct AnnotateScreenshotView: View {
     @Environment(AnnotateScreenshotModel.self) private var model
     @State private var monitor: Any?
     @State private var targeted = false
-    @SceneStorage("annotateCanvas.showPreview") private var showsPreview = true
     @FocusState private var effectFocused: Bool
 
     var body: some View {
@@ -183,7 +182,8 @@ struct AnnotateScreenshotView: View {
     }
 
     private var canvas: some View {
-        VStack(spacing: 0) {
+        @Bindable var model = model
+        return VStack(spacing: 0) {
             AnnotateCanvas(model: model, revision: model.revision, viewport: model.canvas?.viewport)
                 .background {
                     if let session = model.canvas {
@@ -194,7 +194,7 @@ struct AnnotateScreenshotView: View {
                     }
                 }
                 .overlay {
-                    if showsPreview, model.canExport, let session = model.canvas {
+                    if model.showsPreview, model.canExport, let session = model.canvas {
                         AnnotatePreview(model: model).id(ObjectIdentifier(session))
                     }
                 }
@@ -203,7 +203,7 @@ struct AnnotateScreenshotView: View {
                     fileStatus.frame(maxWidth: 390).background(Theme.card, in: RoundedRectangle(cornerRadius: 10)).padding(12)
                 }
             if let session = model.canvas {
-                BlankCanvasControls(canvas: session, showsPreview: $showsPreview, focus: model.focusMode, fit: model.fitCanvas)
+                BlankCanvasControls(canvas: session, showsPreview: $model.showsPreview, focus: model.focusMode, fit: model.fitCanvas)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
