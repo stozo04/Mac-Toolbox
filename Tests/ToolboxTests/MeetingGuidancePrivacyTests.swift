@@ -328,4 +328,19 @@ final class MeetingGuidancePrivacyTests: MeetingCoachingTestCase {
         XCTAssertNil(model.coach.online)
         XCTAssertEqual(requests.sent.map(\.utterance), [brief, complete, complete])
     }
+
+    func testInterleavedDraftsCannotRestoreAnEarlierPrivateIntroduction() async throws {
+        let model = try await meeting()
+        let ask = "Tell me about a delivery plan."
+        speak("Confidential budget. " + ask, at: 2, draft: true)
+        speak("Internal teams. Walk me through deployment.", at: 9, draft: true)
+        try await waitUntil("two overlapping recognizer rows") { model.library.record?.segments.count == 2 }
+        speak("Confidential budget, " + ask, at: 2, end: 6)
+        try await waitUntil("first row checked") { !self.requests.sent.isEmpty }
+        XCTAssertEqual(requests.sent.first?.utterance, ask)
+        speak("Internal teams, Walk me through deployment.", at: 9, end: 12)
+        try await waitUntil("second row checked") { self.requests.sent.count == 2 }
+        XCTAssertEqual(requests.sent.last?.utterance, "Walk me through deployment.")
+        XCTAssertEqual(requests.sent.last?.recent.compactMap { $0["text"] }, [ask])
+    }
 }

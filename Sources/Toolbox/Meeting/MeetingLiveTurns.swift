@@ -11,7 +11,7 @@ extension MeetingModel {
     }
 }
 
-/// Remember only the current turn's progress. A revision to a private
+/// Remember each unfinished turn’s progress. A revision to a private
 /// introductory sentence cannot be resolved using the visible words alone.
 struct MeetingCallerProgress {
     let id: String
