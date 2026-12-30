@@ -1,5 +1,49 @@
 import SwiftUI
 
+/// Keep a separate editing session in each window. Like the other tools, the last session
+/// survives closing the main window and opening it again from the Dock until Toolbox quits.
+@MainActor
+final class AnnotateWindowSession {
+    private static var lastClosed: AnnotateScreenshotModel?
+
+    // SwiftUI may construct many RootView values for one window. Only the installed state
+    // should take the document left by the previous window.
+    lazy var model: AnnotateScreenshotModel = {
+        defer { Self.lastClosed = nil }
+        return Self.lastClosed ?? AnnotateScreenshotModel()
+    }()
+
+    func closing(_ window: NSWindow) {
+        guard window === model.focusMode.window, model.hasDocument else { return }
+        let another = NSApp.windows.contains { $0 !== window && $0.isToolboxWorkspace && ($0.isVisible || $0.isMiniaturized) }
+        guard !another else { return }
+        model.commitEditing()
+        Self.lastClosed = model
+    }
+}
+
+/// The empty state needs the window too, so Paste works before there's a drawing to host the editor.
+struct AnnotateWindow: NSViewRepresentable {
+    let focus: CanvasFocus
+
+    final class Reader: NSView {
+        weak var focus: CanvasFocus?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { focus?.window = window }
+        }
+    }
+
+    func makeNSView(context: Context) -> Reader {
+        let view = Reader()
+        view.focus = focus
+        return view
+    }
+
+    func updateNSView(_ view: Reader, context: Context) {}
+}
+
 /// The drawing and camera stay in the same window. Leave native full screen on exit only if
 /// this control entered it, so an already full-screen Toolbox stays that way.
 @MainActor @Observable

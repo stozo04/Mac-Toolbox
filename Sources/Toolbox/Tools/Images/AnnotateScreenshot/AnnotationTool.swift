@@ -1,3 +1,5 @@
+import AppKit
+
 enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
     case select, freeformSelect, rectSelect, arrow, line, rectangle, ellipse, text, highlight, step, pen, image, blur, crop
 
@@ -100,4 +102,90 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
     }
 
     var help: String { "\(label) (\(key.uppercased())) — \(summary)" }
+}
+
+extension AnnotateScreenshotModel {
+    // MARK: Keys
+
+    /// Handles a key press while this tool is on screen. Returns true when the key was used.
+    func handle(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = event.charactersIgnoringModifiers ?? ""
+
+        if flags.contains(.command) {
+            return handleCommand(key: key.lowercased(), flags: flags)
+        }
+        guard !flags.contains(.control), !flags.contains(.option) else { return false }
+
+        switch event.keyCode {
+        case 51, 117: // delete, forward delete
+            guard hasPixelSelection || selected != nil else { return false }
+            deleteSelectionOrAnnotation()
+            return true
+        case 53: // escape
+            return handleEscape()
+        case 36, 76: // return, enter
+            if hasPixelSelection { commitPixelSelection(); return true }
+            if isCropping { applyCrop(); return true }
+            if let a = selected, a.kind == .text || (isCanvas && a.kind.supportsLabel) {
+                startEditing?(a.id)
+                return true
+            }
+            return false
+        case 123, 124, 125, 126: // arrows
+            guard hasPixelSelection || selected != nil else { return false }
+            let step: CGFloat = flags.contains(.shift) ? 10 : 1
+            let dx: CGFloat = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
+            let dy: CGFloat = event.keyCode == 125 ? step : event.keyCode == 126 ? -step : 0
+            if hasPixelSelection { nudgePixelSelection(dx, dy) } else { nudge(dx, dy) }
+            return true
+        default:
+            break
+        }
+        guard hasDocument, let character = key.first, !flags.contains(.shift) || character.isLetter, let picked = AnnotationTool(key: character) else { return false }
+        guard picked.available(onCanvas: isCanvas) else { return false }
+        setTool(picked)
+        return true
+    }
+
+    private func handleCommand(key: String, flags: NSEvent.ModifierFlags) -> Bool {
+        guard !flags.contains(.option), !flags.contains(.control) else { return false }
+        switch key {
+        case "v": paste(); return true
+        case "z": if flags.contains(.shift) { redo() } else { undo() }; return true
+        case "c":
+            guard hasDocument else { return false }
+            copy()
+            return true
+        case "x":
+            guard hasDocument, hasPixelSelection else { return false }
+            cutPixelSelection()
+            return true
+        case "n":
+            guard hasDocument else { return false }
+            requestClear()
+            return true
+        case "s":
+            guard hasDocument else { return false }
+            if isCanvas && !flags.contains(.shift) { saveCanvas() } else { requestExport() }
+            return true
+        case "=", "+", "-", "0", "1":
+            guard let canvas else { return false }
+            if key == "0" { fitCanvas() }
+            else if key == "1" { canvas.viewport.actualSize() }
+            else { canvas.viewport.zoom(by: key == "-" ? 0.8 : 1.25) }
+            return true
+        case "d": guard selected != nil else { return false }; duplicateSelected(); return true
+        default: return false
+        }
+    }
+
+    private func handleEscape() -> Bool {
+        if focusMode.isActive { focusMode.exit(); return true }
+        if hasPixelSelection { commitPixelSelection(); return true }
+        if isCropping { cancelCrop(); return true }
+        if selected != nil { select(nil); return true }
+        if tool != .select, hasDocument { setTool(.select); return true }
+        return false
+    }
 }

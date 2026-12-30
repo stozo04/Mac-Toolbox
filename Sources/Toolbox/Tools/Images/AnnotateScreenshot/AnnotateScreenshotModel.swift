@@ -4,9 +4,6 @@ import SwiftUI
 
 @MainActor @Observable
 final class AnnotateScreenshotModel {
-    /// Shared so the picture and its marks survive switching to another tool and back.
-    static let shared = AnnotateScreenshotModel()
-
     /// Everything undo has to bring back: the picture (it changes when cropped or replaced) and what is drawn on it.
     struct Document {
         enum Source { case screenshot(CGImage), canvas(CanvasSession) }
@@ -56,8 +53,10 @@ final class AnnotateScreenshotModel {
 
     let blurs = AnnotateBlurCache()
     let focusMode = CanvasFocus()
+    /// Target only this window, even when another window opened the same file and has the same mark IDs.
+    @ObservationIgnored var startEditing: ((UUID) -> Void)?
     /// Set by the canvas while a text editor is open; ends it and stores what was typed.
-    var finishEditing: (() -> Void)?
+    @ObservationIgnored var finishEditing: (() -> Void)?
 
     private var undoStack: [Document] = []
     private var redoStack: [Document] = []
@@ -118,7 +117,8 @@ final class AnnotateScreenshotModel {
             notice = "There is no image on the clipboard."
             return false
         }
-        if isCanvas, let point { insertPicture(found.image, at: point) } else { open(image: found.image, name: found.name) }
+        if let canvas { return insertPicture(found.image, at: point ?? canvas.viewport.center) }
+        open(image: found.image, name: found.name)
         return true
     }
 
@@ -317,6 +317,7 @@ final class AnnotateScreenshotModel {
     func duplicateSelected() {
         commitEditing()
         guard var copy = selected else { return }
+        if let picture = copy.picture, checkedPicture(picture) == nil { return }
         copy.id = UUID()
         copy = AnnotateGeometry.moved(copy, by: CGSize(width: 14 * unit, height: 14 * unit))
         if copy.kind == .step { copy.number = nextStepNumber }
@@ -515,6 +516,13 @@ extension AnnotateScreenshotModel {
     func copy(to pasteboard: NSPasteboard = .general) {
         commitEditing()
         guard canExport else { return }
+        if hasPixelSelection {
+            if !copyPixelSelection(to: pasteboard) {
+                notice = AnnotateError.copyFailed.localizedDescription
+                Log.error("Pixel selection copy failed", category: "annotate-screenshot", Log.details(AnnotateError.copyFailed))
+            }
+            return
+        }
         do {
             guard let image = rendered(opaque: false) else { throw AnnotateError.encodeFailed }
             let png = try AnnotateScreenshot.encode(image, as: .png, quality: 1)
@@ -594,19 +602,26 @@ extension AnnotateScreenshotModel {
         }
     }
 
-    func saveCanvas(into folder: URL? = nil) {
+    @discardableResult
+    func saveCanvas(into folder: URL? = nil) -> Task<Bool, Never>? {
         commitEditing()
-        guard let doc = document, let canvas else { return }
+        guard let doc = document, let canvas else { return nil }
         let downloads = folder ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-        do {
-            let file = CanvasFile(showsGrid: canvas.viewport.showsGrid, marks: doc.annotations)
-            savedURL = try file.save(name: doc.name, into: downloads)
-            copied = false
-            notice = nil
-            Log.info("Canvas saved", category: "annotate-screenshot", ["marks": "\(file.marks.count)"])
-        } catch {
-            notice = error.localizedDescription
-            Log.error("Canvas save failed", category: "annotate-screenshot", Log.details(error, ["marks": "\(annotations.count)"]))
+        let file = CanvasFile(showsGrid: canvas.viewport.showsGrid, marks: doc.annotations)
+        savedURL = nil
+        return CanvasSaves.shared.enqueue(file, name: doc.name, into: downloads) { [weak self] result in
+            let details = ["marks": "\(file.marks.count)"]
+            switch result {
+            case .success(let url):
+                Log.info("Canvas saved", category: "annotate-screenshot", details)
+                guard let self, self.canvas === canvas else { return }
+                self.savedURL = url
+                self.copied = false
+                self.notice = nil
+            case .failure(let error):
+                Log.error("Canvas save failed", category: "annotate-screenshot", Log.details(error, details))
+                if self?.canvas === canvas { self?.notice = error.localizedDescription }
+            }
         }
     }
 
@@ -623,106 +638,31 @@ extension AnnotateScreenshotModel {
         if panel.runModal() == .OK, let url = panel.url { open(url: url) }
     }
 
-    private func insertPicture(_ image: CGImage, at point: CGPoint) {
-        guard let canvas else { return }
+    private func checkedPicture(_ make: @autoclosure () throws -> CanvasPicture) -> CanvasPicture? {
+        do {
+            let picture = try make()
+            try CanvasFile.validatePictures(in: annotations, adding: picture)
+            return picture
+        } catch {
+            notice = "Couldn’t add this image. \(error.localizedDescription)"
+            Log.warning("Canvas image not added", category: "annotate-screenshot", Log.details(error, ["marks": "\(annotations.count)"]))
+            return nil
+        }
+    }
+
+    @discardableResult
+    private func insertPicture(_ image: CGImage, at point: CGPoint) -> Bool {
+        guard let canvas, let picture = checkedPicture(try CanvasPicture(image)) else { return false }
         commitEditing()
         let width = CGFloat(image.width), height = CGFloat(image.height)
         let scale = min(1, max(120, canvas.size.width * 0.6) / width, max(100, canvas.size.height * 0.6) / height) / canvas.viewport.zoom
         let dx = width * scale / 2, dy = height * scale / 2
         let mark = Annotation(kind: .image, start: CGPoint(x: point.x - dx, y: point.y - dy), end: CGPoint(x: point.x + dx, y: point.y + dy),
-                              style: style, picture: CanvasPicture(image))
+                              style: style, picture: picture)
         setTool(.select)
         perform { add(mark) }
         select(mark.id)
         notice = nil
-    }
-
-    // MARK: Keys
-
-    /// Handles a key press while this tool is on screen. Returns true when the key was used.
-    func handle(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let key = event.charactersIgnoringModifiers ?? ""
-
-        if flags.contains(.command) {
-            return handleCommand(key: key.lowercased(), flags: flags)
-        }
-        guard !flags.contains(.control), !flags.contains(.option) else { return false }
-
-        switch event.keyCode {
-        case 51, 117: // delete, forward delete
-            guard hasPixelSelection || selected != nil else { return false }
-            deleteSelectionOrAnnotation()
-            return true
-        case 53: // escape
-            return handleEscape()
-        case 36, 76: // return, enter
-            if hasPixelSelection { commitPixelSelection(); return true }
-            if isCropping { applyCrop(); return true }
-            if let a = selected, a.kind == .text || (isCanvas && a.kind.supportsLabel) {
-                NotificationCenter.default.post(name: .annotateEditSelectedText, object: a.id)
-                return true
-            }
-            return false
-        case 123, 124, 125, 126: // arrows
-            guard hasPixelSelection || selected != nil else { return false }
-            let step: CGFloat = flags.contains(.shift) ? 10 : 1
-            let dx: CGFloat = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
-            let dy: CGFloat = event.keyCode == 125 ? step : event.keyCode == 126 ? -step : 0
-            if hasPixelSelection { nudgePixelSelection(dx, dy) } else { nudge(dx, dy) }
-            return true
-        default:
-            break
-        }
-        guard hasDocument, let character = key.first, !flags.contains(.shift) || character.isLetter, let picked = AnnotationTool(key: character) else { return false }
-        guard picked.available(onCanvas: isCanvas) else { return false }
-        setTool(picked)
         return true
     }
-
-    private func handleCommand(key: String, flags: NSEvent.ModifierFlags) -> Bool {
-        guard !flags.contains(.option), !flags.contains(.control) else { return false }
-        switch key {
-        case "v": paste(); return true
-        case "z": if flags.contains(.shift) { redo() } else { undo() }; return true
-        case "c":
-            guard hasDocument else { return false }
-            if hasPixelSelection { copyPixelSelection() } else { copy() }
-            return true
-        case "x":
-            guard hasDocument, hasPixelSelection else { return false }
-            cutPixelSelection()
-            return true
-        case "n":
-            guard hasDocument else { return false }
-            requestClear()
-            return true
-        case "s":
-            guard hasDocument else { return false }
-            if isCanvas && !flags.contains(.shift) { saveCanvas() } else { requestExport() }
-            return true
-        case "=", "+", "-", "0", "1":
-            guard let canvas else { return false }
-            if key == "0" { fitCanvas() }
-            else if key == "1" { canvas.viewport.actualSize() }
-            else { canvas.viewport.zoom(by: key == "-" ? 0.8 : 1.25) }
-            return true
-        case "d": guard selected != nil else { return false }; duplicateSelected(); return true
-        default: return false
-        }
-    }
-
-    private func handleEscape() -> Bool {
-        if focusMode.isActive { focusMode.exit(); return true }
-        if hasPixelSelection { commitPixelSelection(); return true }
-        if isCropping { cancelCrop(); return true }
-        if selected != nil { select(nil); return true }
-        if tool != .select, hasDocument { setTool(.select); return true }
-        return false
-    }
-}
-
-extension Notification.Name {
-    /// Asks the canvas to open the editor for the selected text.
-    static let annotateEditSelectedText = Notification.Name("AnnotateEditSelectedText")
 }

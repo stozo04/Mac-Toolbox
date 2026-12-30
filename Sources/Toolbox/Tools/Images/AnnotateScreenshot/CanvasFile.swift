@@ -6,7 +6,15 @@ import UniformTypeIdentifiers
 struct CanvasPicture: Codable, Equatable {
     let image: CGImage
 
-    init(_ image: CGImage) { self.image = image }
+    // Resizing and moving a picture never changes its pixels. Keep the encoded data so repeated
+    // saves and duplicates reuse it, including images loaded from an existing canvas.
+    fileprivate let png: Data
+
+    init(_ image: CGImage) throws {
+        try CanvasFile.checkPixels(image)
+        self.image = image
+        png = try AnnotateScreenshot.encode(image, as: .png, quality: 1)
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.image === rhs.image }
 
@@ -18,11 +26,12 @@ struct CanvasPicture: Codable, Equatable {
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { throw CanvasFile.Problem.invalid }
         self.image = image
+        png = data
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(AnnotateScreenshot.encode(image, as: .png, quality: 1))
+        try container.encode(png)
     }
 }
 
@@ -56,6 +65,7 @@ struct CanvasFile: Codable {
     }
 
     private static let maxBytes = 256 * 1_024 * 1_024
+    private static let maxPixels = 128_000_000
     private var version = 1
     private var copyBase: String?
     var showsGrid: Bool
@@ -66,18 +76,34 @@ struct CanvasFile: Codable {
         self.marks = marks
     }
 
+    fileprivate static func checkPixels(_ image: CGImage, remaining: Int = maxPixels) throws {
+        guard image.height > 0, image.width <= remaining / image.height else { throw Problem.tooLarge }
+    }
+
+    /// Check the original pixels, even if a picture has been resized on the canvas. Apply the
+    /// same limits to drops, pastes and duplicates as to documents we reopen.
+    static func validatePictures(in marks: [Annotation], adding extra: CanvasPicture? = nil) throws {
+        var pixels = maxPixels
+        var bytes = maxBytes
+        func include(_ picture: CanvasPicture) throws {
+            try checkPixels(picture.image, remaining: pixels)
+            guard picture.png.count <= bytes else { throw Problem.tooLarge }
+            pixels -= picture.image.width * picture.image.height
+            bytes -= picture.png.count
+        }
+        for mark in marks {
+            if let picture = mark.picture { try include(picture) }
+        }
+        if let extra { try include(extra) }
+    }
+
     /// Validate both directions so a saved document can always be opened by this version.
     private func validate() throws {
         guard version == 1 else { throw Problem.unsupported }
         guard Set(marks.map(\.id)).count == marks.count else { throw Problem.invalid }
         let shapes = Set(marks.filter { $0.kind.supportsLabel }.map(\.id))
-        // Compressed size alone cannot bound the memory occupied when drawing embedded PNGs.
-        var remainingPixels = 128_000_000
+        try Self.validatePictures(in: marks)
         for mark in marks {
-            if let image = mark.picture?.image {
-                guard image.height > 0, image.width <= remainingPixels / image.height else { throw Problem.tooLarge }
-                remainingPixels -= image.width * image.height
-            }
             guard mark.kind.draws, mark.kind.available(onCanvas: true),
                   mark.kind == .image ? mark.picture != nil : mark.picture == nil,
                   mark.kind != .pen || !mark.points.isEmpty,
@@ -117,5 +143,37 @@ struct CanvasFile: Codable {
         guard data.count <= Self.maxBytes else { throw Problem.tooLarge }
         try data.write(to: url, options: .withoutOverwriting)
         return url
+    }
+}
+
+/// Take a snapshot on click, then serialize and write off the main thread. Waiting for the
+/// previous write also keeps numbering unique when two windows save at the same time.
+@MainActor
+final class CanvasSaves {
+    static let shared = CanvasSaves()
+
+    private var latest: Task<Bool, Never>?
+    private var pending = 0
+
+    private init() {
+        QuitPreparation.shared.add(patience: .seconds(15), mayQuitUnfinished: { false }) { [weak self] in self?.latest }
+    }
+
+    func enqueue(_ file: CanvasFile, name: String, into folder: URL,
+                 completion: @escaping (Result<URL, Error>) -> Void) -> Task<Bool, Never> {
+        pending += 1
+        let task = Task { [previous = latest] in
+            _ = await previous?.value
+            let result = await Task.detached(priority: .userInitiated) {
+                try file.save(name: name, into: folder)
+            }.result
+            pending -= 1
+            if pending == 0 { latest = nil }
+            completion(result)
+            if case .success = result { return true }
+            return false
+        }
+        latest = task
+        return task
     }
 }

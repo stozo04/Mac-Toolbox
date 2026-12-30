@@ -40,7 +40,6 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     private var connectionTarget: UUID? { didSet { if connectionTarget != oldValue { needsDisplay = true } } }
     private var editor: AnnotateTextView?
     private var editedID: UUID?
-    private var observer: NSObjectProtocol?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -51,22 +50,16 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         super.init(frame: .zero)
         wantsLayer = true
         registerForDraggedTypes([.fileURL, .png, .tiff])
-        observer = NotificationCenter.default.addObserver(forName: .annotateEditSelectedText, object: nil, queue: .main) { [weak self] note in
-            guard let id = note.object as? UUID else { return }
-            MainActor.assumeIsolated { self?.beginEditing(id) }
-        }
+        model.startEditing = { [weak self] id in self?.beginEditing(id) }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    deinit { observer.map(NotificationCenter.default.removeObserver) }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
-        model.focusMode.window = window
         DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, !(window.firstResponder is AnnotateTextView) else { return }
+            guard let self, let window, self.window === window, !(window.firstResponder is AnnotateTextView) else { return }
             window.makeFirstResponder(self)
         }
     }

@@ -263,7 +263,7 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertNotEqual(model.selected?.id, arrow.id)
     }
 
-    @MainActor func testImagePasteAndFileDropStayMovableAndSurviveRemovingTheSource() throws {
+    @MainActor func testImagePasteAndFileDropStayMovableAndSurviveRemovingTheSource() async throws {
         let model = AnnotateScreenshotModel()
         model.startCanvas()
         let session = try XCTUnwrap(model.canvas)
@@ -292,10 +292,13 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertEqual(dropped.box.midY, 0)
         XCTAssertEqual(model.annotations.count, 2)
         model.nudge(-100, 20)
-        let resized = AnnotateGeometry.resized(try XCTUnwrap(model.selected), handle: .bottomRight, to: CGPoint(x: 60, y: 200))
+        let moved = try XCTUnwrap(model.selected)
+        let vertical = AnnotateGeometry.resized(moved, handle: .bottomRight, to: CGPoint(x: -60, y: 100))
+        XCTAssertEqual(vertical.box, CGRect(x: -140, y: 0, width: 104, height: 52))
+        let resized = AnnotateGeometry.resized(moved, handle: .bottomRight, to: CGPoint(x: 60, y: 100))
         XCTAssertEqual(resized.box.size, CGSize(width: 200, height: 100))
         model.perform { model.update(resized) }
-        model.saveCanvas(into: folder)
+        _ = await model.saveCanvas(into: folder)?.value
         let file = try XCTUnwrap(model.savedURL)
         try FileManager.default.removeItem(at: source)
         let reopened = AnnotateScreenshotModel()
@@ -313,7 +316,7 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertEqual(reopened.annotations.count, 2)
     }
 
-    @MainActor func testRoundTripKeepsLabelsGridAndTwoWayConnectionsWithoutChainingSuffixes() throws {
+    @MainActor func testRoundTripKeepsLabelsGridAndTwoWayConnectionsWithoutChainingSuffixes() async throws {
         let folder = try scratchFolder()
         let model = AnnotateScreenshotModel()
         model.startCanvas()
@@ -325,7 +328,7 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         line.style.direction = .twoWay
         let arrow = CanvasConnections.snap(line, among: [a, b], tolerance: 10)
         model.perform { model.add(a); model.add(b); model.add(arrow) }
-        model.saveCanvas(into: folder)
+        _ = await model.saveCanvas(into: folder)?.value
         let first = try XCTUnwrap(model.savedURL)
         let name = first.deletingPathExtension().lastPathComponent
         let original = try Data(contentsOf: first)
@@ -339,11 +342,11 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         other.select(a.id)
         other.nudge(10, 0)
         XCTAssertEqual(other.annotations.last?.start.x, arrow.start.x + 10)
-        other.saveCanvas(into: folder)
+        _ = await other.saveCanvas(into: folder)?.value
         let second = try XCTUnwrap(other.savedURL)
         XCTAssertEqual(second.lastPathComponent, name + " 2.toolboxcanvas")
         XCTAssertTrue(other.openCanvas(second))
-        other.saveCanvas(into: folder)
+        _ = await other.saveCanvas(into: folder)?.value
         XCTAssertEqual(other.savedURL?.lastPathComponent, name + " 3.toolboxcanvas")
         XCTAssertEqual(try Data(contentsOf: first), original)
         let file = try CanvasFile.read(first)
@@ -352,11 +355,11 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         try FileManager.default.copyItem(at: second, to: renamed)
         XCTAssertTrue(other.openCanvas(renamed))
         XCTAssertEqual(other.document?.name, "Plan 2027")
-        other.saveCanvas(into: folder)
+        _ = await other.saveCanvas(into: folder)?.value
         let plan2 = try XCTUnwrap(other.savedURL)
         XCTAssertEqual(plan2.lastPathComponent, "Plan 2027 2.toolboxcanvas")
         XCTAssertTrue(other.openCanvas(plan2))
-        other.saveCanvas(into: folder)
+        _ = await other.saveCanvas(into: folder)?.value
         XCTAssertEqual(other.savedURL?.lastPathComponent, "Plan 2027 3.toolboxcanvas")
     }
 
@@ -435,14 +438,14 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertLessThanOrEqual(pow(BlankCanvas.exportScale(for: square), 2) * 100_000_000, 32_000_001)
     }
 
-    @MainActor func testInvalidCanvasesCannotReplaceAnOpenDiagramOrLeaveAStaleSuccessMessage() throws {
+    @MainActor func testInvalidCanvasesCannotReplaceAnOpenDiagramOrLeaveAStaleSuccessMessage() async throws {
         let folder = try scratchFolder()
         let file = folder.appendingPathComponent("bad.toolboxcanvas")
         let model = AnnotateScreenshotModel()
         model.startCanvas()
         let box = mark(.rectangle, 20, 20, 80, 80)
         model.perform { model.add(box) }
-        model.saveCanvas(into: folder)
+        _ = await model.saveCanvas(into: folder)?.value
         XCTAssertNotNil(model.savedURL)
         var dangling = mark(.arrow, 40, 40, 200, 0)
         dangling.startShape = UUID()
@@ -459,7 +462,106 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         try Data("not a drawing".utf8).write(to: file)
         XCTAssertFalse(model.openCanvas(file))
         XCTAssertEqual(model.annotations, [box])
-        model.saveCanvas(into: folder)
+        _ = await model.saveCanvas(into: folder)?.value
         XCTAssertNil(model.notice)
+    }
+
+    @MainActor func testExcessPictureIsRejectedBeforeDuplicatePasteOrDropCanBreakSave() async throws {
+        // Repeating the same picture reaches the decoded pixel cap without allocating 128 million pixels.
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1_600, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let model = AnnotateScreenshotModel()
+        model.startCanvas()
+        model.open(image: try XCTUnwrap(context.makeImage()))
+        let first = try XCTUnwrap(model.selected)
+        for _ in 1..<100 {
+            var another = first
+            another.id = UUID()
+            model.add(another)
+        }
+        let before = model.annotations
+        model.duplicateSelected()
+        XCTAssertNotNil(model.notice)
+        XCTAssertEqual(model.selectedID, first.id)
+        XCTAssertEqual(before, model.annotations)
+        let board = makeScratchPasteboard()
+        board.setData(try AnnotateScreenshot.encode(picture(), as: .png, quality: 1), forType: .png)
+        model.clearNotice()
+        model.paste(from: board)
+        XCTAssertNotNil(model.notice)
+        XCTAssertFalse(model.open(from: board, at: CGPoint(x: -5, y: 20)))
+        XCTAssertEqual(before, model.annotations)
+        let folder = try scratchFolder()
+        _ = await model.saveCanvas(into: folder)?.value
+        let file = try CanvasFile.read(XCTUnwrap(model.savedURL))
+        XCTAssertEqual(file.marks.count, 100)
+    }
+
+    @MainActor func testConcurrentCanvasSavesCaptureTheClickAndKeepFeedbackInTheCorrectDocument() async throws {
+        let folder = try scratchFolder()
+        let original = mark(.rectangle, 0, 0, 160, 80)
+        let seed = try CanvasFile(showsGrid: true, marks: [original]).save(name: "Plan", into: folder)
+        let first = AnnotateScreenshotModel()
+        let second = AnnotateScreenshotModel()
+        XCTAssertTrue(first.openCanvas(seed))
+        XCTAssertTrue(second.openCanvas(seed))
+        first.select(original.id)
+        first.nudge(20, 0)
+        let firstSave = try XCTUnwrap(first.saveCanvas(into: folder))
+        let secondSave = try XCTUnwrap(second.saveCanvas(into: folder))
+        first.nudge(40, 0)
+        second.startCanvas()
+        let firstResult = await firstSave.value
+        let secondResult = await secondSave.value
+        XCTAssertTrue(firstResult && secondResult)
+        XCTAssertEqual(first.savedURL?.lastPathComponent, "Plan 2.toolboxcanvas")
+        XCTAssertNil(second.savedURL)
+        XCTAssertEqual(first.selected?.box.minX, 60)
+        XCTAssertEqual(try CanvasFile.read(XCTUnwrap(first.savedURL)).marks.first?.box.minX, 20)
+        XCTAssertEqual(try CanvasFile.read(folder.appendingPathComponent("Plan 3.toolboxcanvas")).marks, [original])
+    }
+
+    @MainActor func testReturnOnlyEditsTheShapeInTheTargetWindowEvenWithTheSameMarkID() throws {
+        let first = Drawing()
+        let second = Drawing()
+        let shape = mark(.ellipse, 0, 0, 90, 50)
+        for drawing in [first, second] {
+            drawing.model.add(shape)
+            drawing.model.select(shape.id)
+        }
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: second.window.windowNumber, context: nil, characters: "\r",
+                                                  charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        XCTAssertTrue(second.model.handle(event))
+        XCTAssertNil(first.model.editingID)
+        XCTAssertEqual(second.model.editingID, shape.id)
+        second.model.commitEditing()
+    }
+
+    @MainActor func testReopeningTheLastWindowRestoresTheDocumentExactlyOnce() throws {
+        let session = AnnotateWindowSession()
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        session.model.focusMode.window = window
+        session.model.startCanvas()
+        let box = mark(.rectangle, -20, 13, 105, 50)
+        session.model.perform { session.model.add(box) }
+        let other = AnnotateWindowSession()
+        XCTAssertFalse(other.model.hasDocument)
+        session.closing(window)
+        let reopened = AnnotateWindowSession()
+        XCTAssertEqual(reopened.model.annotations, [box])
+        XCTAssertTrue(reopened.model.canUndo)
+        XCTAssertFalse(AnnotateWindowSession().model.hasDocument)
+    }
+
+    func testCenteredLabelsUseDarkInkOnBrightFillAndWhiteOnDarkFill() {
+        var box = mark(.rectangle, -40, -20, 80, 40)
+        box.style.filled = true
+        XCTAssertEqual(box.labelColor, .white)
+        box.style.color = .green
+        XCTAssertEqual(box.labelColor, .black)
+        box.style.filled = false
+        box.style.color = .black
+        XCTAssertEqual(box.labelColor, .black)
     }
 }

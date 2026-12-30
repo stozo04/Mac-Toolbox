@@ -217,7 +217,7 @@ extension AnnotateScreenshotModel {
         }
         guard let cutout, let png = try? AnnotateScreenshot.encode(cutout, as: .png, quality: 1) else { return false }
         pasteboard.clearContents()
-        pasteboard.setData(png, forType: .png)
+        guard pasteboard.setData(png, forType: .png) else { return false }
         if let tiff = NSBitmapImageRep(cgImage: cutout).tiffRepresentation {
             pasteboard.setData(tiff, forType: .tiff)
         }

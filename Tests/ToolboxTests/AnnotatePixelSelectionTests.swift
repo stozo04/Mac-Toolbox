@@ -78,8 +78,12 @@ final class AnnotatePixelSelectionTests: XCTestCase {
         m.setTool(.rectSelect)
         m.setPixelSelection(.rectangle(CGRect(x: 40, y: 10, width: 80, height: 30)))
         XCTAssertTrue(m.hasPixelSelection)
-        XCTAssertTrue(m.copyPixelSelection(to: board))
+        m.copy(to: board)
         XCTAssertTrue(m.copied)
+        let region = try XCTUnwrap(AnnotateScreenshot.image(from: board)?.image)
+        XCTAssertEqual(region.width, 80)
+        XCTAssertEqual(region.height, 30)
+        XCTAssertEqual(board.string(forType: AnnotatePixelOps.selectionPasteboardType), "1")
 
         m.requestClear()
         XCTAssertTrue(m.confirmClear)
@@ -376,15 +380,13 @@ final class AnnotatePixelSelectionTests: XCTestCase {
     }
 
     @MainActor func testAnnotateScreenshotViewRendersEmptyAndEditorStatesCleanly() throws {
-        let shared = AnnotateScreenshotModel.shared
-        defer { shared.close() }
-        shared.close()
+        let model = AnnotateScreenshotModel()
 
         let snapshotDir = ProcessInfo.processInfo.environment["ANNOTATE_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
         func renderView(named filename: String, dark: Bool, size: CGSize = CGSize(width: 1120, height: 740)) throws {
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let host = NSHostingView(rootView: AnnotateScreenshotView().padding(16).background(Theme.background))
+            let host = NSHostingView(rootView: AnnotateScreenshotView().environment(model).padding(16).background(Theme.background))
             host.frame = CGRect(origin: .zero, size: size)
             window.contentView = host
             host.layoutSubtreeIfNeeded()
@@ -400,15 +402,15 @@ final class AnnotatePixelSelectionTests: XCTestCase {
         try renderView(named: "01_empty_dark.png", dark: true)
         try renderView(named: "02_empty_light.png", dark: false)
 
-        shared.open(image: try picture(width: 800, height: 480, top: (45, 110, 210), bottom: (230, 95, 70)), name: "Demo")
-        shared.setTool(.rectSelect)
-        shared.setPixelSelection(.rectangle(CGRect(x: 120, y: 80, width: 320, height: 220)))
+        model.open(image: try picture(width: 800, height: 480, top: (45, 110, 210), bottom: (230, 95, 70)), name: "Demo")
+        model.setTool(.rectSelect)
+        model.setPixelSelection(.rectangle(CGRect(x: 120, y: 80, width: 320, height: 220)))
         try renderView(named: "03_editor_rect_select.png", dark: true)
 
-        shared.setTool(.freeformSelect)
-        shared.setPixelSelection(.freeform([CGPoint(x: 400, y: 60), CGPoint(x: 560, y: 260), CGPoint(x: 240, y: 260)]))
-        shared.beginMovingPixelSelection()
-        shared.movePixelSelection(toOffset: CGSize(width: 120, height: 90))
+        model.setTool(.freeformSelect)
+        model.setPixelSelection(.freeform([CGPoint(x: 400, y: 60), CGPoint(x: 560, y: 260), CGPoint(x: 240, y: 260)]))
+        model.beginMovingPixelSelection()
+        model.movePixelSelection(toOffset: CGSize(width: 120, height: 90))
         try renderView(named: "04_editor_freeform_moved.png", dark: true)
     }
 

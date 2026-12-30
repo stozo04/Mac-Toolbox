@@ -33,7 +33,8 @@ enum ReleaseNotes {
             .init(kind: .new, text: "Choose one-way or two-way arrows. On a canvas, arrows stay connected as you move or resize shapes."),
             .init(kind: .new, text: "Work in full screen, hide the right panel and move the drawing preview out of your way."),
             .init(kind: .improved, text: "Copy and Export are in the annotation toolbar. Choose PNG or JPEG when you export."),
-            .init(kind: .fixed, text: "The right panel keeps file controls in reach even in a small window.")
+            .init(kind: .fixed, text: "The right panel keeps file controls in reach even in a small window."),
+            .init(kind: .fixed, text: "Each Toolbox window keeps its own drawing or screenshot and responds only to its own editing shortcuts.")
         ]),
         Release(version: "0.28.0", date: "2026-12-29", changes: [
             .init(kind: .improved, text: "Live guidance opens with short talking points. Use the info button for the question and sources in the meeting or in Compact."),

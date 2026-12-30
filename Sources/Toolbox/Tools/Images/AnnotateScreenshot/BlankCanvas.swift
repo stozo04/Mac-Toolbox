@@ -115,7 +115,13 @@ enum BlankCanvas {
 
 extension Annotation {
     /// A label belongs to the shape. Its contrast and center follow the fill and size of the shape.
-    var labelColor: AnnotationColor { style.filled && !style.color.isLight ? .white : .black }
+    var labelColor: AnnotationColor {
+        guard style.filled else { return .black }
+        let fill = RGBAColor(red: style.color.red, green: style.color.green, blue: style.color.blue)
+        let dark = AnnotationColor.black
+        let ink = RGBAColor(red: dark.red, green: dark.green, blue: dark.blue)
+        return ColorContrast(text: .white, background: fill).ratio > ColorContrast(text: ink, background: fill).ratio ? .white : .black
+    }
 
     var label: NSAttributedString? {
         guard kind.supportsLabel, !text.isEmpty else { return nil }

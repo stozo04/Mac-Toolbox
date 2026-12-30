@@ -319,13 +319,10 @@ enum AnnotateGeometry {
             }
         case .rectangle, .ellipse, .highlight, .image, .blur:
             var box = resized(a.box, handle: handle, to: point)
-            if a.kind == .image {
-                guard box.width >= 1, box.height >= 1 else { return a }
-                if handle.isCorner, let picture = a.picture {
-                    let height = box.width * CGFloat(picture.image.height) / CGFloat(picture.image.width)
-                    if handle == .topLeft || handle == .topRight { box.origin.y = box.maxY - height }
-                    box.size.height = height
-                }
+            if a.kind == .image, handle.isCorner, let picture = a.picture {
+                box = fittedPicture(picture.image, in: a.box, handle: handle, to: point)
+            } else if a.kind == .image && (box.width < 1 || box.height < 1) {
+                return a
             }
             copy.start = box.origin
             copy.end = CGPoint(x: box.maxX, y: box.maxY)
@@ -333,6 +330,18 @@ enum AnnotateGeometry {
             break
         }
         return copy
+    }
+
+    /// Project the drag onto the picture diagonal. Both axes resize it, with the opposite corner fixed.
+    private static func fittedPicture(_ image: CGImage, in box: CGRect, handle: Handle, to point: CGPoint) -> CGRect {
+        let left = handle == .topLeft || handle == .bottomLeft
+        let top = handle == .topLeft || handle == .topRight
+        let anchor = CGPoint(x: left ? box.maxX : box.minX, y: top ? box.maxY : box.minY)
+        let dx = CGFloat(image.width) * (left ? -1 : 1)
+        let dy = CGFloat(image.height) * (top ? -1 : 1)
+        let scale = ((point.x - anchor.x) * dx + (point.y - anchor.y) * dy) / (dx * dx + dy * dy)
+        let size = max(1 / min(abs(dx), abs(dy)), scale)
+        return rect(from: anchor, to: CGPoint(x: anchor.x + dx * size, y: anchor.y + dy * size))
     }
 
     /// Clamps a rectangle into `0...size`, keeping its size where it can.

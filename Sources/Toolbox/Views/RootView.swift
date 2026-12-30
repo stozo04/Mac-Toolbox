@@ -5,10 +5,11 @@ struct RootView: View {
     @Environment(AppState.self) private var state
     @Environment(MeetingModel.self) private var meeting
     @Environment(VaultModel.self) private var vault
+    @State private var annotation = AnnotateWindowSession()
 
     private var focusedWorkspace: Bool {
         guard state.search.isEmpty else { return false }
-        if case .tool(let tool) = state.page, tool.input == .annotateScreenshot { return AnnotateScreenshotModel.shared.focusMode.isActive }
+        if case .tool(let tool) = state.page, tool.input == .annotateScreenshot { return annotation.model.focusMode.isActive }
         return state.page == .meeting && meeting.tab == .current && meeting.focused
     }
 
@@ -41,6 +42,7 @@ struct RootView: View {
                 .padding(.horizontal, 12).padding(.bottom, 6)
             }
         }
+        .environment(annotation.model)
         .tint(Theme.selection)
         .background(Theme.background)
         .onAppear {
@@ -57,7 +59,10 @@ struct RootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if let window = note.object as? NSWindow { meeting.closing(window) }
+            if let window = note.object as? NSWindow {
+                annotation.closing(window)
+                meeting.closing(window)
+            }
         }
         .onChange(of: state.page) { old, _ in
             if old == .vault { Task { await vault.lock() } }

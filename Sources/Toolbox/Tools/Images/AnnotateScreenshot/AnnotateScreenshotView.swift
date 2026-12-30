@@ -2,16 +2,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AnnotateScreenshotView: View {
-    @State private var model = AnnotateScreenshotModel.shared
+    @Environment(AnnotateScreenshotModel.self) private var model
     @State private var monitor: Any?
     @State private var targeted = false
-    @AppStorage("annotateCanvas.showPreview") private var showsPreview = true
+    @SceneStorage("annotateCanvas.showPreview") private var showsPreview = true
     @FocusState private var effectFocused: Bool
 
     var body: some View {
         Group {
             if model.hasDocument { editor } else { empty }
         }
+        .background(AnnotateWindow(focus: model.focusMode))
         .onAppear {
             installKeys()
             clearSearchFocus()
@@ -26,8 +27,8 @@ struct AnnotateScreenshotView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification), perform: model.focusMode.windowExited)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification), perform: model.focusMode.windowExited)
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-            model.canvas?.spaceDown = false
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if let window = note.object as? NSWindow, window === model.focusMode.window { model.canvas?.spaceDown = false }
         }
         .onDisappear {
             model.canvas?.spaceDown = false
@@ -115,7 +116,8 @@ struct AnnotateScreenshotView: View {
     // MARK: Editor
 
     private var editor: some View {
-        HStack(alignment: .top, spacing: 14) {
+        @Bindable var model = model
+        return HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 12) {
                 toolbar
                 canvas
@@ -160,7 +162,8 @@ struct AnnotateScreenshotView: View {
             IconButton(symbol: "doc.badge.plus", help: "New / Clear (⌘N) — Return to the start of Annotate Screenshot") { model.requestClear() }
             IconButton(symbol: "trash", help: "Delete (⌫) — Delete the selected annotation or erase the selected region",
                        enabled: model.selected != nil || model.hasPixelSelection, role: .destructive) { model.deleteSelectionOrAnnotation() }
-            IconButton(symbol: "doc.on.doc", help: "Copy image to clipboard (⌘C)", enabled: model.canExport) { model.copy() }
+            IconButton(symbol: "doc.on.doc", help: model.hasPixelSelection ? "Copy selection to clipboard (⌘C)" : "Copy image to clipboard (⌘C)",
+                       enabled: model.canExport) { model.copy() }
             Button { model.requestExport() } label: { Label("Export", systemImage: "square.and.arrow.up").fixedSize() }
                 .buttonStyle(.borderedProminent).tint(Theme.selectionFill)
                 .disabled(!model.canExport)
@@ -364,7 +367,7 @@ struct AnnotateScreenshotView: View {
                 Text("\(Int(bounds.width.rounded())) × \(Int(bounds.height.rounded())) px").font(.callout).monospacedDigit()
                 HStack(spacing: 6) {
                     IconButton(symbol: "scissors", help: "Cut selection (⌘X) — Copy and fill area with white", bordered: true) { model.cutPixelSelection() }
-                    IconButton(symbol: "doc.on.doc", help: "Copy selection (⌘C) — Copy selected pixels to clipboard", bordered: true) { model.copyPixelSelection() }
+                    IconButton(symbol: "doc.on.doc", help: "Copy selection (⌘C) — Copy selected pixels to clipboard", bordered: true) { model.copy() }
                     IconButton(symbol: "trash", help: "Delete selection (⌫) — Erase selected area to white", bordered: true, role: .destructive) { model.deletePixelSelection() }
                 }
                 Button("Done") { model.commitPixelSelection() }
@@ -490,15 +493,15 @@ struct AnnotateScreenshotView: View {
     private func installKeys() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            guard let window = event.window, window === model.focusMode.window else { return event }
             if event.type == .keyUp {
                 if event.keyCode == 49, model.canvas?.spaceDown == true {
                     model.canvas?.spaceDown = false
-                    if let view = event.window?.contentView { event.window?.invalidateCursorRects(for: view) }
+                    if let view = window.contentView { window.invalidateCursorRects(for: view) }
                 }
                 return event
             }
-            guard !model.showExport, let window = event.window, !(window is NSPanel), window.attachedSheet == nil,
-                  window.sheetParent == nil else { return event }
+            guard !model.showExport, window.attachedSheet == nil else { return event }
             // Let a focused option group handle arrows before the canvas can nudge the selection.
             if effectFocused, (123...126).contains(event.keyCode) { return event }
             if window.firstResponder is NSText {
@@ -519,15 +522,14 @@ struct AnnotateScreenshotView: View {
                 NSCursor.openHand.set()
                 return nil
             }
-            let used = MainActor.assumeIsolated { AnnotateScreenshotModel.shared.handle(event) }
+            let used = MainActor.assumeIsolated { model.handle(event) }
             return used ? nil : event
         }
     }
 
     private func clearSearchFocus() {
         DispatchQueue.main.async {
-            let target = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible && !($0 is NSPanel) }
-            if let window = target, window.firstResponder is NSText, !(window.firstResponder is AnnotateTextView) {
+            if let window = model.focusMode.window, window.firstResponder is NSText, !(window.firstResponder is AnnotateTextView) {
                 window.makeFirstResponder(nil)
             }
         }
