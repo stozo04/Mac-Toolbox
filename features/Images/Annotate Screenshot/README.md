@@ -40,6 +40,8 @@ Tools and keys: Select `V`, Free-Form Select `F`, Rectangle Select `M`, Arrow `A
 
 ## Blank Canvas
 
+The [example workflow](../../../images/Images/Blank%20Canvas.png) shows a two-way arrow between Review and Revise. Moving either shape keeps the arrow attached.
+
 1. In Images → Annotate Screenshot, click **Blank Canvas** next to Capture Area. Draw in any direction. Turn off **Dot grid** for a plain white background.
 2. Drag to make a rectangle or ellipse, then double-click it to add a centered label. Return finishes the label and Shift-Return adds a line. A label stays with its shape. Use Text (T) for standalone text.
 3. Choose Arrow (A), select **One Way** or **Two Way** under Direction and drag between shapes. Attached ends follow each shape as you move or resize it. Drag one end away to detach it or onto another shape to reconnect.
