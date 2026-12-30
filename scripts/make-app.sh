@@ -110,6 +110,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 if [[ "$configuration" == debug ]]; then
   plutil -remove SUFeedURL "$APP/Contents/Info.plist"
+else
+  mkdir -p "$APP/Contents/Resources/en.lproj"
+  printf '%s\n' '"CFBundleDisplayName" = "Mac Toolbox";' > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
 fi
 
 echo "==> signing ($IDENTITY)"
@@ -151,21 +154,8 @@ if [[ "$configuration" == debug ]]; then
 fi
 
 DMG="$ROOT/dist/Toolbox.dmg"
-DMG_CREATE_ATTEMPTS=3
 echo "==> disk image $DMG"
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
-ditto "$APP" "$STAGE/Toolbox.app"
-ln -s /Applications "$STAGE/Applications"
-rm -f "$DMG"
-# hdiutil create fails now and then with "Resource busy" while something still holds the staged files; a retry gets past it.
-for attempt in $(seq "$DMG_CREATE_ATTEMPTS"); do
-  hdiutil create -quiet -volname Toolbox -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" && break
-  [ "$attempt" -lt "$DMG_CREATE_ATTEMPTS" ] || { echo "hdiutil create failed $DMG_CREATE_ATTEMPTS times"; exit 1; }
-  echo "hdiutil create failed (attempt $attempt), trying again"
-  sleep 5
-done
-hdiutil verify -quiet "$DMG"
+scripts/make-dmg.sh "$APP" "$DMG"
 
 echo "==> done"
 du -sh "$APP" "$DMG"

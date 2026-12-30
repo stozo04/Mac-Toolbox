@@ -4,7 +4,7 @@ Merge a version bump into main. CI runs Scripts and Tag version on Linux. The re
 
 ## Set up one release Mac
 
-Use a trusted Apple silicon account with Xcode, Homebrew, SwiftLint, CMake, Python 3 and GitHub CLI. Sign in to GitHub CLI as the repository owner with permission to read Actions variables, upload drafts and dispatch workflows. The owner ID is checked on both ends. Keep GitHub’s release environment restricted to the main branch. Protect version tags against updates and deletion.
+Use a trusted Apple silicon account with Xcode, Homebrew, SwiftLint, CMake, Python 3.11 or later with venv and pip, and GitHub CLI. Sign in to GitHub CLI as the repository owner with permission to read Actions variables, upload drafts and dispatch workflows. The owner ID is checked on both ends. Keep GitHub’s release environment restricted to the main branch. Protect version tags against updates and deletion.
 
 Only enable this if you trust all code merged to main. Builds and tests run with this Mac account’s file and keychain access. The agent does not accept jobs from PRs. For additional isolation use a dedicated account. It never installs a build over the local app.
 
@@ -30,6 +30,12 @@ swift package resolve
 On a replacement Mac, use [Sparkle’s key import instructions](https://sparkle-project.org/documentation/) with the same account and key. Replacing the key breaks updates for existing installations. Allow the verified Sparkle signing tools to read this key if macOS prompts. No signing secret goes to GitHub.
 
 The first version with the updater must be installed manually. After that, **Toolbox → Check for Updates…** reads the signed [feed on the latest GitHub release](https://github.com/stozo04/Mac-Toolbox/releases/latest/download/appcast.xml). Launch checks are opt-in. Toolbox Preview and command-line builds do not install production releases.
+
+## Mac Toolbox installer
+
+The tagged build runs `scripts/make-dmg.sh`. It installs [dmgbuild](https://dmgbuild.readthedocs.io/en/stable/) and its dependencies in a temporary environment from pinned wheels with verified hashes. The build needs access to PyPI. Finder does not need to be running.
+
+The [installer](../images/Updates/installer.png) displays **Mac Toolbox** in Finder. Keep the file named `Toolbox.app` so a manual replacement and an in-app update both target the existing app. The build checks the signed app, the Applications link, the background and the icon positions on the finished disk image.
 
 ## What is verified
 
