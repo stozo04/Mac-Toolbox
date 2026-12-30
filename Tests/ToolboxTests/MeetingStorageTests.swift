@@ -532,4 +532,61 @@ final class MeetingStorageTests: XCTestCase {
         XCTAssertEqual(record.segments.first?.speaker, 2)
         XCTAssertEqual(record.status, "complete")
     }
+
+    @MainActor func testNotesSavedDuringTheFolderCommitReachTheNewArchive() async throws {
+        let files = try meetingFiles()
+        let archive = MeetingArchive(files, settings: .init())
+        try await archive.prepare()
+        let folder = files.root.appendingPathComponent("New destination", isDirectory: true)
+        try MeetingFiles.create(folder)
+        var record = MeetingRecord(title: "Interview", notes: "", status: "complete", input: "Call", model: "Fixture")
+        let original = try await archive.save(record)
+        XCTAssertNotNil(original)
+        record.generatedNotes = .init(text: "Schedule a follow-up.", turns: 1, source: nil)
+        let withNotes = record
+        let write = Locked<Task<MeetingVersion?, Error>?>(nil)
+        try await archive.change(to: folder) { identity in
+            write.set(Task.detached { try await archive.save(withNotes) })
+            // Simulate a slow preferences write during the actor's MainActor hop.
+            var preferences = MeetingSettings(folder: folder.path, folderID: identity)
+            preferences.preferredLiveEfforts = ["synthetic": String(repeating: "a", count: 500_000)]
+            try files.store(preferences, in: "settings.json")
+        }
+        let save = try XCTUnwrap(write.value)
+        let version = try await save.value
+        XCTAssertEqual(version?.folder, folder.resolvingSymlinksInPath())
+        let history = try await archive.history()
+        XCTAssertEqual(history.records.first?.generatedNotes?.text, withNotes.generatedNotes?.text)
+        record.notes = "A later edit"
+        let next = try await archive.save(record)
+        XCTAssertNotNil(next)
+        let after = try await archive.history()
+        XCTAssertEqual(after.conflicts, 0)
+    }
+
+    @MainActor func testSaveDuringFailedFolderCommitUsesOriginalFolder() async throws {
+        let files = try meetingFiles()
+        let archive = MeetingArchive(files, settings: .init())
+        try await archive.prepare()
+        let folder = files.root.appendingPathComponent("New destination", isDirectory: true)
+        try MeetingFiles.create(folder)
+        let record = MeetingRecord(title: "Interview", notes: "Updated notes", status: "complete", input: "Call", model: "Fixture")
+        let write = Locked<Task<MeetingVersion?, Error>?>(nil)
+        do {
+            try await archive.change(to: folder) { _ in
+                write.set(Task.detached { try await archive.save(record) })
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            XCTFail("The failed preferences write must prevent the switch")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteNoPermission)
+        }
+        let save = try XCTUnwrap(write.value)
+        let version = try await save.value
+        XCTAssertEqual(version?.folder, files.fallback.resolvingSymlinksInPath())
+        let history = try await archive.history()
+        XCTAssertEqual(history.records.first?.notes, record.notes)
+        XCTAssertEqual(history.conflicts, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(record.id + ".json").path))
+    }
 }
