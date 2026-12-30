@@ -81,7 +81,7 @@ echo "$TAG is $COMMIT on main. Highest published release: ${highest:-none}; the 
 
 # Bind the candidate to the exact tag, notes, prior release and download.
 candidate_sha() {
-  (cd "$OUT" && shasum -a 256 "$ASSET" "$ASSET.sha256" notes.md commit previous) |
+  (cd "$OUT" && shasum -a 256 "$ASSET" "$ASSET.sha256" appcast.xml notes.md commit previous) |
     shasum -a 256 | cut -d' ' -f1
 }
 
@@ -103,9 +103,10 @@ if ! $DRY_RUN; then
   (cd "$OUT" && shasum -a 256 "$ASSET" > "$WORK/expected.sha256")
   cmp "$WORK/expected.sha256" "$OUT/$ASSET.sha256"
   step "Publishing the tested candidate"
-  gh release create "$TAG" "$OUT/$ASSET" "$OUT/$ASSET.sha256" --verify-tag --latest="$LATEST" \
+  gh release create "$TAG" "$OUT/$ASSET" "$OUT/$ASSET.sha256" "$OUT/appcast.xml" --verify-tag --latest="$LATEST" \
     --title "Toolbox $VERSION" --notes-file "$OUT/notes.md"
-  gh release download "$TAG" --pattern "$ASSET" --pattern "$ASSET.sha256" --dir "$WORK/published"
+  gh release download "$TAG" --pattern "$ASSET" --pattern "$ASSET.sha256" --pattern appcast.xml --dir "$WORK/published"
+  cmp "$OUT/appcast.xml" "$WORK/published/appcast.xml"
   cmp "$OUT/$ASSET.sha256" "$WORK/published/$ASSET.sha256"
   (cd "$WORK/published" && shasum -a 256 -c "$ASSET.sha256")
   if $LATEST; then
@@ -141,6 +142,7 @@ for binary in "$app" "$app"/Contents/Resources/{yt-dlp,ffmpeg,ffprobe}; do
 done
 [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION" ] ||
   fail "Packaged version differs from $TAG."
+cp "$app/Contents/Info.plist" "$WORK/Info.plist"
 hdiutil detach -quiet "$WORK/mount"
 rmdir "$WORK/mount"
 
@@ -151,6 +153,9 @@ mv "$WORK/src/dist/Toolbox.dmg" "$OUT/$ASSET"
 echo "$COMMIT" > "$OUT/commit"
 echo "$previous" > "$OUT/previous"
 (cd "$OUT" && shasum -a 256 "$ASSET" > "$ASSET.sha256")
+step "Signing and verifying the update and its release notes"
+"$ROOT/.github/scripts/release-notes.sh" "$WORK/src/$NOTES_SWIFT" "$VERSION" "${previous#v}" |
+  python3 "$ROOT/.github/scripts/appcast.py" "$WORK/Info.plist" "$OUT/$ASSET" "$WORK/src/.build/artifacts/sparkle/Sparkle/bin"
 cat "$OUT/notes.md" "$OUT/$ASSET.sha256"
 digest="$(candidate_sha)"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then

@@ -13,6 +13,9 @@ on:
       sha256:
         description: SHA-256 of the tested disk image
         required: true
+      appcast:
+        description: SHA-256 of the signed update feed
+        required: true
       draft:
         description: Numeric GitHub draft release ID
         required: true
@@ -38,11 +41,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the draft, publish, and compare both public downloads
+      - name: Verify the draft, publish, and compare all public downloads
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           COMMIT: ${{ inputs.commit }}
           SHA256: ${{ inputs.sha256 }}
+          APPCAST: ${{ inputs.appcast }}
           DRAFT: ${{ inputs.draft }}
         run: python3 .github/scripts/release_bridge.py publish

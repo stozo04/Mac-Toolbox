@@ -39,6 +39,7 @@ export RUNNER_TEMP="$work" GITHUB_ACTIONS=true GITHUB_REF=refs/heads/main GH_TOK
 unset GH_REPO
 asset=Toolbox-1.2.3-macOS-Apple-Silicon.dmg
 echo fixture > "candidate/$asset"
+echo feed > candidate/appcast.xml
 echo v1.2.2 > candidate/previous
 echo notes > candidate/notes.md
 echo revision > candidate/commit
@@ -73,18 +74,18 @@ case "$1 $2" in
   'release create')
     touch created
     [[ "$*" == *--verify-tag* && "$*" == *--latest=true* ]]
-    cp "$4" "$5" . ;;
+    cp "$4" "$5" "$6" . ;;
   'release download')
     dir="${!#}"
     mkdir "$dir"
-    cp ./*.dmg ./*.sha256 "$dir/"
+    cp ./*.dmg ./*.sha256 appcast.xml "$dir/"
     if [ -n "${CORRUPT:-}" ]; then echo changed >> "$dir/"*.dmg; fi ;;
   *) exit 2 ;;
 esac
 STUB
 chmod +x bin/*
 export PATH="$work/bin:$PATH"
-CANDIDATE_SHA="$(cd candidate && shasum -a 256 "$asset" "$asset.sha256" notes.md commit previous | shasum -a 256 | cut -d' ' -f1)"
+CANDIDATE_SHA="$(cd candidate && shasum -a 256 "$asset" "$asset.sha256" appcast.xml notes.md commit previous | shasum -a 256 | cut -d' ' -f1)"
 export CANDIDATE_SHA
 publish=(scripts/release.sh v1.2.3 --promote)
 reject scripts/release.sh v1.2.3 --yes
@@ -92,6 +93,9 @@ GITHUB_REF=refs/heads/other reject "${publish[@]}"
 GH_TOKEN='' reject "${publish[@]}"
 DRAFT=true reject "${publish[@]}"
 REVISION=moved reject "${publish[@]}"
+echo altered > candidate/appcast.xml
+reject "${publish[@]}"
+echo feed > candidate/appcast.xml
 echo altered > "candidate/$asset"
 reject "${publish[@]}"
 echo fixture > "candidate/$asset"

@@ -121,8 +121,9 @@ def stage():
             subprocess.run(["scripts/release.sh", tag, "--dry-run"], check=True,
                            stdout=stream, stderr=subprocess.STDOUT)
     image = asset(tag)
-    manifest = "".join(f"{digest(out / name)}  {name}\n" for name in
-                       (image, image + ".sha256", "notes.md", "commit", "previous"))
+    files = (image, image + ".sha256", "appcast.xml", "notes.md", "commit", "previous")
+    hashes = {name: digest(out / name) for name in files}
+    manifest = "".join(f"{sha}  {name}\n" for name, sha in hashes.items())
     receipt = hashlib.sha256(manifest.encode()).hexdigest()
     require(log.read_text(errors="replace").endswith(f"Candidate {receipt} in {out}\n"),
             f"Build incomplete or changed. Inspect {log}")
@@ -133,14 +134,13 @@ def stage():
     current = releases()
     require(next_tag(current, refs) == tag and latest(current) == (out / "previous").read_text().strip(),
             "Release history changed")
-    sha = digest(out / image)
-    run("gh", "release", "create", tag, str(out / image), str(out / (image + ".sha256")),
+    run("gh", "release", "create", tag, str(out / image), str(out / (image + ".sha256")), str(out / "appcast.xml"),
         "--draft", "--verify-tag", "--target", commit, "--title", "Toolbox " + tag[1:],
         "--notes-file", str(out / "notes.md"))
     drafts = [r for r in api("releases?per_page=100") if r["tag_name"] == tag and r["draft"]]
     require(len(drafts) == 1, "Cannot identify the new draft")
     draft = drafts[0]["id"]
-    handoff = dict(tag=tag, commit=commit, sha256=sha, draft=str(draft))
+    handoff = dict(tag=tag, commit=commit, sha256=hashes[image], appcast=hashes["appcast.xml"], draft=str(draft))
     staging = pending.with_suffix(".tmp")
     staging.write_text(json.dumps(handoff))
     staging.replace(pending)
@@ -155,7 +155,8 @@ def digest(path):
         return result.hexdigest()
 
 
-def verify_files(folder, image, sha):
+def verify_files(folder, image, sha, appcast):
+    require(digest(folder / "appcast.xml") == appcast, "Update feed differs from the Mac build")
     require(digest(folder / image) == sha and
             (folder / (image + ".sha256")).read_bytes() == f"{sha}  {image}\n".encode(),
             "Download or checksum differs from the Mac build")
@@ -168,11 +169,11 @@ def snapshot(record):
     return tuple(record[key] for key in fields), assets
 
 
-def publish(tag, commit, sha, draft):
+def publish(tag, commit, sha, appcast, draft):
     require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_REF") == "refs/heads/main" and
             os.environ.get("GITHUB_REPOSITORY") == REPO and
             os.environ.get("GITHUB_ACTOR_ID") == str(OWNER_ID), "Publish only from the owner on main")
-    require(re.fullmatch("[0-9a-f]{64}", sha) and draft.isdecimal(), "Invalid handoff")
+    require(all(re.fullmatch("[0-9a-f]{64}", value) for value in (sha, appcast)) and draft.isdecimal(), "Invalid handoff")
     check_tag(tag, commit)
     previous = latest(releases())
     require(version(tag) > version(previous), "A newer or equal release already exists")
@@ -183,7 +184,7 @@ def publish(tag, commit, sha, draft):
             all(a["uploader"]["id"] == OWNER_ID for a in record["assets"]), "Unexpected uploader")
     require(record["draft"] and not record["prerelease"] and record["tag_name"] == tag
             and record["target_commitish"] == commit and record["name"] == "Toolbox " + tag[1:]
-            and sorted(a["name"] for a in record["assets"]) == [image, image + ".sha256"],
+            and sorted(a["name"] for a in record["assets"]) == [image, image + ".sha256", "appcast.xml"],
             "Unexpected draft")
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -195,13 +196,13 @@ def publish(tag, commit, sha, draft):
             with (folder / item["name"]).open("xb") as stream:
                 subprocess.run(["gh", "api", f"repos/{REPO}/releases/assets/{item['id']}",
                                 "-H", "Accept: application/octet-stream"], stdout=stream, check=True)
-        verify_files(folder, image, sha)
+        verify_files(folder, image, sha, appcast)
         require(snapshot(api(endpoint)) == snapshot(record), "Draft changed during verification")
         require(api(f"git/ref/tags/{tag}")["object"]["sha"] == commit, "Tag moved during verification")
         result = api(endpoint, "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
         public = folder / "public"
         run("gh", "release", "download", tag, "--dir", str(public))
-        verify_files(public, image, sha)
+        verify_files(public, image, sha, appcast)
         require(api("releases/latest")["id"] == int(draft), "GitHub Latest differs")
         print(result["html_url"], sha)
 
@@ -211,6 +212,6 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["stage"]:
         stage()
     elif sys.argv[1:] == ["publish"]:
-        publish(*(os.environ[k] for k in ("TAG", "COMMIT", "SHA256", "DRAFT")))
+        publish(*(os.environ[k] for k in ("TAG", "COMMIT", "SHA256", "APPCAST", "DRAFT")))
     else:
         raise SystemExit("Expected stage or publish")
