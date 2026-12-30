@@ -42,10 +42,12 @@ final class MainWindowReopener: NSObject, NSApplicationDelegate {
     var quitPreparation = QuitPreparation.shared
 
     private let quitEventForwarder = QuitEventForwarder()
+    let updates = AppUpdates()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppQuit.checkInstalled(NSApplication.shared)
         quitEventForwarder.install()
+        updates.checkAtLaunch()
     }
 
     func mainWindowAppeared(opener: @escaping () -> Void) {

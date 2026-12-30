@@ -71,6 +71,10 @@ cp "$ROOT/scripts/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/Licenses/"
 
 scripts/build-meeting-speech.sh "$APP/Contents"
+sparkle="$ROOT/.build/artifacts/sparkle/Sparkle"
+framework="$APP/Contents/Frameworks/Sparkle.framework"
+ditto "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$framework"
+cp "$sparkle/LICENSE" "$APP/Contents/Resources/Licenses/Sparkle.txt"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -85,6 +89,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>SUFeedURL</key><string>https://github.com/stozo04/Mac-Toolbox/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>6XmikDMfsApfUA34McLlyz4DPEzrPL7vvyusdC3pkWM=</string>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
+  <key>SURequireFeedBundleIdentifier</key><true/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SUAllowsKeyRotationBeforeExtraction</key><false/>
+  <key>SUEnableAutomaticChecks</key><false/>
+  <key>SUAllowsAutomaticUpdates</key><false/>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -95,6 +108,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+if [[ "$configuration" == debug ]]; then
+  plutil -remove SUFeedURL "$APP/Contents/Info.plist"
+fi
 
 echo "==> signing ($IDENTITY)"
 sign() { codesign --force --sign "$IDENTITY" --options runtime ${TIMESTAMP:+--timestamp} "$@"; }
@@ -103,7 +119,23 @@ sign --entitlements "$ROOT/scripts/helpers.entitlements" "$APP/Contents/Resource
 sign "$APP/Contents/Resources/ffmpeg"
 sign "$APP/Contents/Resources/ffprobe"
 for lib in "$APP"/Contents/Frameworks/*.dylib; do sign "$lib"; done
-sign --entitlements "$ROOT/scripts/app.entitlements" "$APP"
+for service in "$framework"/Versions/Current/XPCServices/*.xpc; do sign --preserve-metadata=entitlements "$service"; done
+sign "$framework/Versions/Current/Autoupdate"
+sign "$framework/Versions/Current/Updater.app"
+sign "$framework"
+signature="$(codesign --display --verbose=2 "$framework" 2>&1)"
+exception='com\.apple\.security\.cs\.disable-library-validation'
+if grep -qx 'TeamIdentifier=not set' <<< "$signature"; then
+  (
+    entitlements="$(mktemp)"
+    trap 'rm -f "$entitlements"' EXIT
+    plutil -insert "$exception" -bool YES -o "$entitlements" "$ROOT/scripts/app.entitlements"
+    sign --entitlements "$entitlements" "$APP"
+  )
+  codesign --display --entitlements - --xml "$APP" | plutil -extract "$exception" raw - | grep -x true > /dev/null
+else
+  sign --entitlements "$ROOT/scripts/app.entitlements" "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 # A usage description alone won't let a hardened app request Calendar access.
 # Check the actual signature in both the local preview and the packaged app.

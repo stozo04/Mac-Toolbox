@@ -3,6 +3,11 @@
 Toolbox ships these programs inside the app (Contents/Resources) and runs them as separate processes, and compiles the
 libraries further down into the app itself.
 
+## Sparkle
+
+Toolbox uses [Sparkle](https://github.com/sparkle-project/Sparkle) for app updates.
+See `Contents/Resources/Licenses/Sparkle.txt` in Toolbox.app for its license and bundled notices.
+
 ## yt-dlp
 Public domain (The Unlicense). https://github.com/yt-dlp/yt-dlp
 The standalone macOS build bundles Python (PSF License) and other libraries; see the yt-dlp

@@ -4,6 +4,9 @@ import PackageDescription
 let package = Package(
     name: "Toolbox",
     platforms: [.macOS(.v14)],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2"),
+    ],
     targets: [
         // libwebp's encoder, vendored so Toolbox can save WebP (ImageIO reads it but cannot write it).
         .target(name: "CWebP", path: "Sources/CWebP",
@@ -20,7 +23,8 @@ let package = Package(
         .target(name: "VaultSearch", dependencies: ["CLlama"], path: "Sources/VaultSearch",
                 exclude: ["LICENSE-DigUp"],
                 linkerSettings: [.unsafeFlags(["-L\(Context.packageDirectory)/Vendor/llama/lib"])]),
-        .executableTarget(name: "Toolbox", dependencies: ["CWebP", "VaultSearch"], path: "Sources/Toolbox"),
+        .executableTarget(name: "Toolbox", dependencies: ["CWebP", "VaultSearch", "Sparkle"], path: "Sources/Toolbox",
+                          linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
         .testTarget(name: "ToolboxTests", dependencies: ["Toolbox", "VaultSearch"], path: "Tests/ToolboxTests", exclude: ["Fixtures"]),
     ]
 )
