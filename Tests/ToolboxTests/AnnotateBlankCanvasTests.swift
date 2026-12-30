@@ -186,6 +186,31 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertEqual(model.selected, moved)
     }
 
+    @MainActor func testSnappingAcrossAOnePointGapKeepsTheConnectorWhenShapesMoveApart() throws {
+        let drawing = Drawing()
+        let model = drawing.model
+        try drawing.drag(90, 120, to: 229, 200)
+        let first = try XCTUnwrap(model.selected)
+        model.setTool(.ellipse)
+        try drawing.drag(230, 120, to: 370, 200)
+        let second = try XCTUnwrap(model.selected)
+        model.setTool(.arrow)
+        try drawing.drag(160, 160, to: 300, 160)
+        let arrow = try XCTUnwrap(model.selected)
+        XCTAssertEqual(arrow.startShape, first.id)
+        XCTAssertEqual(arrow.endShape, second.id)
+        XCTAssertEqual(arrow.end.x - arrow.start.x, 1, accuracy: 0.01)
+        model.setTool(.select)
+        try drawing.drag(300, 160, to: 500, 160)
+        let moved = try XCTUnwrap(model.annotations.last)
+        XCTAssertEqual(moved.id, arrow.id)
+        XCTAssertEqual(moved.end.x - moved.start.x, 201, accuracy: 0.01)
+        model.undo()
+        XCTAssertEqual(model.annotations.last, arrow)
+        model.undo()
+        XCTAssertEqual(model.annotations, [first, second])
+    }
+
     @MainActor func testEditingAndRemovingALabelKeepsTheShapeAndFreeTextSeparate() throws {
         let drawing = Drawing()
         let model = drawing.model
@@ -466,6 +491,24 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertNil(model.notice)
     }
 
+    func testOpenChecksEachEmbeddedPictureAgainstTheRemainingPixels() throws {
+        let folder = try scratchFolder()
+        let image = try picture()
+        var first = mark(.image, 0, 0, 16, 8)
+        first.picture = try CanvasPicture(image)
+        var second = first
+        second.id = UUID()
+        let url = try CanvasFile(showsGrid: true, marks: [first, second]).save(name: "Images", into: folder)
+        let pixels = image.width * image.height
+        // Small limits exercise the PNG preflight without having to allocate a huge bitmap.
+        for limit in [pixels - 1, pixels * 2 - 1] {
+            XCTAssertThrowsError(try CanvasFile.read(url, pixelLimit: limit)) { error in
+                XCTAssertEqual(error as? CanvasFile.Problem, .tooLarge)
+            }
+        }
+        XCTAssertEqual(try CanvasFile.read(url, pixelLimit: pixels * 2).marks.count, 2)
+    }
+
     @MainActor func testExcessPictureIsRejectedBeforeDuplicatePasteOrDropCanBreakSave() async throws {
         // Repeating the same picture reaches the decoded pixel cap without allocating 128 million pixels.
         let context = try XCTUnwrap(CGContext(data: nil, width: 1_600, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
@@ -521,6 +564,21 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertEqual(try CanvasFile.read(folder.appendingPathComponent("Plan 3.toolboxcanvas")).marks, [original])
     }
 
+    func testCenteredLabelsUseDarkInkOnBrightFillAndWhiteOnDarkFill() {
+        var box = mark(.rectangle, -40, -20, 80, 40)
+        box.style.filled = true
+        XCTAssertEqual(box.labelColor, .white)
+        box.style.color = .green
+        XCTAssertEqual(box.labelColor, .black)
+        box.style.filled = false
+        box.style.color = .black
+        XCTAssertEqual(box.labelColor, .black)
+    }
+}
+
+// MARK: - Window sessions and quit
+
+extension AnnotateBlankCanvasTests {
     @MainActor func testReturnOnlyEditsTheShapeInTheTargetWindowEvenWithTheSameMarkID() throws {
         let first = Drawing()
         let second = Drawing()
@@ -558,6 +616,14 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         other.closing(window)
         XCTAssertEqual(other.model.annotations, [circle])
         other.closing(secondWindow)
+
+        // A window opened on another page may inherit the drawing and close without ever mounting the editor.
+        let intermediate = AnnotateWindowSession()
+        let reader = AnnotateWindow.Reader()
+        reader.focus = intermediate.model.focusMode
+        secondWindow.contentView = reader
+        XCTAssertTrue(intermediate.model.focusMode.window === secondWindow)
+        intermediate.closing(secondWindow)
         let recent = AnnotateWindowSession()
         XCTAssertEqual(recent.model.annotations, [circle])
         XCTAssertTrue(recent.model.showsPreview)
@@ -566,6 +632,38 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertFalse(reopened.model.showsPreview)
         XCTAssertTrue(reopened.model.canUndo)
         XCTAssertFalse(AnnotateWindowSession().model.hasDocument)
+    }
+
+    private final class TransitionWindow: NSWindow {
+        var toggleCount = 0
+        override func toggleFullScreen(_ sender: Any?) { toggleCount += 1 }
+    }
+
+    @MainActor func testEarlyEscapeLeavesNativeFullScreenAfterEntryFinishesInTheRightWindow() async throws {
+        let window = TransitionWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        let other = TransitionWindow(contentRect: window.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let focus = CanvasFocus()
+        focus.window = window
+        focus.toggle()
+        XCTAssertTrue(focus.isActive)
+        focus.exit()
+        XCTAssertFalse(focus.isActive)
+        XCTAssertEqual(window.toggleCount, 1)
+        focus.windowEntered(Notification(name: NSWindow.didEnterFullScreenNotification, object: other))
+        XCTAssertEqual(window.toggleCount, 1)
+        let entered = Notification(name: NSWindow.didEnterFullScreenNotification, object: window)
+        focus.windowEntered(entered)
+        focus.windowEntered(entered)
+        XCTAssertEqual(window.toggleCount, 1, "AppKit ignores an exit inside the didEnter notification")
+        try await waitUntil("the pending exit ran outside the enter notification") { window.toggleCount == 2 }
+        focus.windowExited(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
+        focus.toggle()
+        XCTAssertTrue(focus.isActive)
+        focus.detach()
+        focus.windowEntered(entered)
+        XCTAssertFalse(focus.isActive)
+        XCTAssertEqual(window.toggleCount, 3)
+        XCTAssertEqual(other.toggleCount, 0)
     }
 
     @MainActor func testQuitWaitsForEveryPendingCanvasSaveAndRefusesIfAnyFailed() async throws {
@@ -584,16 +682,5 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         XCTAssertFalse(first)
         XCTAssertTrue(second)
         XCTAssertEqual(quit.terminateReply { _ in }, .terminateNow)
-    }
-
-    func testCenteredLabelsUseDarkInkOnBrightFillAndWhiteOnDarkFill() {
-        var box = mark(.rectangle, -40, -20, 80, 40)
-        box.style.filled = true
-        XCTAssertEqual(box.labelColor, .white)
-        box.style.color = .green
-        XCTAssertEqual(box.labelColor, .black)
-        box.style.filled = false
-        box.style.color = .black
-        XCTAssertEqual(box.labelColor, .black)
     }
 }

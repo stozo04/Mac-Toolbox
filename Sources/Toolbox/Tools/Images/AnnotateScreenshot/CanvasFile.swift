@@ -11,7 +11,7 @@ struct CanvasPicture: Codable, Equatable {
     fileprivate let png: Data
 
     init(_ image: CGImage) throws {
-        try CanvasFile.checkPixels(image)
+        try CanvasFile.PictureBudget().include(width: image.width, height: image.height, bytes: 0)
         self.image = image
         png = try AnnotateScreenshot.encode(image, as: .png, quality: 1)
     }
@@ -23,8 +23,16 @@ struct CanvasPicture: Codable, Equatable {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
               CGImageSourceGetStatus(source) == .statusComplete,
-              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int
         else { throw CanvasFile.Problem.invalid }
+
+        // Check the header against the whole document's remaining budget before creating a bitmap.
+        let budget = decoder.userInfo[CanvasFile.PictureBudget.key] as? CanvasFile.PictureBudget ?? CanvasFile.PictureBudget()
+        try budget.include(width: width, height: height, bytes: data.count)
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
+              image.width == width, image.height == height else { throw CanvasFile.Problem.invalid }
         self.image = image
         png = data
     }
@@ -76,25 +84,34 @@ struct CanvasFile: Codable {
         self.marks = marks
     }
 
-    fileprivate static func checkPixels(_ image: CGImage, remaining: Int = maxPixels) throws {
-        guard image.height > 0, image.width <= remaining / image.height else { throw Problem.tooLarge }
+    /// One budget per file, shared by all the pictures decoded from it.
+    fileprivate final class PictureBudget {
+        static let key = CodingUserInfoKey(rawValue: "canvasPictureBudget")!
+        private var pixels: Int
+        private var bytes = maxBytes
+
+        init(pixelLimit: Int = maxPixels) { pixels = min(pixelLimit, maxPixels) }
+
+        func include(width: Int, height: Int, bytes count: Int) throws {
+            guard width > 0, height > 0 else { throw Problem.invalid }
+            guard width <= pixels / height, count <= bytes else { throw Problem.tooLarge }
+            pixels -= width * height
+            bytes -= count
+        }
+
+        func include(_ picture: CanvasPicture) throws {
+            try include(width: picture.image.width, height: picture.image.height, bytes: picture.png.count)
+        }
     }
 
     /// Check the original pixels, even if a picture has been resized on the canvas. Apply the
     /// same limits to drops, pastes and duplicates as to documents we reopen.
     static func validatePictures(in marks: [Annotation], adding extra: CanvasPicture? = nil) throws {
-        var pixels = maxPixels
-        var bytes = maxBytes
-        func include(_ picture: CanvasPicture) throws {
-            try checkPixels(picture.image, remaining: pixels)
-            guard picture.png.count <= bytes else { throw Problem.tooLarge }
-            pixels -= picture.image.width * picture.image.height
-            bytes -= picture.png.count
-        }
+        let budget = PictureBudget()
         for mark in marks {
-            if let picture = mark.picture { try include(picture) }
+            if let picture = mark.picture { try budget.include(picture) }
         }
-        if let extra { try include(extra) }
+        if let extra { try budget.include(extra) }
     }
 
     /// Validate both directions so a saved document can always be opened by this version.
@@ -122,13 +139,22 @@ struct CanvasFile: Codable {
         point.x.isFinite && point.y.isFinite && abs(point.x) < 1e12 && abs(point.y) < 1e12
     }
 
-    static func read(_ url: URL) throws -> Self {
+    static func read(_ url: URL, pixelLimit: Int = maxPixels) throws -> Self {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard info.isRegularFile == true else { throw Problem.invalid }
         guard let size = info.fileSize, size <= maxBytes else { throw Problem.tooLarge }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        // Do not surface raw decoding errors, which may include private document text.
-        guard var file = try? PropertyListDecoder().decode(Self.self, from: data) else { throw Problem.invalid }
+        let decoder = PropertyListDecoder()
+        decoder.userInfo[PictureBudget.key] = PictureBudget(pixelLimit: pixelLimit)
+        var file: Self
+        do {
+            file = try decoder.decode(Self.self, from: data)
+        } catch let problem as Problem {
+            throw problem
+        } catch {
+            // Do not surface raw decoding errors, which may include private document text.
+            throw Problem.invalid
+        }
         try file.validate()
         CanvasConnections.refresh(in: &file.marks)
         return file

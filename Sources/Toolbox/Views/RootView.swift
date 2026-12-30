@@ -43,6 +43,10 @@ struct RootView: View {
             }
         }
         .environment(annotation.model)
+        // A window can inherit a closed drawing even if it never visits Annotate Screenshot.
+        .background(AnnotateWindow(focus: annotation.model.focusMode))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification), perform: annotation.model.focusMode.windowEntered)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification), perform: annotation.model.focusMode.windowExited)
         .tint(Theme.selection)
         .background(Theme.background)
         .onAppear {

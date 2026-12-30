@@ -513,6 +513,8 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
             if model.editingID == nil { model.endEdit() }
         }
         guard case .create(let id, let tool, _)? = finished, let a = model.annotations.first(where: { $0.id == id }) else { return }
+        // A connector has already passed the drag threshold. Snapping can leave no gap between its two shapes.
+        if a.startShape != nil, a.endShape != nil { return }
         // A box or line too small to be on purpose is a stray click.
         let size = hypot(a.end.x - a.start.x, a.end.y - a.start.y) * placement.scale
         if size < 3 || (tool.isBox && (a.box.width * placement.scale < 3 || a.box.height * placement.scale < 3)) {

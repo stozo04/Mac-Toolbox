@@ -11,7 +11,6 @@ struct AnnotateScreenshotView: View {
         Group {
             if model.hasDocument { editor } else { empty }
         }
-        .background(AnnotateWindow(focus: model.focusMode))
         .onAppear {
             installKeys()
             clearSearchFocus()
@@ -24,8 +23,6 @@ struct AnnotateScreenshotView: View {
         .onChange(of: model.hasDocument) { _, _ in
             clearSearchFocus()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification), perform: model.focusMode.windowExited)
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification), perform: model.focusMode.windowExited)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             if let window = note.object as? NSWindow, window === model.focusMode.window { model.canvas?.spaceDown = false }
         }

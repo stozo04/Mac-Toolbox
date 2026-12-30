@@ -11,15 +11,15 @@ final class AnnotateWindowSession {
     lazy var model = Self.closed.popLast() ?? AnnotateScreenshotModel()
 
     func closing(_ window: NSWindow) {
-        guard window === model.focusMode.window, model.hasDocument else { return }
+        guard window === model.focusMode.window else { return }
+        model.focusMode.detach()
+        guard model.hasDocument else { return }
         model.commitEditing()
-        model.focusMode.window = nil
-        model.focusMode.exit()
         Self.closed.append(model)
     }
 }
 
-/// The empty state needs the window too, so Paste works before there's a drawing to host the editor.
+/// Bind the session to its window for the entire lifetime of the workspace.
 struct AnnotateWindow: NSViewRepresentable {
     let focus: CanvasFocus
 
@@ -48,28 +48,50 @@ final class CanvasFocus {
     @ObservationIgnored weak var window: NSWindow?
     private(set) var isActive = false
     var showsInspector = false
-    private var enteredFullScreen = false
+    private enum FullScreen { case idle, entering, entered, exiting }
+    private var fullScreen = FullScreen.idle
 
     func toggle() {
         if isActive { exit(); return }
-        guard let window else { return }
+        guard let window, fullScreen != .exiting else { return }
         isActive = true
         showsInspector = false
-        enteredFullScreen = !window.styleMask.contains(.fullScreen)
-        if enteredFullScreen { window.toggleFullScreen(nil) }
+        guard fullScreen == .idle, !window.styleMask.contains(.fullScreen) else { return }
+        fullScreen = .entering
+        window.toggleFullScreen(nil)
     }
 
     func exit() {
-        guard isActive else { return }
         isActive = false
-        if let window, enteredFullScreen, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
-        enteredFullScreen = false
+        guard fullScreen == .entered, let window else { return }
+        fullScreen = .exiting
+        window.toggleFullScreen(nil)
+    }
+
+    func windowEntered(_ notification: Notification) {
+        guard let sender = notification.object as? NSWindow, window === sender, fullScreen == .entering else { return }
+        // AppKit ignores a second toggle inside didEnter. Finish the transition on the next turn
+        // and honor an Escape or navigation that arrived while the window was still animating.
+        DispatchQueue.main.async { [weak self, weak sender] in
+            guard let self, let sender, window === sender, fullScreen == .entering else { return }
+            fullScreen = .entered
+            if !isActive { exit() }
+        }
     }
 
     func windowExited(_ notification: Notification) {
         guard let sender = notification.object as? NSWindow, window === sender else { return }
+        reset()
+    }
+
+    func detach() {
+        window = nil
+        reset()
+    }
+
+    private func reset() {
         isActive = false
-        enteredFullScreen = false
+        fullScreen = .idle
     }
 }
 
