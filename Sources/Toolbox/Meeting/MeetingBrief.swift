@@ -35,6 +35,7 @@ final class MeetingSourceReview {
     enum Choice: Hashable {
         case saved(MeetingExcerpt.Kind, String)
         case file(MeetingContext, String)
+        case document(MeetingFolderScan.Identity, String)
     }
 
     // A lazy row can outlive its group. Keep the reviewed text with the row, and
@@ -43,15 +44,19 @@ final class MeetingSourceReview {
         let id = UUID()
         let source: MeetingExcerpt
         var savedID: String?
-        var folder: MeetingContext?
+        var attachments = Set<MeetingFolderScan.Identity>()
+        var links = [MeetingContext: MeetingFolderScan.Identity]()
 
-        var choice: Choice? {
-            if let folder { return .file(folder.scopeKey, source.label) }
-            return savedID.map { .saved(source.kind, $0) }
+        var choices: Set<Choice> {
+            if let savedID { return [.saved(source.kind, savedID)] }
+            var keys = Set(links.keys.map { Choice.file($0.scopeKey, source.label) })
+            for parent in attachments.union(links.values) { keys.insert(.document(parent, source.label)) }
+            return keys
         }
 
         var label: String {
-            guard let folder, folder.kind == .interview else { return source.label }
+            let scope = links[.interview] != nil ? MeetingContext.interview : links.keys.first
+            guard let folder = scope, folder.kind == .interview else { return source.label }
             return folder.reviewName + " / " + source.label
         }
     }
@@ -77,10 +82,13 @@ final class MeetingSourceReview {
     var tooLarge: Bool { size > MeetingBrief.limit }
 
     func select(_ row: Row, _ include: Bool) {
-        guard visibleRows.contains(where: { $0.id == row.id }) else { return }
-        if include { excluded.remove(row.id) } else { excluded.insert(row.id) }
-        if let choice = row.choice {
-            if include { omitted.remove(choice) } else { omitted.insert(choice) }
+        guard let current = visibleRows.first(where: { $0.id == row.id }) else { return }
+        if include {
+            excluded.remove(current.id)
+            omitted.subtract(current.choices)
+        } else {
+            excluded.insert(current.id)
+            omitted.formUnion(current.choices)
         }
         measure()
     }
@@ -156,7 +164,7 @@ final class MeetingSourceReview {
     func open(_ selection: MeetingContext, facts: [MeetingFact], practice: [MeetingReference], history: [MeetingRecord]) {
         reset(for: selection)
         items = sources(facts: facts, practice: practice, history: history)
-        excluded = Set(items.filter { $0.choice.map(omitted.contains) == true }.map(\.id))
+        excluded = Set(items.filter { !omitted.isDisjoint(with: $0.choices) }.map(\.id))
         measure()
         guard projects.folder(for: selection) != nil else { return }
         scan(urls: nil, group: selection)
@@ -167,7 +175,7 @@ final class MeetingSourceReview {
         expanded = true
         if !includeExisting {
             excluded = Set(items.map(\.id))
-            omitted.formUnion(items.compactMap(\.choice))
+            omitted.formUnion(items.flatMap(\.choices))
             measure()
         }
         scan(urls: urls, group: group)
@@ -176,7 +184,8 @@ final class MeetingSourceReview {
     /// Changing a folder must not re-enable a manually excluded item or drop a one-off file.
     func changeFolder(_ url: URL?) {
         guard !reading, projects.set(url, for: group) else { return }
-        items.removeAll { $0.folder != nil }
+        items.removeAll { !$0.links.isEmpty && $0.attachments.isEmpty }
+        for index in items.indices where !items[index].links.isEmpty { items[index].links.removeAll() }
         companies = []
         excluded.formIntersection(items.map(\.id))
         warning = nil
@@ -184,6 +193,20 @@ final class MeetingSourceReview {
         if url != nil {
             expanded = true
             scan(urls: nil, group: group)
+        }
+    }
+
+    // Equal documents share a checkbox. An exclusion on any copy must
+    // follow every identity represented by that row across group changes.
+    private func merge(_ source: MeetingExcerpt, parent: MeetingFolderScan.Identity, folder: MeetingContext?) {
+        let index = items.firstIndex { $0.source == source } ?? items.endIndex
+        if index == items.endIndex { items.append(Row(source: source)) }
+        if let folder { items[index].links[folder] = parent }
+        else { items[index].attachments.insert(parent) }
+        let row = items[index]
+        if excluded.contains(row.id) || !omitted.isDisjoint(with: row.choices) {
+            excluded.insert(row.id)
+            omitted.formUnion(row.choices)
         }
     }
 
@@ -203,11 +226,9 @@ final class MeetingSourceReview {
                 guard !Task.isCancelled, let self, id == generation else { return }
                 reading = false
                 if urls == nil { companies = scan.companies }
-                for (index, item) in scan.items.enumerated() where !items.contains(where: { $0.source == item }) {
+                for (index, document) in scan.documents.enumerated() {
                     let scope = index < scan.sharedCount ? MeetingContext.interview : selection
-                    let row = Row(source: item, folder: urls == nil ? scope : nil)
-                    if let choice = row.choice, omitted.contains(choice) { excluded.insert(row.id) }
-                    items.append(row)
+                    merge(document.source, parent: document.parent, folder: urls == nil ? scope : nil)
                 }
                 measure()
                 var reasons = [String]()
@@ -218,7 +239,7 @@ final class MeetingSourceReview {
                 if !reasons.isEmpty { warning = "Skipped " + reasons.joined(separator: ", ") + "." }
                 let elapsed = MeetingMetrics.elapsed(start)
                 performance.record(.documents, elapsed, warnAbove: 1_500)
-                performance.metrics.event("Read selected meeting files", ["files": scan.items.count, "skipped": scan.skipped, "unreadable": scan.unreadable,
+                performance.metrics.event("Read selected meeting files", ["files": scan.documents.count, "skipped": scan.skipped, "unreadable": scan.unreadable,
                     "restricted": scan.restricted, "elapsed_ms": elapsed], stage: .documents, level: scan.unreadable > 0 || scan.restricted > 0 ? .warning : .info)
             } catch {
                 guard !Task.isCancelled, let self, id == generation else { return }

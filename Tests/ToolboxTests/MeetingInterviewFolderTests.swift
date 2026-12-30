@@ -271,4 +271,93 @@ final class MeetingInterviewFolderTests: MeetingCoachingTestCase {
         XCTAssertTrue(review.includePractice)
         XCTAssertTrue(review.visibleRows.isEmpty)
     }
+
+    func testAttachingThenLinkingPreservesTheExclusionAcrossCompanies() async throws {
+        let files = try meetingFiles()
+        let folder = files.root.appendingPathComponent("Interview", isDirectory: true)
+        let company = folder.appendingPathComponent("Acorn", isDirectory: true)
+        try MeetingFiles.create(company)
+        let file = folder.appendingPathComponent("Resume.md")
+        try "Private resume".write(to: file, atomically: true, encoding: .utf8)
+        try "Description".write(to: company.appendingPathComponent("Job.md"), atomically: true, encoding: .utf8)
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(.interview, facts: [], practice: [], history: [])
+        review.add([file])
+        try await waitUntil("attachment") { !review.reading }
+        review.changeFolder(folder)
+        try await waitUntil("shared files") { !review.reading }
+        XCTAssertEqual(review.items.count, 1)
+        review.select(try XCTUnwrap(review.items.first), false)
+        XCTAssertEqual(review.count, 0)
+        review.open(.init(.interview, "Acorn"), facts: [], practice: [], history: [])
+        try await waitUntil("Acorn files") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Description"])
+    }
+
+    func testCompanySwitchDuringFirstFolderScanCannotRestoreAnExcludedAttachment() async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(.interview, facts: [], practice: [], history: [])
+        review.add([folder.appendingPathComponent("Background.md")])
+        try await waitUntil("attachment") { !review.reading }
+        review.select(try XCTUnwrap(review.items.first), false)
+        review.changeFolder(folder)
+        XCTAssertTrue(review.reading)
+        review.open(first, facts: [], practice: [], history: [])
+        try await waitUntil("company files") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["First job description"])
+        XCTAssertFalse(try review.chosen.prefix().contains("Shared experience"))
+    }
+
+    func testLinkingAnExcludedAttachmentPreservesItsChoiceUntilAnExplicitOptIn() async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(.interview, facts: [], practice: [], history: [])
+        review.add([folder.appendingPathComponent("Background.md")])
+        try await waitUntil("attachment") { !review.reading }
+        let attached = try XCTUnwrap(review.items.first)
+        review.select(attached, false)
+        review.changeFolder(folder)
+        try await waitUntil("linked folder") { !review.reading }
+        XCTAssertEqual(review.items.count, 1)
+        XCTAssertEqual(review.count, 0)
+        review.changeFolder(nil)
+        XCTAssertEqual(review.items.first?.id, attached.id)
+        XCTAssertEqual(review.count, 0)
+        review.changeFolder(folder)
+        try await waitUntil("relinked") { !review.reading }
+        review.select(attached, true)
+        review.select(attached, false)
+        review.open(first, facts: [], practice: [], history: [])
+        try await waitUntil("company files") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["First job description"])
+        review.select(try XCTUnwrap(review.items.first), true)
+        review.open(second, facts: [], practice: [], history: [])
+        try await waitUntil("second company") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Shared experience", "Second job description"])
+    }
+
+    func testAnExcludedCompanyCopyCannotBeRestoredByAnIdenticalSharedRow() async throws {
+        let files = try meetingFiles()
+        let folder = try fixture(files)
+        let review = MeetingSourceReview(files, performance: MeetingPerformance())
+        review.projects.load()
+        review.open(first, facts: [], practice: [], history: [])
+        review.changeFolder(folder)
+        try await waitUntil("linked folder") { !review.reading }
+        review.select(try XCTUnwrap(review.items.last), false)
+        try "First job description".write(to: folder.appendingPathComponent("Background.md"), atomically: true, encoding: .utf8)
+        review.open(first, facts: [], practice: [], history: [])
+        try await waitUntil("duplicate copies") { !review.reading }
+        XCTAssertEqual(review.items.count, 1)
+        XCTAssertTrue(review.chosen.items.isEmpty)
+        review.open(second, facts: [], practice: [], history: [])
+        try await waitUntil("other company") { !review.reading }
+        XCTAssertEqual(review.chosen.items.map(\.text), ["Second job description"])
+    }
 }

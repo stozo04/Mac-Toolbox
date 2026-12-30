@@ -109,7 +109,10 @@ struct MeetingFolderScan: Sendable {
         let inode: UInt64
     }
 
-    private(set) var items = [MeetingExcerpt]()
+    // Retain the opened parent identity locally so an attachment can
+    // match a later linked scan, even if an intervening scan was cancelled.
+    private(set) var documents = [(source: MeetingExcerpt, parent: Identity)]()
+    var items: [MeetingExcerpt] { documents.map(\.source) }
     private(set) var companies = [MeetingContext]()
     private(set) var sharedCount = 0
     private(set) var skipped = 0
@@ -137,7 +140,7 @@ struct MeetingFolderScan: Sendable {
         var total = 0
         try result.readFiles(entries, directory: directory, total: &total)
         if let interview {
-            result.sharedCount = result.items.count
+            result.sharedCount = result.documents.count
             try result.readCompany(interview, entries: entries, directory: directory, reserved: reserved, total: &total)
         }
         return result
@@ -185,7 +188,7 @@ struct MeetingFolderScan: Sendable {
             if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
             guard ["txt", "md", "markdown", "pdf"].contains(type), !name.hasPrefix("."),
                   (try? url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == false else { skipped += 1; continue }
-            guard items.count < 200, total < 4_000_000 else { skipped += 1; continue }
+            guard documents.count < 200, total < 4_000_000 else { skipped += 1; continue }
             add(name, type: type, directory: directory, total: &total)
         }
     }
@@ -198,7 +201,7 @@ struct MeetingFolderScan: Sendable {
             let name = url.lastPathComponent
             let type = url.pathExtension.lowercased()
             guard url.isFileURL, !name.hasPrefix("."), ["md", "markdown", "txt", "pdf"].contains(type),
-                  result.items.count < 200, total < 4_000_000 else { result.skipped += 1; continue }
+                  result.documents.count < 200, total < 4_000_000 else { result.skipped += 1; continue }
             let directory = Darwin.open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard directory >= 0 else { result.unreadable += 1; continue }
             defer { Darwin.close(directory) }
@@ -213,7 +216,10 @@ struct MeetingFolderScan: Sendable {
             guard !text.isEmpty, text.utf8.count <= 500_000 else { unreadable += 1; return }
             guard !Self.sensitive(name: name, text: text) else { restricted += 1; return }
             total += text.utf8.count
-            items.append(.init(kind: .document, label: name, text: text))
+            var parent = stat()
+            guard fstat(directory, &parent) == 0 else { unreadable += 1; return }
+            let identity = Identity(device: UInt64(bitPattern: Int64(parent.st_dev)), inode: parent.st_ino)
+            documents.append((.init(kind: .document, label: name, text: text), identity))
         } catch {
             unreadable += 1
         }
