@@ -118,7 +118,7 @@ enum ToolCatalog {
              tagline: "Hide names, faces and private details in an image.",
              input: .redactImage),
         Tool(name: "Annotate Screenshot", category: .images, symbol: "pencil.and.outline",
-             tagline: "Add arrows, boxes, numbers and text to a screenshot.",
+             tagline: "Mark up a screenshot or draw on a blank canvas.",
              input: .annotateScreenshot),
     ]
 

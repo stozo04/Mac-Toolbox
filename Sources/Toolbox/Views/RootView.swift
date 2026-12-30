@@ -6,13 +6,15 @@ struct RootView: View {
     @Environment(MeetingModel.self) private var meeting
     @Environment(VaultModel.self) private var vault
 
-    private var focusedMeeting: Bool {
-        state.page == .meeting && state.search.isEmpty && meeting.tab == .current && meeting.focused
+    private var focusedWorkspace: Bool {
+        guard state.search.isEmpty else { return false }
+        if case .tool(let tool) = state.page, tool.input == .annotateScreenshot { return AnnotateScreenshotModel.shared.focusMode.isActive }
+        return state.page == .meeting && meeting.tab == .current && meeting.focused
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !focusedMeeting { TopBar() }
+            if !focusedWorkspace { TopBar() }
             Group {
                 if !state.search.isEmpty {
                     SearchResultsView()
@@ -24,13 +26,13 @@ struct RootView: View {
                     case .meeting: MeetingView()
                     case .vault: VaultView()
                     case .logs: LogsView()
-                    case .tool(let t): ToolView(tool: t).id(t.id)
+                    case .tool(let t): ToolView(tool: t, showHeader: !focusedWorkspace).id(t.id)
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Own row so it never covers a tool's buttons in the bottom-right corner.
-            if !focusedMeeting {
+            if !focusedWorkspace {
                 HStack {
                     MeetingIndicator()
                     Spacer()

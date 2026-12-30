@@ -644,7 +644,7 @@ final class AnnotateScreenshotTests: XCTestCase {
         let notAFolder = dir.appendingPathComponent("taken")
         try Data("a file where the folder should go".utf8).write(to: notAFolder)
         XCTAssertNil(m.dragFile(into: notAFolder))
-        XCTAssertEqual(m.notice, "The image could not be made ready to drag. Use Save or Copy instead.")
+        XCTAssertEqual(m.notice, "The image could not be made ready to drag. Use Export or Copy instead.")
 
         XCTAssertNotNil(m.dragFile(into: dir.appendingPathComponent("drag")))
         XCTAssertNil(m.notice, "a drag that works clears the old message")

@@ -5,29 +5,34 @@ import SwiftUI
 struct ToolView: View {
     @Environment(AppState.self) private var state
     let tool: Tool
+    var showHeader = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: tool.symbol).font(.title3)
-                    .frame(width: 40, height: 40)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(tool.category.rawValue) · \(tool.tagline)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    HStack {
-                        Text(tool.name).font(.system(size: 26, weight: .bold))
-                        Button { state.toggleFavorite(tool) } label: {
-                            Image(systemName: state.favorites.contains(tool.id) ? "star.fill" : "star")
-                                .foregroundStyle(state.favorites.contains(tool.id) ? .yellow : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
+            if showHeader { header }
             if !tool.isImplemented { NotImplementedBanner() }
             ToolWorkspace(tool: tool)
         }
-        .padding(16)
+        .padding(showHeader ? 16 : 10)
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: tool.symbol).font(.title3)
+                .frame(width: 40, height: 40)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(tool.category.rawValue) · \(tool.tagline)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack {
+                    Text(tool.name).font(.system(size: 26, weight: .bold))
+                    Button { state.toggleFavorite(tool) } label: {
+                        Image(systemName: state.favorites.contains(tool.id) ? "star.fill" : "star")
+                            .foregroundStyle(state.favorites.contains(tool.id) ? .yellow : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 }
 

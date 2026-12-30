@@ -13,4 +13,4 @@ Edit, convert and protect photos
 - [Remove Metadata](./Remove Metadata/README.md) - Strip location, camera and date info from photos.
 - [Color Picker](./Color Picker/README.md) - Pick any color on screen and copy it as HEX, RGB, HSL or code.
 - [Redact Image](./Redact Image/README.md) - Hide names, faces and private details in an image.
-- [Annotate Screenshot](./Annotate Screenshot/README.md) - Add arrows, boxes, numbers and text to a screenshot.
+- [Annotate Screenshot](./Annotate Screenshot/README.md) - Mark up a screenshot or draw on a blank canvas.

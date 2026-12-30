@@ -1,0 +1,88 @@
+import SwiftUI
+
+/// The drawing and camera stay in the same window. Leave native full screen on exit only if
+/// this control entered it, so an already full-screen Toolbox stays that way.
+@MainActor @Observable
+final class CanvasFocus {
+    @ObservationIgnored weak var window: NSWindow?
+    private(set) var isActive = false
+    var showsInspector = false
+    private var enteredFullScreen = false
+
+    func toggle() {
+        if isActive { exit(); return }
+        guard let window else { return }
+        isActive = true
+        showsInspector = false
+        enteredFullScreen = !window.styleMask.contains(.fullScreen)
+        if enteredFullScreen { window.toggleFullScreen(nil) }
+    }
+
+    func exit() {
+        guard isActive else { return }
+        isActive = false
+        if let window, enteredFullScreen, window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+        enteredFullScreen = false
+    }
+
+    func windowExited(_ notification: Notification) {
+        guard let sender = notification.object as? NSWindow, window === sender else { return }
+        isActive = false
+        enteredFullScreen = false
+    }
+}
+
+/// Navigation stays outside the drawing so even a corner of the viewport can be used for a mark.
+struct BlankCanvasControls: View {
+    @Bindable var canvas: CanvasSession
+    @Binding var showsPreview: Bool
+    let focus: CanvasFocus
+    let fit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Toggle("Dot grid", isOn: $canvas.viewport.showsGrid)
+                .toggleStyle(ToolboxSwitchStyle()).controlSize(.small)
+                .help("Show guide dots on the canvas. Exports always use plain white.")
+            Toggle("Preview", isOn: $showsPreview)
+                .toggleStyle(.checkbox).font(.callout).tint(Theme.selection)
+                .help("Show a movable preview of the entire drawing")
+            Spacer(minLength: 4)
+            ViewThatFits(in: .horizontal) {
+                Text("Space-drag to pan · Pinch to zoom").fixedSize()
+                Text("Space-drag to pan").fixedSize()
+                EmptyView()
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                Button { canvas.viewport.zoom(by: 0.8) } label: {
+                    Image(systemName: "minus").frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Zoom out").help("Zoom out (⌘−)")
+                .disabled(canvas.viewport.zoom <= 0.05)
+                Button { canvas.viewport.actualSize() } label: {
+                    Text(canvas.viewport.zoom < 0.01 ? "<1%" : "\(Int((canvas.viewport.zoom * 100).rounded()))%")
+                        .monospacedDigit().frame(minWidth: 44, minHeight: 24).contentShape(Rectangle())
+                }
+                .help("Actual size (⌘1)")
+                Button { canvas.viewport.zoom(by: 1.25) } label: {
+                    Image(systemName: "plus").frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Zoom in").help("Zoom in (⌘+)")
+                .disabled(canvas.viewport.zoom >= 8)
+            }
+            .buttonStyle(.plain).font(.callout)
+            .background(Theme.inset, in: RoundedRectangle(cornerRadius: 7))
+            Button(action: fit) { Label("Fit", systemImage: "viewfinder") }
+                .controlSize(.small).help("Fit the whole drawing in view (⌘0)")
+            Button(action: focus.toggle) {
+                Label(focus.isActive ? "Exit" : "Full Screen", systemImage: focus.isActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+            }
+            .fixedSize().controlSize(.small)
+            .help(focus.isActive ? "Return to Annotate Screenshot (Esc)" : "Focus on the canvas in full screen")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(Theme.card)
+    }
+}

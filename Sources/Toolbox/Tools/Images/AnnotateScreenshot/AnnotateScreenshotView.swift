@@ -3,11 +3,10 @@ import UniformTypeIdentifiers
 
 struct AnnotateScreenshotView: View {
     @State private var model = AnnotateScreenshotModel.shared
-    @State private var thumbnail: CGImage?
     @State private var monitor: Any?
     @State private var targeted = false
-    private enum OptionTabs { case effect, format }
-    @FocusState private var focusedTabs: OptionTabs?
+    @AppStorage("annotateCanvas.showPreview") private var showsPreview = true
+    @FocusState private var effectFocused: Bool
 
     var body: some View {
         Group {
@@ -17,10 +16,25 @@ struct AnnotateScreenshotView: View {
             installKeys()
             clearSearchFocus()
         }
+        .task(id: model.notice) {
+            guard model.notice != nil else { return }
+            try? await Task.sleep(for: .seconds(7))
+            if !Task.isCancelled { model.clearNotice() }
+        }
         .onChange(of: model.hasDocument) { _, _ in
             clearSearchFocus()
         }
-        .onDisappear(perform: removeKeys)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification), perform: model.focusMode.windowExited)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification), perform: model.focusMode.windowExited)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            model.canvas?.spaceDown = false
+        }
+        .onDisappear {
+            model.canvas?.spaceDown = false
+            model.commitEditing()
+            model.focusMode.exit()
+            removeKeys()
+        }
     }
 
     // MARK: Empty state
@@ -35,19 +49,21 @@ struct AnnotateScreenshotView: View {
                         .frame(width: 52, height: 52)
                         .background(Theme.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     VStack(spacing: 4) {
-                        Text("Paste, Upload, or Drag and Drop an image").font(.headline)
-                        Text("Press ⌘V to paste from clipboard · Supports PNG, JPG, JPEG, HEIC, WebP")
+                        Text("Start with an image or a blank canvas").font(.headline)
+                        Text("Drop an image or press ⌘V to paste · PNG, JPG, JPEG, HEIC, WebP")
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                     HStack(spacing: 8) {
                         Button { chooseFile() } label: { Label("Upload", systemImage: "tray.and.arrow.up") }
                             .buttonStyle(.borderedProminent)
                         Button { model.capture() } label: { Label("Capture Area", systemImage: "viewfinder") }
-                            .disabled(model.isCapturing)
+                        Button { model.startCanvas() } label: { Label("Blank Canvas", systemImage: "square.and.pencil") }
                     }
+                    .disabled(model.isCapturing)
+                    Button("Open Saved Canvas…") { chooseFile(canvasOnly: true) }
+                        .buttonStyle(.link).font(.callout).disabled(model.isCapturing)
                     if let notice = model.notice {
-                        Label(notice, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(.yellow).multilineTextAlignment(.center).frame(maxWidth: 340)
+                        StatusBanner(tone: .error, text: notice, dismiss: model.clearNotice) { }
                     }
                     Label("Processed on this Mac. Originals stay untouched.", systemImage: "lock.fill")
                         .font(.caption2).foregroundStyle(.secondary).padding(.top, 2)
@@ -72,7 +88,7 @@ struct AnnotateScreenshotView: View {
             Text("Pick one from the toolbar, or press its key.").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(Array(AnnotationTool.allCases.enumerated()), id: \.element) { index, tool in
+                    ForEach(Array(AnnotationTool.allCases.filter { $0.available(onCanvas: false) }.enumerated()), id: \.element) { index, tool in
                         if index > 0 { Divider() }
                         HStack(spacing: 10) {
                             AnnotationToolIcon(tool: tool).frame(width: 20).foregroundStyle(.secondary)
@@ -104,34 +120,59 @@ struct AnnotateScreenshotView: View {
                 toolbar
                 canvas
             }
-            inspector.frame(width: 240)
+            if !model.focusMode.isActive || model.focusMode.showsInspector {
+                inspector.frame(width: 240)
+            }
         }
-        .task(id: model.revision) { await renderThumbnail() }
-        .alert("Clear current image?", isPresented: $model.confirmClear) {
+        .quitClosableSheet(isPresented: $model.showExport) { AnnotateExportSheet(model: model) }
+        .alert(model.isCanvas ? "Clear this canvas?" : "Clear current image?", isPresented: $model.confirmClear) {
             Button("Cancel", role: .cancel) {}
-            Button("Clear Image") { model.close() }
-                .keyboardShortcut(.defaultAction)
+            if model.isCanvas {
+                Button("Clear Canvas", role: .destructive) { model.close() }
+            } else {
+                Button("Clear Image") { model.close() }.keyboardShortcut(.defaultAction)
+            }
         } message: {
-            Text("This removes the current screenshot and its annotations so you can start fresh. Unsaved changes will be lost.")
+            Text(model.isCanvas ? "Unsaved changes will be lost. Use Save Canvas to keep an editable copy."
+                 : "This removes the current screenshot and its annotations so you can start fresh. Unsaved changes will be lost.")
         }
     }
 
     private var toolbar: some View {
-        HStack(spacing: 2) {
-            ForEach(AnnotationTool.allCases) { tool in
+        ViewThatFits(in: .horizontal) {
+            toolbarButtons(compact: false)
+            toolbarButtons(compact: true)
+        }
+        .padding(6)
+        .cardBackground(corner: 16)
+    }
+
+    private func toolbarButtons(compact: Bool) -> some View {
+        HStack(spacing: compact ? 0 : 2) {
+            ForEach(AnnotationTool.allCases.filter { $0.available(onCanvas: model.isCanvas) }) { tool in
                 ToolIconButton(tool: tool, selected: model.tool == tool) { model.setTool(tool) }
-                if tool == .rectSelect || tool == .crop { toolbarDivider }
+                if tool == .rectSelect || tool == .crop || (model.isCanvas && (tool == .select || tool == .pen)) { toolbarDivider }
             }
             Spacer(minLength: 8)
             IconButton(symbol: "arrow.uturn.backward", help: "Undo (⌘Z) — Revert the last change", enabled: model.canUndo) { model.undo() }
             IconButton(symbol: "arrow.uturn.forward", help: "Redo (⇧⌘Z) — Reapply the last undone change", enabled: model.canRedo) { model.redo() }
             toolbarDivider
+            IconButton(symbol: "doc.badge.plus", help: "New / Clear (⌘N) — Return to the start of Annotate Screenshot") { model.requestClear() }
             IconButton(symbol: "trash", help: "Delete (⌫) — Delete the selected annotation or erase the selected region",
-                       enabled: model.selected != nil || model.hasPixelSelection) { model.deleteSelectionOrAnnotation() }
-            IconButton(symbol: "doc.badge.plus", help: "New / Clear (⌘N) — Remove the current image and return to the upload screen") { model.requestClear() }
+                       enabled: model.selected != nil || model.hasPixelSelection, role: .destructive) { model.deleteSelectionOrAnnotation() }
+            IconButton(symbol: "doc.on.doc", help: "Copy image to clipboard (⌘C)", enabled: model.canExport) { model.copy() }
+            Button { model.requestExport() } label: { Label("Export", systemImage: "square.and.arrow.up").fixedSize() }
+                .buttonStyle(.borderedProminent).tint(Theme.selectionFill)
+                .disabled(!model.canExport)
+                .help(model.isCanvas ? "Export the entire drawing (⇧⌘S)" : "Export the annotated image (⌘S)")
+            if model.focusMode.isActive {
+                toolbarDivider
+                IconButton(symbol: "sidebar.right", help: model.focusMode.showsInspector ? "Hide right panel" : "Show right panel", selected: model.focusMode.showsInspector) {
+                    model.focusMode.showsInspector.toggle()
+                }
+            }
         }
-        .padding(6)
-        .cardBackground(corner: 16)
+        .controlSize(compact ? .small : .regular)
     }
 
     private var toolbarDivider: some View {
@@ -139,10 +180,27 @@ struct AnnotateScreenshotView: View {
     }
 
     private var canvas: some View {
-        ZStack {
-            AnnotateCanvas(model: model, revision: model.revision)
-            if model.isCapturing {
-                ProgressView().controlSize(.small)
+        VStack(spacing: 0) {
+            AnnotateCanvas(model: model, revision: model.revision, viewport: model.canvas?.viewport)
+                .background {
+                    if let session = model.canvas {
+                        GeometryReader { proxy in
+                            Color.clear.onChange(of: proxy.size, initial: true) { _, size in session.resize(to: size, marks: model.annotations) }
+                        }
+                        .id(ObjectIdentifier(session))
+                    }
+                }
+                .overlay {
+                    if showsPreview, model.canExport, let session = model.canvas {
+                        AnnotatePreview(model: model).id(ObjectIdentifier(session))
+                    }
+                }
+                .overlay { if model.isCapturing { ProgressView().controlSize(.small) } }
+                .overlay(alignment: .top) {
+                    fileStatus.frame(maxWidth: 390).background(Theme.card, in: RoundedRectangle(cornerRadius: 10)).padding(12)
+                }
+            if let session = model.canvas {
+                BlankCanvasControls(canvas: session, showsPreview: $showsPreview, focus: model.focusMode, fit: model.fitCanvas)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,103 +211,139 @@ struct AnnotateScreenshotView: View {
 
     // MARK: Inspector
 
+    /// Keep the document actions visible while a long list of tool settings scrolls independently.
     private var inspector: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if model.tool == .crop {
-                    cropSection
-                } else if model.tool.isPixelSelect || model.hasPixelSelection {
-                    pixelSelectionSection
-                } else {
-                    styleSection
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView {
+                Group {
+                    if model.tool == .crop {
+                        cropSection
+                    } else if model.tool.isPixelSelect || model.hasPixelSelection {
+                        pixelSelectionSection
+                    } else {
+                        styleSection
+                    }
                 }
-                Divider()
-                imageSection
-                Divider()
-                exportSection
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 2)
             }
-            .padding(16)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicatorsFlash(trigger: focus)
+            .id(focus)
+            VStack(alignment: .leading, spacing: 10) {
+                Divider()
+                if model.isCanvas {
+                    canvasSection
+                } else {
+                    imageSection
+                    AnnotatePreview(model: model)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.bottom, 14)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardBackground(corner: 24)
     }
 
     /// What the controls apply to: the selected mark, or else the tool.
     private var focus: AnnotationTool { model.selected?.kind ?? model.tool }
 
+    private var styleTitle: String {
+        if let mark = model.selected { return mark.kind == .image ? "Selected Image" : "Selected \(mark.kind.label)" }
+        return focus == .select ? "Style" : focus.label
+    }
+
     private var styleSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(model.selected == nil ? focus == .select ? "Style" : focus.label : "Selected \(focus.label)").font(.headline)
+                Text(styleTitle).font(.headline)
                 Spacer()
             }
             if focus == .select {
-                Text("Click a mark to move it or change how it looks.").font(.caption).foregroundStyle(.secondary)
+                Text(model.isCanvas ? "Drag a mark to move it or empty space to pan. Drop or paste an image to add it." : "Click a mark to move it or change how it looks.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
-                if focus != .blur { colorControls }
+                if focus != .blur && focus != .image { colorControls }
                 VStack(spacing: 0) {
+                    if focus == .arrow {
+                        row("Direction") {
+                            Picker("Direction", selection: styleBinding(\.direction)) {
+                                ForEach(ArrowDirection.allCases, id: \.self) { direction in
+                                    Text(direction.rawValue).tag(direction)
+                                }
+                            }
+                            .pickerStyle(.menu).labelsHidden().fixedSize()
+                        }
+                    }
                     if [.arrow, .line, .rectangle, .ellipse, .pen, .step].contains(focus) {
                         sliderRow(focus == .step ? "Size" : "Width", value: styleBinding(\.width), range: 1...12, label: "\(Int(model.style.width))")
                     }
-                    if focus == .text {
+                    if focus == .text || (model.isCanvas && focus.supportsLabel && (model.editingID != nil || model.selected?.text.isEmpty == false)) {
                         sliderRow("Text size", value: styleBinding(\.textSize), range: 10...90, label: "\(Int(model.style.textSize))")
                     }
                     if focus == .blur {
                         row("Effect") {
                             ToolboxTabs(title: "Effect", selection: styleBinding(\.blurStyle), choices: BlurStyle.allCases) {
                                 Text($0.rawValue)
-                            }.focused($focusedTabs, equals: .effect).fixedSize()
+                            }.focused($effectFocused).fixedSize()
                         }
                         sliderRow("Amount", value: styleBinding(\.blurAmount), range: 1...8, label: "\(Int(model.style.blurAmount))")
                     }
-                    if focus == .rectangle || focus == .ellipse {
-                        row("Fill") { Toggle("", isOn: styleBinding(\.filled)).labelsHidden().toggleStyle(.switch).controlSize(.small) }
-                    }
-                    if ![.highlight, .blur].contains(focus) {
-                        row("Shadow") { Toggle("", isOn: styleBinding(\.shadow)).labelsHidden().toggleStyle(.switch).controlSize(.small) }
+                    if focus.supportsLabel {
+                        HStack {
+                            Toggle("Fill", isOn: styleBinding(\.filled))
+                            Spacer()
+                            Toggle("Shadow", isOn: styleBinding(\.shadow))
+                        }
+                        .toggleStyle(ToolboxSwitchStyle()).controlSize(.small).frame(height: 32)
+                    } else if ![.highlight, .blur].contains(focus) {
+                        row("Shadow") { Toggle("Shadow", isOn: styleBinding(\.shadow)).labelsHidden().toggleStyle(ToolboxSwitchStyle()).controlSize(.small) }
                     }
                 }
                 .padding(.horizontal, 10)
                 .background(Theme.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                if model.selected != nil { selectionActions }
                 if focus == .blur {
                     Text("Blur hides the screenshot underneath, never your other marks.").font(.caption2).foregroundStyle(.secondary)
                 }
                 if focus == .text {
-                    Text(model.editingID == nil ? "Click the picture to type. Press Return to finish." : "Press Return to finish, Shift-Return for a new line.")
+                    Text(model.editingID == nil ? "Click to type. Press Return to finish." : "Press Return to finish, Shift-Return for a new line.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 if focus == .step {
                     Text("Each click adds the next number.").font(.caption2).foregroundStyle(.secondary)
                 }
-                if focus.isLine || focus.isBox {
+                if focus == .image {
+                    Text("Drag a corner to resize proportionally, or a side to stretch.").font(.caption).foregroundStyle(.secondary)
+                } else if model.isCanvas && focus.supportsLabel {
+                    Text(model.editingID == nil ? "Double-click to label a shape. Shift-drag for a square or circle." : "Return finishes the label. Shift-Return adds a line.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if model.isCanvas && focus == .arrow {
+                    Text("Drag from one shape to another to connect them. Drag an end away to detach it.").font(.caption).foregroundStyle(.secondary)
+                } else if focus.isLine || focus.isBox {
                     Text("Hold Shift to keep it straight or square.").font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            if model.selected != nil { selectionActions }
         }
     }
 
     private var colorControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(AnnotationColor.palette, id: \.self) { swatch in
-                    Button { model.restyle { $0.color = swatch } } label: {
-                        Circle().fill(swatch.color)
-                            .overlay(Circle().strokeBorder(Theme.tint.opacity(0.25), lineWidth: 1))
-                            .frame(width: 20, height: 20)
-                            .padding(2)
-                            .overlay(Circle().strokeBorder(Theme.accent, lineWidth: model.style.color == swatch ? 2 : 0))
-                    }
-                    .buttonStyle(.plain)
-                    .help(swatch.paletteName)
+        HStack(spacing: 1) {
+            ForEach(AnnotationColor.palette, id: \.self) { swatch in
+                Button { model.restyle { $0.color = swatch } } label: {
+                    Circle().fill(swatch.color)
+                        .overlay(Circle().strokeBorder(Theme.tint.opacity(0.25), lineWidth: 1))
+                        .frame(width: 16, height: 16).padding(2)
+                        .overlay(Circle().strokeBorder(Theme.accent, lineWidth: model.style.color == swatch ? 2 : 0))
                 }
+                .buttonStyle(.plain)
+                .help(swatch.paletteName)
+                .accessibilityLabel(swatch.paletteName)
+                .accessibilityAddTraits(swatch == model.style.color ? .isSelected : [])
             }
-            HStack {
-                Text("Color").font(.callout)
-                Spacer()
-                ColorPicker("", selection: Binding(get: { model.style.color.color }, set: { c in model.restyle { $0.color = AnnotationColor(c) } }),
-                            supportsOpacity: false).labelsHidden()
-            }
+            Spacer(minLength: 1)
+            ColorPicker("Custom color", selection: Binding(get: { model.style.color.color }, set: { c in model.restyle { $0.color = AnnotationColor(c) } }),
+                        supportsOpacity: false).labelsHidden().controlSize(.small).help("Custom color")
         }
     }
 
@@ -258,7 +352,7 @@ struct AnnotateScreenshotView: View {
             IconButton(symbol: "plus.square.on.square", help: "Duplicate (⌘D)", bordered: true) { model.duplicateSelected() }
             IconButton(symbol: "square.3.layers.3d.top.filled", help: "Bring to Front", bordered: true) { model.bringToFront() }
             IconButton(symbol: "square.3.layers.3d.bottom.filled", help: "Send to Back", bordered: true) { model.sendToBack() }
-            IconButton(symbol: "trash", help: "Delete (⌫)", bordered: true) { model.deleteSelected() }
+            IconButton(symbol: "trash", help: "Delete (⌫)", bordered: true, role: .destructive) { model.deleteSelected() }
         }
     }
 
@@ -271,7 +365,7 @@ struct AnnotateScreenshotView: View {
                 HStack(spacing: 6) {
                     IconButton(symbol: "scissors", help: "Cut selection (⌘X) — Copy and fill area with white", bordered: true) { model.cutPixelSelection() }
                     IconButton(symbol: "doc.on.doc", help: "Copy selection (⌘C) — Copy selected pixels to clipboard", bordered: true) { model.copyPixelSelection() }
-                    IconButton(symbol: "trash", help: "Delete selection (⌫) — Erase selected area to white", bordered: true) { model.deletePixelSelection() }
+                    IconButton(symbol: "trash", help: "Delete selection (⌫) — Erase selected area to white", bordered: true, role: .destructive) { model.deletePixelSelection() }
                 }
                 Button("Done") { model.commitPixelSelection() }
                     .controlSize(.small)
@@ -306,7 +400,19 @@ struct AnnotateScreenshotView: View {
         }
     }
 
-    // MARK: Image and export
+    // MARK: Files
+
+    private var canvasSection: some View {
+        HStack {
+            Button("Open…") { chooseFile(canvasOnly: true) }
+                .help("Open an editable Toolbox canvas")
+            Button { model.saveCanvas() } label: {
+                Label("Save Canvas", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).tint(Theme.selectionFill)
+            .help("Save an editable copy in Downloads (⌘S)")
+        }
+    }
 
     private var imageSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -326,71 +432,29 @@ struct AnnotateScreenshotView: View {
             }
             .controlSize(.small)
             Text("Press ⌘V to paste another picture.").font(.caption2).foregroundStyle(.secondary)
-            if let notice = model.notice {
-                Label(notice, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.yellow)
-            }
         }
     }
 
-    private var exportSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Export").font(.headline)
-            HStack {
-                Text("Format").font(.callout)
-                Spacer()
-                ToolboxTabs(title: "Format", selection: $model.format, choices: AnnotateFormat.allCases) {
-                    Text($0.rawValue)
-                }.focused($focusedTabs, equals: .format).fixedSize()
+    @ViewBuilder private var fileStatus: some View {
+        if let notice = model.notice {
+            StatusBanner(tone: .error, text: notice, dismiss: model.clearNotice) { }
+        } else if model.copied {
+            StatusBanner(tone: .success, text: "Copied to clipboard") { }
+        } else if let url = model.savedURL {
+            StatusBanner(tone: .success, text: url.pathExtension == CanvasFile.ext ? "Canvas saved to Downloads" : "Image exported to Downloads", dismiss: model.clearSaved) {
+                RevealButton { model.reveal(url) }
             }
-            if model.format == .jpeg {
-                HStack(spacing: 6) {
-                    Text("Quality").font(.callout)
-                    Spacer()
-                    Slider(value: $model.jpegQuality, in: 0.5...1).frame(width: 90)
-                    Text("\(Int(model.jpegQuality * 100))%").font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
-                }
+            .task(id: url) {
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { model.clearSaved() }
             }
-            HStack {
-                Button { model.copy() } label: {
-                    Label(model.copied ? "Copied" : "Copy", systemImage: model.copied ? "checkmark" : "doc.on.doc").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .help("Copy the full-size image (⌘C)")
-                Button { model.save() } label: { Label("Save", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity) }
-                    .help("Save a new \(model.format.rawValue) in Downloads (⌘S)")
-            }
-            if let url = model.savedURL {
-                HStack(spacing: 6) {
-                    Label("Saved to Downloads", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
-                    Spacer()
-                    RevealButton { model.reveal(url) }
-                }
-            }
-            thumbnailView
-        }
-    }
-
-    private var thumbnailView: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.inset)
-                if let thumbnail {
-                    Image(decorative: thumbnail, scale: 1).resizable().scaledToFit().padding(6)
-                        .onDrag { dragProvider() }
-                        .help("Drag into a chat or an email")
-                } else {
-                    ProgressView().controlSize(.small)
-                }
-            }
-            .frame(height: 110)
-            Label("Drag this into any app", systemImage: "hand.draw").font(.caption2).foregroundStyle(.secondary)
         }
     }
 
     // MARK: Pieces
 
     private func row<Content: View>(_ title: String, @ViewBuilder _ control: () -> Content) -> some View {
-        HStack { Text(title).font(.callout).fixedSize(); Spacer(minLength: 4); control() }.frame(height: 38)
+        HStack { Text(title).font(.callout).fixedSize(); Spacer(minLength: 4); control() }.frame(height: 32)
     }
 
     private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, label: String) -> some View {
@@ -400,7 +464,7 @@ struct AnnotateScreenshotView: View {
             Slider(value: value, in: range, step: 1).frame(width: 84)
             Text(label).font(.caption).foregroundStyle(.secondary).monospacedDigit().frame(width: 24, alignment: .trailing)
         }
-        .frame(height: 38)
+        .frame(height: 32)
     }
 
     private func styleBinding<Value>(_ keyPath: WritableKeyPath<AnnotationStyle, Value>) -> Binding<Value> {
@@ -409,31 +473,15 @@ struct AnnotateScreenshotView: View {
 
     // MARK: Actions
 
-    private func chooseFile() {
+    private func chooseFile(canvasOnly: Bool = false) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = AnnotateScreenshot.supportedContentTypes
+        panel.allowedContentTypes = canvasOnly ? CanvasFile.types : AnnotateScreenshot.supportedContentTypes
+        if canvasOnly {
+            panel.title = "Open Canvas"
+            panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        }
         if panel.runModal() == .OK, let url = panel.url { model.open(url: url) }
-    }
-
-    private func dragProvider() -> NSItemProvider {
-        guard let url = model.dragFile(), let provider = NSItemProvider(contentsOf: url) else { return NSItemProvider() }
-        return provider
-    }
-
-    private func renderThumbnail() async {
-        // Dragging a handle changes the marks many times a second; draw the small copy once things settle.
-        try? await Task.sleep(nanoseconds: 220_000_000)
-        guard !Task.isCancelled else { return }
-        guard let doc = model.document else { thumbnail = nil; return }
-        let scale = min(1, 520 / max(doc.size.width, doc.size.height, 1))
-        let blurs = model.blurs
-        let floating = model.floatingOverlay
-        let image = await Task.detached(priority: .utility) {
-            AnnotateRenderer.render(image: doc.image, annotations: doc.annotations, blurs: blurs, scale: scale, opaque: true, floating: floating)
-        }.value
-        guard !Task.isCancelled else { return }
-        thumbnail = image
     }
 
     // MARK: Keys
@@ -441,17 +489,35 @@ struct AnnotateScreenshotView: View {
     /// Tool keys, ⌘Z, ⌘V and the rest work whenever this tool is on screen and nothing is being typed.
     private func installKeys() {
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard let window = event.window, !(window is NSPanel), window.attachedSheet == nil else { return event }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            if event.type == .keyUp {
+                if event.keyCode == 49, model.canvas?.spaceDown == true {
+                    model.canvas?.spaceDown = false
+                    if let view = event.window?.contentView { event.window?.invalidateCursorRects(for: view) }
+                }
+                return event
+            }
+            guard !model.showExport, let window = event.window, !(window is NSPanel), window.attachedSheet == nil,
+                  window.sheetParent == nil else { return event }
             // Let a focused option group handle arrows before the canvas can nudge the selection.
-            if focusedTabs != nil, (123...126).contains(event.keyCode) { return event }
+            if effectFocused, (123...126).contains(event.keyCode) { return event }
             if window.firstResponder is NSText {
+                if event.keyCode == 53, model.focusMode.isActive {
+                    model.commitEditing()
+                    model.focusMode.exit()
+                    return nil
+                }
                 // If the top-bar Search field has focus, ⌘V with an image on the clipboard still pastes into Annotate Screenshot.
                 let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 let isPasteImage = flags == .command && event.charactersIgnoringModifiers?.lowercased() == "v"
                     && !(window.firstResponder is AnnotateTextView)
                     && AnnotateScreenshot.image(from: .general) != nil
-                guard isPasteImage else { return event }
+                let isCanvasSave = model.isCanvas && window.firstResponder is AnnotateTextView && flags.contains(.command) && event.charactersIgnoringModifiers?.lowercased() == "s"
+                guard isPasteImage || isCanvasSave else { return event }
+            } else if event.keyCode == 49, !effectFocused, let canvas = model.canvas, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) {
+                canvas.spaceDown = true
+                NSCursor.openHand.set()
+                return nil
             }
             let used = MainActor.assumeIsolated { AnnotateScreenshotModel.shared.handle(event) }
             return used ? nil : event
@@ -518,18 +584,21 @@ private struct ToolIconButton: View {
     var selected = false
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.controlSize) private var size
 
     var body: some View {
         Button(action: action) {
             AnnotationToolIcon(tool: tool)
-                .frame(width: 32, height: 30)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-                .background(selected ? Theme.accent : (hovering ? Theme.tint.opacity(0.10) : .clear),
+                .frame(width: size == .small ? 26 : 32, height: 30)
+                .foregroundStyle(selected ? Theme.prominentText : Color.primary)
+                .background(selected ? Theme.selectionFill : (hovering ? Theme.tint.opacity(0.10) : .clear),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(tool.help)
+        .accessibilityLabel(tool.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -540,17 +609,19 @@ private struct IconButton: View {
     var selected = false
     var enabled = true
     var bordered = false
+    var role: ButtonRole?
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.controlSize) private var size
 
     var body: some View {
         ZStack {
-            Button(action: action) {
+            Button(role: role, action: action) {
                 Image(systemName: symbol)
                     .font(.system(size: 14, weight: .medium))
-                    .frame(width: bordered ? nil : 32, height: bordered ? 28 : 30)
+                    .frame(width: bordered ? nil : (size == .small ? 26 : 32), height: bordered ? 28 : 30)
                     .frame(maxWidth: bordered ? .infinity : nil)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .foregroundStyle(selected ? Theme.prominentText : (role == .destructive ? Theme.error : Color.primary))
                     .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
@@ -560,10 +631,11 @@ private struct IconButton: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .help(help)
+        .accessibilityLabel(help)
     }
 
     private var background: Color {
-        if selected { return Theme.accent }
+        if selected { return Theme.selectionFill }
         if bordered { return hovering && enabled ? Theme.tint.opacity(0.14) : Theme.inset }
         return hovering && enabled ? Theme.tint.opacity(0.10) : .clear
     }
