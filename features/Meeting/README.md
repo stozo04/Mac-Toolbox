@@ -57,6 +57,8 @@ The orange **Warm Up** button is optional for NVIDIA. Use it before an interview
 3. Choose a calendar to see the [next 48 hours](../../images/Meeting/Calendar.png). **Fill in the next meeting** suggests a single event in progress or starting within ten minutes. It skips invitations already finished in this app session. You can still select those events manually. Edit a draft title to keep it when the calendar refreshes.
 4. Cancelling a refresh keeps your selected event. If a network error interrupts the refresh, use **Refresh** to verify the event or **Remove from draft** to start without the invitation. Losing access clears the event list.
 
+If macOS needs a new decision for your saved calendar, click **Allow Calendar Access…** in **Meeting → Calendar**. Opening the page and refreshing never request access. Granting full access reloads the saved calendar. If it’s gone, choose another from the list. If you already declined or granted write-only access, click **Open Calendar Privacy…** and grant full access. A restriction imposed by Screen Time or an administrator must be resolved there first.
+
 **Advanced · Google OAuth → Import client JSON…** opens a file picker specifically for your own Google desktop OAuth client. This optional path signs in directly for read-only access to primary calendar events. It is separate from macOS Calendar access.
 
 ## Choose what the Assistant can use

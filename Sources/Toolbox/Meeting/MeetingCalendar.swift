@@ -10,6 +10,29 @@ final class MeetingCalendar {
         let title: String
     }
 
+    enum Recovery {
+        case request, settings, restricted, choose
+
+        init?(_ status: EKAuthorizationStatus) {
+            switch status {
+            case .fullAccess: return nil
+            case .notDetermined: self = .request
+            case .denied, .writeOnly: self = .settings
+            case .restricted: self = .restricted
+            @unknown default: self = .restricted
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .request: return "Allow full Calendar access to see events from your saved calendar."
+            case .settings: return "Give Toolbox full access in System Settings → Privacy & Security → Calendars, then return here."
+            case .restricted: return "Calendar access is restricted on this Mac. Contact your administrator or check Screen Time restrictions."
+            case .choose: return "Your saved calendar is unavailable. Choose another synced calendar."
+            }
+        }
+    }
+
     fileprivate var manualInvite = false
     fileprivate var completedInvites = Set<String>()
     fileprivate var lastRefresh = 0.0
@@ -25,14 +48,11 @@ final class MeetingCalendar {
     private(set) var events: [MeetingInvite] = []
     private(set) var updated: Date?
     private(set) var busy = false
-    private(set) var error: String?
+    private var failure: String?
+    private(set) var recovery: Recovery?
+    var error: String? { failure ?? recovery?.message }
     private(set) var checkedCalendars = false
-    var needsAccess: Bool {
-        let status = EKEventStore.authorizationStatus(for: .event)
-        return status == .denied || status == .writeOnly
-    }
     static let direct = "google-primary"
-    static let permissionMessage = "Allow Toolbox in System Settings → Privacy & Security → Calendars, then choose your calendar again."
 
     init(performance: MeetingPerformance, local: (any MeetingCalendarAccess)? = nil) {
         self.performance = performance
@@ -45,24 +65,53 @@ final class MeetingCalendar {
     }
 
     func loadChoices() async {
-        await operation {
+        guard !busy else { return }
+        if let issue = Recovery(local.authorization), issue != .request {
+            accessLost(issue)
+            return
+        }
+        let loaded = await operation {
             calendars = []
             checkedCalendars = false
             calendars = try await local.choices()
             checkedCalendars = true
+        }
+        if !loaded, let issue = Recovery(local.authorization) {
+            if issue == .request { recovery = issue }
+            else { accessLost(issue) }
         }
     }
 
     /// Permission can change while System Settings is in front, even before
     /// the user picks a calendar. Checking the status never asks for access.
     func discardRevokedAccess(for id: String?) -> Bool {
-        guard id != Self.direct, id != nil || checkedCalendars, !local.authorized else { return false }
-        if error != Self.permissionMessage {
+        guard id != Self.direct else { return false }
+        if id == nil && !checkedCalendars {
+            guard failure == nil || recovery != nil else { return false }
+            let issue = Recovery(local.authorization)
+            if issue == .request && recovery == nil { return false }
+            if recovery != issue { failure = nil }
+            recovery = issue == .request ? nil : issue
+            return false
+        }
+        guard let issue = Recovery(local.authorization) else {
+            if recovery != nil && recovery != .choose {
+                recovery = nil
+                failure = nil
+            }
+            return false
+        }
+        accessLost(issue)
+        return true
+    }
+
+    private func accessLost(_ issue: Recovery) {
+        if recovery != issue {
             performance.metrics.event("Calendar access is off", stage: .calendar)
+            failure = nil
         }
         clearCache()
-        error = Self.permissionMessage
-        return true
+        recovery = issue
     }
 
     func openAccounts() {
@@ -70,11 +119,11 @@ final class MeetingCalendar {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension"),
               NSWorkspace.shared.open(url) else {
             let failure = MeetingFailure("Open System Settings → Internet Accounts to add Google, then enable Calendars.")
-            error = failure.message
+            self.failure = failure.message
             performance.metrics.event("Couldn’t open Internet Accounts", stage: .calendar, level: .warning, error: failure)
             return
         }
-        error = nil
+        failure = nil
     }
 
     func connect(_ url: URL) async -> Bool {
@@ -96,7 +145,8 @@ final class MeetingCalendar {
     func disconnect(_ id: String?) async {
         guard !busy else { return }
         clearCache()
-        error = nil
+        failure = nil
+        recovery = nil
         if id == Self.direct {
             await operation { try await MeetingGoogle.disconnect() }
         }
@@ -146,11 +196,16 @@ final class MeetingCalendar {
         }
         do {
             try await work()
-            error = nil
+            recovery = nil
+            failure = nil
             return true
         } catch {
             if Self.isCancellation(error) { return false }
-            self.error = (error as? MeetingFailure)?.message ?? "Calendar is unavailable. Retry or reconnect your account."
+            recovery = nil
+            let issue = error as? MeetingFailure
+            failure = issue?.message ?? "Calendar is unavailable. Retry or reconnect your account."
+            if issue?.calendar == .calendarMissing { recovery = .choose }
+            if issue?.calendar == .accessOff, let reason = Recovery(local.authorization) { accessLost(reason) }
             performance.metrics.event("Calendar operation failed", stage: .calendar, level: .warning, error: error)
             return false
         }
@@ -243,6 +298,20 @@ extension MeetingModel {
         await refreshIfNeeded(force: true)
     }
 
+    func recoverCalendar() async {
+        guard !calendar.busy, !running, let id = library.settings.calendarID, id != MeetingCalendar.direct else { return }
+        let replacing = calendar.recovery == .choose
+        await calendar.loadChoices()
+        guard calendar.checkedCalendars, library.settings.calendarID == id, checkCalendarAccess() else { return }
+        if replacing || !calendar.calendars.contains(where: { $0.id == id }) {
+            library.settings.calendarID = nil
+            calendar.lastRefresh = 0
+            discardInvalidInvite()
+            return
+        }
+        await refreshIfNeeded(force: true)
+    }
+
     var canUseCalendarEvent: Bool {
         !running && !calendar.busy && calendar.error == nil && (!finished || canStartDraft)
     }
@@ -256,21 +325,24 @@ extension MeetingModel {
 
 /// Only an explicit calendar choice allows the app to look up event details.
 @MainActor protocol MeetingCalendarAccess {
-    var authorized: Bool { get }
+    var authorization: EKAuthorizationStatus { get }
     func choices() async throws -> [MeetingCalendar.Choice]
     func events(_ id: String, start: Date, end: Date) throws -> [MeetingInvite]
 }
 
 @MainActor final class MeetingMacCalendars: MeetingCalendarAccess {
     private let store = EKEventStore()
-    var authorized: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    var authorization: EKAuthorizationStatus { EKEventStore.authorizationStatus(for: .event) }
 
     func choices() async throws -> [MeetingCalendar.Choice] {
         guard Bundle.main.object(forInfoDictionaryKey: "NSCalendarsFullAccessUsageDescription") != nil else {
             throw MeetingFailure("Open the signed Toolbox app to allow calendar access.", calendar: .unsignedApp)
         }
-        guard try await store.requestFullAccessToEvents() else {
-            throw MeetingFailure(MeetingCalendar.permissionMessage, calendar: .accessOff)
+        if authorization == .notDetermined {
+            _ = try await store.requestFullAccessToEvents()
+        }
+        if let issue = MeetingCalendar.Recovery(authorization) {
+            throw MeetingFailure(issue.message, calendar: .accessOff)
         }
         return store.calendars(for: .event).map {
             MeetingCalendar.Choice(id: $0.calendarIdentifier, title: $0.source.title + " · " + $0.title)
@@ -278,9 +350,11 @@ extension MeetingModel {
     }
 
     func events(_ id: String, start: Date, end: Date) throws -> [MeetingInvite] {
-        let selected = authorized ? store.calendar(withIdentifier: id) : nil
-        guard let selected else {
-            throw MeetingFailure("Check Calendar permissions and select a calendar again.", calendar: authorized ? .calendarMissing : .accessOff)
+        if let issue = MeetingCalendar.Recovery(authorization) {
+            throw MeetingFailure(issue.message, calendar: .accessOff)
+        }
+        guard let selected = store.calendar(withIdentifier: id) else {
+            throw MeetingFailure(MeetingCalendar.Recovery.choose.message, calendar: .calendarMissing)
         }
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: [selected])
         return store.events(matching: predicate).compactMap { event in

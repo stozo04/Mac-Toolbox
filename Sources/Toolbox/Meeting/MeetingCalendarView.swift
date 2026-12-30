@@ -18,13 +18,29 @@ struct MeetingCalendarView: View {
                         Button("Refresh") { Task { await model.refreshIfNeeded(force: true) } }
                     }
                 }
-                if let error = calendar.error {
+                if let error = calendar.error, calendar.recovery == nil {
                     Text(error).foregroundStyle(Theme.error).fixedSize(horizontal: false, vertical: true)
-                    if store.settings.calendarID != MeetingCalendar.direct, calendar.needsAccess {
-                        Button("Open Calendar Privacy…") { SystemSettingsLink.open("Privacy_Calendars") }
-                    }
                 }
-                if calendar.events.isEmpty {
+                if let recovery = calendar.recovery {
+                    VStack(spacing: 12) {
+                        Spacer()
+                        Image(systemName: "calendar.badge.exclamationmark").font(.system(size: 32)).foregroundStyle(Theme.caution)
+                        Text(recovery == .choose ? "Calendar unavailable" : "Calendar access needed").font(.headline)
+                        Text(calendar.error ?? recovery.message).meetingHint().multilineTextAlignment(.center).frame(maxWidth: 340)
+                        switch recovery {
+                        case .settings:
+                            Button("Open Calendar Privacy…") { SystemSettingsLink.open("Privacy_Calendars") }
+                        case .request, .choose:
+                            if store.settings.calendarID != nil {
+                                Button(recovery == .request ? "Allow Calendar Access…" : "Choose Another Calendar…") {
+                                    Task { await model.recoverCalendar() }
+                                }.disabled(calendar.busy || model.running)
+                            }
+                        case .restricted: EmptyView()
+                        }
+                        Spacer()
+                    }.buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+                } else if calendar.events.isEmpty {
                     VStack(spacing: 11) {
                         Spacer()
                         Image(systemName: "calendar.badge.clock").font(.system(size: 32)).foregroundStyle(Theme.info)
@@ -107,9 +123,11 @@ private struct MeetingCalendarSetup: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Already using Google or another account in Apple Calendar?").fontWeight(.medium)
             Text("macOS asks for full Calendar access. Toolbox only reads events from the calendar you choose.").meetingHint()
-            Button(calendar.checkedCalendars ? "Refresh calendars" : "Choose a synced calendar…") {
-                Task { await calendar.loadChoices() }
-            }.buttonStyle(.borderedProminent)
+            if calendar.recovery != .restricted && calendar.recovery != .settings {
+                Button(calendar.checkedCalendars ? "Refresh calendars" : "Choose a synced calendar…") {
+                    Task { await calendar.loadChoices() }
+                }.buttonStyle(.borderedProminent)
+            }
             if calendar.checkedCalendars && calendar.calendars.isEmpty {
                 Text("No calendars found on this Mac. Add an account below, then refresh.").meetingHint()
             }

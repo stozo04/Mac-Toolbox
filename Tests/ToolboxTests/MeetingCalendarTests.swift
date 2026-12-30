@@ -5,7 +5,8 @@ import XCTest
 @MainActor
 final class MeetingCalendarTests: XCTestCase {
     final class Synced: MeetingCalendarAccess {
-        var authorized = true
+        var authorization: EKAuthorizationStatus = .fullAccess
+        var decision: EKAuthorizationStatus = .fullAccess
         var requests = 0
         var reads = [String]()
         var items = [MeetingInvite]()
@@ -13,12 +14,14 @@ final class MeetingCalendarTests: XCTestCase {
 
         func choices() async throws -> [MeetingCalendar.Choice] {
             requests += 1
-            guard authorized else { throw MeetingFailure("Calendar permission missing.") }
+            if let failure { throw failure }
+            if authorization == .notDetermined { authorization = decision }
+            guard authorization == .fullAccess else { throw MeetingFailure("Calendar permission missing.", calendar: .accessOff) }
             return [.init(id: "work", title: "Google · Work"), .init(id: "home", title: "Google · Home")]
         }
 
         func events(_ id: String, start: Date, end: Date) throws -> [MeetingInvite] {
-            guard authorized else { throw MeetingFailure("Calendar permission missing.") }
+            guard authorization == .fullAccess else { throw MeetingFailure("Calendar permission missing.", calendar: .accessOff) }
             reads.append(id)
             if let failure { throw failure }
             XCTAssertEqual(end.timeIntervalSince(start), 48 * 3_600)
@@ -30,6 +33,149 @@ final class MeetingCalendarTests: XCTestCase {
                                         end: Date().addingTimeInterval(1_500), guests: ["Robin"])
     private let next = MeetingInvite(id: "panel", title: "Panel interview", start: Date().addingTimeInterval(120),
                                      end: Date().addingTimeInterval(1_500), guests: ["Lee"])
+
+    func testSavedCalendarWithoutPermissionDecisionNeverPromptsPassively() async throws {
+        let synced = Synced()
+        synced.authorization = .notDetermined
+        let files = try meetingFiles()
+        try files.store(MeetingSettings(calendarID: "work"), in: "settings.json")
+        let model = MeetingModel(files: files, calendarAccess: synced)
+        await model.open(registerQuit: false)
+        model.selectTab(.calendar)
+        await model.refreshIfNeeded(force: true)
+        XCTAssertFalse(model.checkCalendarAccess())
+        let message = try XCTUnwrap(model.calendar.error)
+        XCTAssertFalse(message.contains("System Settings"))
+        XCTAssertEqual(model.calendar.recovery, .request)
+        XCTAssertEqual(model.library.settings.calendarID, "work")
+        XCTAssertTrue(synced.reads.isEmpty)
+        XCTAssertEqual(synced.requests, 0)
+        await model.library.flush()
+    }
+
+    func testGrantKeepsTheSavedCalendarAndRefreshesEvents() async throws {
+        let synced = Synced()
+        synced.authorization = .notDetermined
+        synced.items = [current]
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("work")
+        XCTAssertEqual(model.calendar.recovery, .request)
+        await model.recoverCalendar()
+        XCTAssertEqual(synced.requests, 1)
+        XCTAssertEqual(synced.reads, ["work"])
+        XCTAssertNil(model.calendar.error)
+        XCTAssertNil(model.calendar.recovery)
+        XCTAssertEqual(model.library.settings.calendarID, "work")
+        XCTAssertEqual(model.calendar.events, [current])
+        XCTAssertEqual(model.invite, current)
+        await model.library.flush()
+    }
+
+    func testGrantOffersReplacementWhenTheCalendarHasDisappeared() async throws {
+        let synced = Synced()
+        synced.authorization = .notDetermined
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("removed")
+        await model.recoverCalendar()
+        XCTAssertNil(model.library.settings.calendarID)
+        XCTAssertEqual(model.calendar.calendars.map(\.id), ["work", "home"])
+        XCTAssertTrue(synced.reads.isEmpty)
+        await model.chooseCalendar("home")
+        XCTAssertEqual(synced.reads, ["home"])
+        XCTAssertEqual(synced.requests, 1)
+        await model.library.flush()
+    }
+
+    func testDecliningAndRestoringInSettingsKeepsTheSavedCalendar() async throws {
+        let synced = Synced()
+        synced.authorization = .notDetermined
+        synced.decision = .denied
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("home")
+        await model.recoverCalendar()
+        XCTAssertEqual(model.calendar.recovery, .settings)
+        XCTAssertEqual(model.library.settings.calendarID, "home")
+        await model.refreshIfNeeded(force: true)
+        XCTAssertTrue(synced.reads.isEmpty)
+        synced.authorization = .fullAccess
+        await model.refreshIfNeeded()
+        XCTAssertNil(model.calendar.error)
+        XCTAssertEqual(synced.reads, ["home"])
+        XCTAssertEqual(synced.requests, 1)
+        await model.library.flush()
+    }
+
+    func testUnavailablePermissionsNeverRequestAndShowTheMatchingGuidance() async throws {
+        let synced = Synced()
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        for status in [EKAuthorizationStatus.denied, .writeOnly, .restricted] {
+            synced.authorization = status
+            await model.chooseCalendar(nil)
+            XCTAssertEqual(model.calendar.recovery, status == .restricted ? .restricted : .settings)
+            await model.chooseCalendar("work")
+            await model.refreshIfNeeded(force: true)
+            await model.calendar.loadChoices()
+            XCTAssertEqual(model.calendar.recovery, status == .restricted ? .restricted : .settings)
+            XCTAssertEqual(model.calendar.error?.contains("System Settings"), status != .restricted)
+        }
+        XCTAssertTrue(synced.reads.isEmpty)
+        XCTAssertEqual(synced.requests, 0)
+        await model.library.flush()
+    }
+
+    func testRequestErrorIsStillVisibleAfterAPassiveCheck() async throws {
+        let synced = Synced()
+        synced.authorization = .notDetermined
+        synced.failure = MeetingFailure("Open the signed app.", calendar: .unsignedApp)
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("work")
+        await model.recoverCalendar()
+        await model.refreshIfNeeded()
+        XCTAssertEqual(model.calendar.recovery, .request)
+        XCTAssertEqual(model.calendar.error, "Open the signed app.")
+        XCTAssertEqual(synced.requests, 1)
+        await model.library.flush()
+    }
+
+    func testMissingCalendarAfterSettingsOffersAnotherChoice() async throws {
+        let synced = Synced()
+        synced.authorization = .denied
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        await model.chooseCalendar("removed")
+        synced.authorization = .fullAccess
+        synced.failure = MeetingFailure("Missing.", calendar: .calendarMissing)
+        await model.refreshIfNeeded(force: true)
+        XCTAssertEqual(model.calendar.recovery, .choose)
+        XCTAssertEqual(synced.requests, 0)
+        synced.failure = nil
+        await model.recoverCalendar()
+        XCTAssertNil(model.library.settings.calendarID)
+        XCTAssertEqual(model.calendar.calendars.map(\.id), ["work", "home"])
+        await model.library.flush()
+    }
+
+    func testDirectGoogleCalendarIgnoresMacPermissions() async throws {
+        let synced = Synced()
+        let model = MeetingModel(files: try meetingFiles(), calendarAccess: synced)
+        await model.open(registerQuit: false)
+        model.library.settings.calendarID = MeetingCalendar.direct
+        for status in [EKAuthorizationStatus.notDetermined, .denied, .writeOnly, .restricted] {
+            synced.authorization = status
+            XCTAssertTrue(model.checkCalendarAccess())
+            await model.recoverCalendar()
+            XCTAssertNil(model.calendar.recovery)
+            XCTAssertNil(model.calendar.error)
+        }
+        XCTAssertTrue(synced.reads.isEmpty)
+        XCTAssertEqual(synced.requests, 0)
+        await model.library.flush()
+    }
 
     func testSelectingTheSyncedCalendarFillsTheDraftWithoutStartingCapture() async throws {
         let files = try meetingFiles()
@@ -177,7 +323,7 @@ final class MeetingCalendarTests: XCTestCase {
         XCTAssertFalse(refreshed)
         let message = try XCTUnwrap(calendar.error)
         let warning = try XCTUnwrap(sink.events.first { $0.message == "Calendar operation failed" })
-        XCTAssertEqual(warning.metadata["calendar_issue"], access.authorized ? "calendarMissing" : "accessOff")
+        XCTAssertEqual(warning.metadata["calendar_issue"], access.authorization == .fullAccess ? "calendarMissing" : "accessOff")
         XCTAssertEqual(warning.signature, "meeting | Calendar operation failed | Meeting | 1")
         XCTAssertFalse(warning.metadata.values.contains { $0.contains(message) })
     }
@@ -198,7 +344,7 @@ final class MeetingCalendarTests: XCTestCase {
         await model.calendar.loadChoices()
         await model.chooseCalendar("work")
         model.useCalendarEvent(current)
-        synced.authorized = false
+        synced.authorization = .denied
         await model.refreshIfNeeded(force: true)
         XCTAssertNotNil(model.calendar.error)
         XCTAssertNil(model.calendar.updated)
@@ -207,7 +353,7 @@ final class MeetingCalendarTests: XCTestCase {
         XCTAssertTrue(model.calendar.calendars.isEmpty)
         XCTAssertTrue(model.library.draft.title.isEmpty)
         XCTAssertTrue(model.ready)
-        synced.authorized = true
+        synced.authorization = .fullAccess
         await model.refreshIfNeeded()
         XCTAssertEqual(model.invite, current)
         model.select(nil)
@@ -223,7 +369,7 @@ final class MeetingCalendarTests: XCTestCase {
         await model.open(registerQuit: false)
         await model.calendar.loadChoices()
         XCTAssertEqual(model.calendar.calendars.count, 2)
-        synced.authorized = false
+        synced.authorization = .denied
         await model.refreshIfNeeded()
         XCTAssertTrue(model.calendar.calendars.isEmpty)
         XCTAssertEqual(synced.requests, 1)
@@ -240,7 +386,7 @@ final class MeetingCalendarTests: XCTestCase {
             await model.chooseCalendar("work")
             XCTAssertEqual(model.invite, current)
             model.sheet = stage
-            synced.authorized = false
+            synced.authorization = .denied
             await model.refreshIfNeeded()
             XCTAssertNil(model.invite)
             XCTAssertNil(model.sheet)
@@ -321,7 +467,7 @@ final class MeetingCalendarTests: XCTestCase {
         await model.library.flush()
         model.start(assistant: false)
         XCTAssertEqual(model.phase, .starting)
-        synced.authorized = false
+        synced.authorization = .denied
         feed.continuation.yield(.ready(MeetingMetrics.now))
         try await waitUntil("startup resolved") { model.phase == .idle || model.phase == .live }
         XCTAssertEqual(model.phase, .idle)
