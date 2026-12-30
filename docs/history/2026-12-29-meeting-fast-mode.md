@@ -190,7 +190,7 @@ The following comparisons use median differences on individual questions, On min
 
 The request setting, number of cached tokens, generated reasoning and connection can all vary together. A quicker opening alone does not identify the cause.
 
-**Reproduce the table.** Use **Copy CSV** in Fast mode. The 440 rows pair by model, effort and case. The request flag has 0 for Off and 1 for On. Use each run’s totals once. The topic filter changes the view and keeps the complete export. The frozen data holds public case identifiers, timings, marks and short review findings. It contains no messages, recordings, file paths, personal data or saved model responses.
+**Check the timing and grading results.** Use **Copy CSV** in Fast mode. The export includes timing, grades, transport and processing tiers. It omits response wording and token counts, so the cache and reasoning comparisons above require the original study records. The 440 rows pair by model, effort and case. The request flag has 0 for Off and 1 for On. Use each run’s totals once. The topic filter changes the view and keeps the complete export. The frozen data holds public case identifiers, timings, marks and short review findings. It contains no messages, recordings, file paths, personal data or saved model responses.
 
 ## What was requested and what ran
 
@@ -262,14 +262,30 @@ A useful hint still takes time to notice. These four cases show why we check whe
 
 ### Overlapping checks after the study
 
-Two offline regressions reproduced the review findings on the first pull request build. With both requests busy, a shared microphone could lose the reply immediately after a queued question. The scheduler now keeps the latest directed question and the latest other turn separately on a shared input. The regression checks that both reach the assistant in order, the correction appears alongside the answer and the two-request limit holds.
+Two offline regressions reproduced the review findings on the first pull request build. With both requests busy, a shared microphone could lose the reply immediately after a queued question. The first fix kept the latest directed question and the latest other turn separately on a shared input. The regression checks that both reach the assistant in order, the correction appears alongside the answer and the two-request limit holds.
 
 During a streamed answer, a second check could omit the fact that an answer was already visible. The active pin now supplies that information while a draft is on screen. The check receives the spoken question and the kind of help, without the generated text. We rejected the draft at completion and verified the next check had no handled marker and no extra latency credit. These fixes do not change the frozen replay scores.
+
+### Follow-up review of PR #155
+
+All eight supplied regression cases failed on `9dedd1c`. The [Meeting test instructions](../../features/Meeting/README.md#replay-the-nvidia-boundary-on-a-mac) use fictional speech, local models and simulated ChatGPT responses. These fixes leave the original study measurements unchanged.
+
+| Reproduction | Observed on the reviewed build | Expected after the fix |
+| --- | --- | --- |
+| Add a résumé, link its folder, exclude the row and select Acorn | The résumé reappeared beside the position | Only the position enters the approved text, including when a company change interrupts the scan |
+| Save notes while the folder preference is being written, then edit again | Missing notes at the destination and one recovery conflict | Both saves reach the selected folder. A failed switch leaves the original active |
+| Occupy both streams, then submit an implied question and a reply or two questions | Only the last turn in each pair was sent | Both turns get checked. The queue holds up to eight turns and coalesces draft revisions |
+| Interrupt a speculative HTTP request after a commentary delta | The same words were sent again on the socket | Sharing pauses. Hidden output also blocks automatic context refresh |
+| Change the listener from Alex to Taylor while the socket request is outstanding | The fallback still specified the listener | The replacement uses the updated recipient before any output. A streaming preview is withdrawn without replay |
+| Reject a clarification after displaying a provisional answer | The earlier answer disappeared | A valid earlier answer survives either completion order. Dismissed answers stay closed |
+| Replay a two-voice exchange without a gap | 280 ms was attributed to silence | Only measured quiet counts. End estimates still include the full buffering delay |
+
+Additional tests cover two drafts sharing one input. The earlier private introduction and a guest-directed prefix could enter later requests. Progress now follows the transcript row and a displaced speculative request waits for final wording. Two other tests check that a silent reply cannot prevent a pending question from picking up a late constraint or dropping newly excluded guest context. The presentation tests also cover withdrawing a guest’s preview and dismissing a stream while another answer is arriving.
 
 ### Approved sources and timing checks
 
 The assistant uses the reviewed source selection. Files at the root of a linked Interview folder are offered for each company. Only the selected company’s position is added. Previously excluded files stay excluded during the review. The fixture controls, question sheets and grading notes are outside the live context. Practice examples remain optional and separate from supporting facts. Personal ChatGPT memory synchronization stays deferred.
 
-The [11 folder tests](../../Tests/ToolboxTests/MeetingInterviewFolderTests.swift) cover relaunch, changes during review, same-named files, company switches, work folders, moved folders, links and the separate practice option. We inspected the shared and company labels in both appearances. [Sharing tests](../../Tests/ToolboxTests/MeetingSharingTests.swift) check the actual request selection, including the exclusion of unrelated meeting history. The accepted text stays fixed for the session.
+The [folder tests](../../Tests/ToolboxTests/MeetingInterviewFolderTests.swift) cover relaunch, changes during review, same-named files, company switches, work folders, moved folders, links and the separate practice option. We inspected the shared and company labels in both appearances. [Sharing tests](../../Tests/ToolboxTests/MeetingSharingTests.swift) check the actual request selection, including the exclusion of unrelated meeting history. The accepted text stays fixed for the session.
 
 We used an isolated signed build to check the main window, Compact guidance, individual and group speaker corrections and the Fast mode comparison. We inspected the console and the local log store. The offline [speech regressions](../../Tests/ToolboxTests/MeetingNVIDIAReplayTests.swift) used the local NVIDIA models. The separate pilot passed all 22 checks. The pull request records the full Mac check for its exact revision. The real-time replay measurements above apply to the frozen study build. The subsequent local speaker and privacy regressions do not give another end-to-end latency measurement.
