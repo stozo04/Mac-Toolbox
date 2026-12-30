@@ -162,12 +162,12 @@ struct MeetingFailure: LocalizedError, Equatable {
         case systemPermission, systemStart, systemOverrun, systemTimeout
     }
     enum Calendar: String {
-        case unsignedApp, accessOff, calendarMissing, clientFile, signInDeclined, wrongScope, notConnected, revokeFailed, tooManyEvents
+        case unsignedApp, accessOff, calendarMissing, clientFile, signInFailed, wrongScope, notConnected, revokeFailed, tooManyEvents
     }
     let message: String
     let httpStatus: Int?
     let reply: Reply?
-    let calendar: Calendar?
+    var calendar: Calendar?
     static func requiresReview(_ status: Int) -> Bool { [401, 403, 429, 503].contains(status) }
     var requiresReview: Bool { httpStatus.map(Self.requiresReview) ?? false }
     let diagnosticCode: Int

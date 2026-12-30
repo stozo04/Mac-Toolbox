@@ -357,10 +357,16 @@ enum MeetingGoogle {
               client.client_id.hasSuffix(".apps.googleusercontent.com") else {
             throw MeetingFailure("Choose a Google desktop OAuth client JSON file.", calendar: .clientFile)
         }
-        let callback = try await MeetingAuthorization().start("https://accounts.google.com/o/oauth2/v2/auth", parameters: [
-            "client_id": client.client_id, "scope": scope, "access_type": "offline", "prompt": "consent select_account"
-        ])
-        guard let code = callback.fields["code"], !code.isEmpty else { throw MeetingFailure("Calendar access was declined.", calendar: .signInDeclined) }
+        let callback: MeetingAuthorization.Callback
+        do {
+            callback = try await MeetingAuthorization().start("https://accounts.google.com/o/oauth2/v2/auth", parameters: [
+                "client_id": client.client_id, "scope": scope, "access_type": "offline", "prompt": "consent select_account"
+            ])
+        } catch var failure as MeetingFailure {
+            failure.calendar = .signInFailed
+            throw failure
+        }
+        guard let code = callback.fields["code"], !code.isEmpty else { throw MeetingFailure("Calendar access was declined.", calendar: .signInFailed) }
         _ = try await exchange(client, form: ["code": code, "code_verifier": callback.attempt.verifier,
                                              "redirect_uri": callback.redirect, "grant_type": "authorization_code"])
     }
