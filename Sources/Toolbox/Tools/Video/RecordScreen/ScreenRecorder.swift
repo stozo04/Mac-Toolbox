@@ -33,7 +33,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
     /// Called on an arbitrary queue when capture stops by itself, e.g. the display was unplugged.
     var onInterrupted: (@Sendable (Error) -> Void)?
 
-    private let queue = DispatchQueue(label: "toolbox.record-screen", qos: .userInteractive)
+    private let queue: DispatchQueue
     private var stream: SCStream?
     private var micSession: AVCaptureSession?
     private var writer: AVAssetWriter?
@@ -48,6 +48,14 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptur
     private var lastTime = CMTime.zero
     private var lastAudioEnd = CMTime.zero
     private var lastSystemAudio: CFTimeInterval = 0
+
+    init(queue: DispatchQueue = DispatchQueue(label: "toolbox.record-screen", qos: .userInteractive),
+         highlighter: ClickHighlighter? = nil, micSession: AVCaptureSession? = nil) {
+        self.queue = queue
+        self.highlighter = highlighter
+        self.micSession = micSession
+        super.init()
+    }
 
     // MARK: Start
 
