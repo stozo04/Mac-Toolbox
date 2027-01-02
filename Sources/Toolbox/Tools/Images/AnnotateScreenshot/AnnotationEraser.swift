@@ -29,7 +29,7 @@ struct AnnotationEraser {
         let iconCenter = center + (diameter / 2 + 12) / sqrt(2)
         let side = max(diameter + 4, iconCenter + 11)
         let symbol = NSImage(systemSymbolName: "eraser.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(paletteColors: [AnnotationColor.black.nsColor]))
+            .withSymbolConfiguration(.init(paletteColors: [NSColor(Theme.eraserPink)]))
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
             let ring = NSBezierPath(ovalIn: CGRect(x: 2, y: 2, width: diameter, height: diameter))
             AnnotationColor.white.nsColor.setStroke()

@@ -29,7 +29,7 @@ enum ReleaseNotes {
     /// Newest first. The first entry's version must equal `AppVersion.current`.
     static let all: [Release] = [
         Release(version: "0.31.0", date: "2027-01-01", changes: [
-            .init(kind: .new, text: "In Annotate Screenshot, hover with Eraser (X) to preview a cut, then click or drag to erase part of a mark. The rest stays editable."),
+            .init(kind: .new, text: "In Annotate Screenshot, hover with the pink Eraser (X) to preview a cut, then click or drag to erase part of a mark. The rest stays editable."),
             .init(kind: .improved, text: "Hover over a drawing tool to see its name and keyboard shortcut.")
         ]),
         Release(version: "0.30.1", date: "2026-12-30", changes: [

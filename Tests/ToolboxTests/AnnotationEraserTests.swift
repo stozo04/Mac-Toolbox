@@ -5,6 +5,26 @@ import XCTest
 final class AnnotationEraserTests: XCTestCase {
     private let black = AnnotationStyle(color: .black, width: 4, shadow: false, filled: true)
 
+    @MainActor func testCursorKeepsItsPinkEraserInBothAppearances() throws {
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: name))
+            var data: Data?
+            appearance.performAsCurrentDrawingAppearance {
+                data = AnnotationEraser.cursor(diameter: 16).image.tiffRepresentation
+            }
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(data)))
+            let pixels = try RGBAPixels(XCTUnwrap(bitmap.cgImage), space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), alpha: .premultipliedLast)
+            var pink = 0
+            for y in 0..<pixels.height {
+                for x in 0..<pixels.width {
+                    let p = try pixels.components(x, y)
+                    if p.r > 200, p.g < 130, p.b > 100, p.b < 190, p.a > 200 { pink += 1 }
+                }
+            }
+            XCTAssertGreaterThan(pink, 10, name.rawValue)
+        }
+    }
+
     @MainActor func testHoverPreviewsTheClickButLeavesHistoryAndExportAlone() throws {
         let model = AnnotateScreenshotModel()
         model.startCanvas()
