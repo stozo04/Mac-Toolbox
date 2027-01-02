@@ -7,11 +7,11 @@ struct AnnotateCanvas: NSViewRepresentable {
     let model: AnnotateScreenshotModel
     /// Changes whenever anything on screen should be drawn again.
     let revision: Int
-    /// Navigation redraws the view without invalidating the export thumbnail.
+    /// Navigation and holding Space redraw the view without invalidating the export thumbnail.
     let viewport: CanvasViewport?
+    let spaceDown: Bool
 
     func makeNSView(context: Context) -> AnnotateCanvasView { AnnotateCanvasView(model: model) }
-
     func updateNSView(_ view: AnnotateCanvasView, context: Context) { view.refresh() }
 }
 

@@ -181,7 +181,7 @@ struct AnnotateScreenshotView: View {
     private var canvas: some View {
         @Bindable var model = model
         return VStack(spacing: 0) {
-            AnnotateCanvas(model: model, revision: model.revision, viewport: model.canvas?.viewport)
+            AnnotateCanvas(model: model, revision: model.revision, viewport: model.canvas?.viewport, spaceDown: model.canvas?.spaceDown == true)
                 .background {
                     if let session = model.canvas {
                         GeometryReader { proxy in

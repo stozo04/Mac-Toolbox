@@ -48,6 +48,10 @@ final class AnnotationEraserTests: XCTestCase {
         XCTAssertEqual(NSCursor.current.image.size, eraser.image.size)
         let preview = view.visibleMarks
         XCTAssertNotEqual(preview, [box])
+        model.canvas?.spaceDown = true
+        XCTAssertEqual(view.visibleMarks, [box])
+        model.canvas?.spaceDown = false
+        XCTAssertEqual(view.visibleMarks, preview)
         XCTAssertEqual(model.annotations, [box])
         XCTAssertEqual(model.revision, revision)
         XCTAssertFalse(model.canUndo)
@@ -103,6 +107,88 @@ final class AnnotationEraserTests: XCTestCase {
         var steps = [step, Annotation(kind: .step, start: CGPoint(x: 80, y: 0), end: .zero, number: 2, style: black)]
         _ = brush.apply(to: &steps, unit: 1)
         XCTAssertEqual(steps.map(\.number), [1])
+    }
+
+    @MainActor func testUndoDuringAnEmptyEraserPressStillUndoesTheLastEdit() {
+        let m = AnnotateScreenshotModel()
+        m.startCanvas()
+        let line = Annotation(kind: .line, start: .zero, end: CGPoint(x: 60, y: 40), style: black)
+        m.perform { m.add(line) }
+        m.setTool(.eraser)
+        m.beginEdit()
+        let drag = m.erase(to: CGPoint(x: 160, y: 150), radius: 8)
+        m.undo()
+        m.erase(to: line.end, radius: 8, continuing: drag)
+        m.endEdit()
+        XCTAssertTrue(m.annotations.isEmpty)
+        m.redo()
+        XCTAssertEqual(m.annotations, [line])
+    }
+
+    func testSeveralCutsRemoveEmptyMarksAndUpdateAttachmentsAndNumbering() throws {
+        let step = Annotation(kind: .step, start: .zero, end: .zero, style: black)
+        let next = Annotation(kind: .step, start: CGPoint(x: 80, y: 0), end: .zero, number: 2, style: black)
+        let box = Annotation(kind: .rectangle, start: CGPoint(x: -16, y: -16), end: CGPoint(x: 16, y: 16), style: black)
+        let arrow = Annotation(kind: .arrow, start: CGPoint(x: 16, y: 0), end: CGPoint(x: 100, y: 0), style: black, startShape: box.id)
+        var steps = [step, next]
+        var shapes = [arrow, box]
+        for x: CGFloat in [-8, 8] {
+            let brush = AnnotationEraser(start: CGPoint(x: x, y: -24), end: CGPoint(x: x, y: 24), radius: 10)
+            _ = brush.apply(to: &steps, unit: 1)
+            _ = brush.apply(to: &shapes, unit: 1)
+            if x < 0 {
+                XCTAssertEqual(steps.count, 2)
+                XCTAssertEqual(shapes.count, 2)
+            }
+        }
+        XCTAssertEqual(steps.map(\.id), [next.id])
+        XCTAssertEqual(steps.first?.number, 1)
+        XCTAssertEqual(shapes.map(\.id), [arrow.id])
+        XCTAssertNil(try XCTUnwrap(shapes.first).startShape)
+    }
+
+    func testErasingBothHalvesOfAnArrowRemovesItFromExportBounds() throws {
+        let arrow = Annotation(kind: .arrow, start: CGPoint(x: -80, y: 0), end: CGPoint(x: 80, y: 0), style: black)
+        let left = AnnotationEraser(start: arrow.start, end: .zero, radius: 16)
+        let right = AnnotationEraser(start: .zero, end: arrow.end, radius: 16)
+        let half = try XCTUnwrap(left.cutting(arrow, unit: 1)?.first)
+        XCTAssertEqual(right.cutting(half, unit: 1), [])
+    }
+
+    func testThinOutlineIsErasableAtLowZoom() throws {
+        var box = Annotation(kind: .rectangle, start: .zero, end: CGPoint(x: 2000, y: 2000), style: black)
+        box.style.width = 1
+        box.style.filled = false
+        let point = CGPoint(x: 1000, y: 9)
+        let brush = AnnotationEraser(start: point, end: point, radius: 600)
+        let cut = try XCTUnwrap(brush.cutting(box, unit: 1)?.first)
+        XCTAssertFalse(AnnotateGeometry.hit(cut, at: CGPoint(x: 1000, y: 0), tolerance: 0, unit: 1))
+        XCTAssertTrue(AnnotateGeometry.hit(cut, at: CGPoint(x: 50, y: 0), tolerance: 0, unit: 1))
+        let highlight = Annotation(kind: .highlight, start: CGPoint(x: 0, y: -2), end: CGPoint(x: 2000, y: 2), style: black)
+        XCTAssertNotNil(brush.cutting(highlight, unit: 1))
+    }
+
+    func testTextAndBadgeCutsScaleWithTheMarkAndSurviveRenumbering() throws {
+        let point = CGPoint(x: 8, y: 0)
+        let brush = AnnotationEraser(start: point, end: point, radius: 2)
+        var badge = Annotation(kind: .step, start: .zero, end: .zero, number: 10, style: black)
+        badge = try XCTUnwrap(brush.cutting(badge, unit: 1)?.first)
+        var steps = [badge]
+        Annotation.renumberSteps(in: &steps)
+        badge = try XCTUnwrap(steps.first)
+        XCTAssertEqual(badge.number, 1)
+        XCTAssertFalse(AnnotateGeometry.hit(badge, at: point, tolerance: 0, unit: 1))
+        badge.style.width = 12
+        XCTAssertFalse(AnnotateGeometry.hit(badge, at: CGPoint(x: 18, y: 0), tolerance: 0, unit: 1))
+        XCTAssertTrue(AnnotateGeometry.hit(badge, at: point, tolerance: 0, unit: 1))
+
+        var text = Annotation(kind: .text, start: .zero, end: .zero, text: "Sample", style: black)
+        let line = AnnotationEraser(start: CGPoint(x: 10, y: 0), end: CGPoint(x: 10, y: 36), radius: 2)
+        text = try XCTUnwrap(line.cutting(text, unit: 1)?.first)
+        text.style.textSize *= 2
+        let cut = try XCTUnwrap(text.cuts?.first)
+        XCTAssertTrue(cut.contains(CGPoint(x: 20, y: 32), on: text))
+        XCTAssertFalse(cut.contains(CGPoint(x: 10, y: 16), on: text))
     }
 
     func testEmptyOutlinesAndExistingHolesLetTheBrushReachInkBelow() throws {

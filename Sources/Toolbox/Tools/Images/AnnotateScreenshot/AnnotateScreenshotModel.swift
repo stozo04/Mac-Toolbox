@@ -270,12 +270,9 @@ final class AnnotateScreenshotModel {
     /// Marks the start of one gesture, so a whole drag is one undo step.
     func beginEdit() { session = document }
 
-    @discardableResult
-    func endEdit() -> Bool {
-        defer { session = nil }
-        guard let before = session, let now = document, !before.matches(now) else { return false }
-        record(before)
-        return true
+    func endEdit() {
+        if let before = session, let now = document, !before.matches(now) { record(before) }
+        session = nil
     }
 
     /// Runs one change as its own undo step.
@@ -478,7 +475,7 @@ final class AnnotateScreenshotModel {
 
     func undo() {
         commitEditing()
-        if tool == .eraser, session != nil, !endEdit() { return }
+        if tool == .eraser { endEdit() }
         guard let previous = undoStack.popLast(), var current = document else { return }
         if let sel = pixelSelection, let floating = sel.floatingImage, let image = current.image,
            let stamped = AnnotatePixelOps.stamp(floating, at: sel.currentFloatingOrigin, onto: image) {

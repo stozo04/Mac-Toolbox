@@ -250,7 +250,7 @@ enum AnnotateGeometry {
 
     /// Whether `point` (image pixels) is on the annotation. `tolerance` is the slack, in pixels, a fingertip of precision needs.
     static func hit(_ a: Annotation, at point: CGPoint, tolerance: CGFloat, unit: CGFloat) -> Bool {
-        if a.cuts?.contains(where: { $0.contains(point, on: a) }) == true { return false }
+        if a.cuts?.contains(where: { $0.contains(point, on: a, unit: unit) }) == true { return false }
         let lw = lineWidth(a, unit: unit)
         switch a.kind {
         case .arrow, .line:
@@ -466,7 +466,7 @@ enum AnnotateRenderer {
         for a in annotations where a.kind != .blur {
             if a.id == skipping && a.kind == .text { continue }
             if a.kind != .pen && !visible.intersects(AnnotateGeometry.bounds(of: a, unit: unit)) { continue }
-            AnnotationCut.draw(a, in: ctx) {
+            AnnotationCut.draw(a, unit: unit, in: ctx) {
                 drawAnnotation(a, unit: unit, scale: scale, down: baseIsFlipped ? 1 : -1, ctx)
                 if a.id != skipping, let label = a.label {
                     let height = ceil(label.size().height)

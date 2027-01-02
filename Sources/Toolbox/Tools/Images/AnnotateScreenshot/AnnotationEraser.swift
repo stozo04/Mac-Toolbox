@@ -106,8 +106,8 @@ struct AnnotationEraser {
             if covers(mark, unit: unit) { return [] }
             var copy = mark
             if copy.cuts == nil { copy.cuts = [] }
-            copy.cuts?.append(AnnotationCut(brush: self, mark: mark))
-            return [copy]
+            copy.cuts?.append(AnnotationCut(brush: self, mark: mark, unit: unit))
+            return AnnotationCut.hasInk(copy, unit: unit) ? [copy] : []
         }
 
         // Leave room for the round cap that the renderer adds at each new end.
