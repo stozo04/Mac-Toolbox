@@ -9,6 +9,7 @@ enum CanvasConnections {
     }
 
     static func contains(_ point: CGPoint, in mark: Annotation, tolerance: CGFloat) -> Bool {
+        if mark.cuts?.contains(where: { $0.contains(point, on: mark) }) == true { return false }
         let box = mark.box.insetBy(dx: -tolerance, dy: -tolerance)
         return mark.kind == .ellipse ? CGPath(ellipseIn: box, transform: nil).contains(point) : box.contains(point)
     }

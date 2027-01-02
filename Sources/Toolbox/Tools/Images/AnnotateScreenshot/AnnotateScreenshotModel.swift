@@ -15,6 +15,8 @@ final class AnnotateScreenshotModel {
         var image: CGImage? { if case .screenshot(let image) = source { image } else { nil } }
         var canvas: CanvasSession? { if case .canvas(let session) = source { session } else { nil } }
         var size: CGSize { image.map { CGSize(width: $0.width, height: $0.height) } ?? .zero }
+        mutating func renumberSteps() { Annotation.renumberSteps(in: &annotations) }
+
         mutating func refreshArrows(touching id: UUID) {
             guard annotations.contains(where: { $0.startShape == id || $0.endShape == id }) else { return }
             CanvasConnections.refresh(in: &annotations, touching: id)
@@ -27,6 +29,8 @@ final class AnnotateScreenshotModel {
     private(set) var tool = AnnotationTool.arrow
     /// The style the next mark gets. Selecting a mark loads its style here, and changing it restyles the selected mark.
     var style = AnnotationStyle()
+    /// Diameter in screen points, independent of the current mark's width and canvas zoom.
+    var eraserSize = 16.0 { didSet { touch() } }
     private(set) var selectedID: UUID?
     /// While the Crop tool is picked: the part of the picture that stays, in image pixels.
     private(set) var cropRect: CGRect?
@@ -212,6 +216,7 @@ final class AnnotateScreenshotModel {
     func setTool(_ new: AnnotationTool) {
         guard new != tool, new.available(onCanvas: isCanvas) else { return }
         if new == .image { choosePicture(); return }
+        if tool == .eraser { endEdit() }
         commitEditing()
         commitPixelSelection()
         if tool == .highlight, let before = colorBeforeHighlighter {
@@ -265,9 +270,12 @@ final class AnnotateScreenshotModel {
     /// Marks the start of one gesture, so a whole drag is one undo step.
     func beginEdit() { session = document }
 
-    func endEdit() {
-        if let before = session, let now = document, !before.matches(now) { record(before) }
-        session = nil
+    @discardableResult
+    func endEdit() -> Bool {
+        defer { session = nil }
+        guard let before = session, let now = document, !before.matches(now) else { return false }
+        record(before)
+        return true
     }
 
     /// Runs one change as its own undo step.
@@ -281,6 +289,20 @@ final class AnnotateScreenshotModel {
     func add(_ a: Annotation) {
         document?.annotations.append(a)
         touch()
+    }
+
+    @discardableResult
+    func erase(to point: CGPoint, radius: CGFloat, continuing drag: AnnotationEraser.Drag? = nil) -> AnnotationEraser.Drag {
+        // A keyboard shortcut can finish an erase while the mouse is still down.
+        if let drag, session == nil { return drag }
+        let brush = AnnotationEraser(start: drag?.last ?? point, end: point, radius: radius)
+        var marks = annotations
+        let next = brush.apply(to: &marks, unit: unit, continuing: drag)
+        if marks != annotations {
+            document?.annotations = marks
+            touch()
+        }
+        return next
     }
 
     func update(_ a: Annotation) {
@@ -303,7 +325,7 @@ final class AnnotateScreenshotModel {
         guard let i = annotations.firstIndex(where: { $0.id == id }) else { return }
         let kind = annotations[i].kind
         document?.annotations.remove(at: i)
-        if kind == .step { renumber() }
+        if kind == .step { document?.renumberSteps() }
         if isCanvas, kind.supportsLabel { document?.refreshArrows(touching: id) }
         if selectedID == id { selectedID = nil }
         touch()
@@ -334,7 +356,7 @@ final class AnnotateScreenshotModel {
         perform {
             document?.annotations.remove(at: i)
             if toFront { document?.annotations.append(a) } else { document?.annotations.insert(a, at: 0) }
-            if a.kind == .step { renumber() }
+            if a.kind == .step { document?.renumberSteps() }
         }
     }
 
@@ -345,17 +367,6 @@ final class AnnotateScreenshotModel {
 
     /// The number the next step gets.
     var nextStepNumber: Int { (annotations.filter { $0.kind == .step }.map(\.number).max() ?? 0) + 1 }
-
-    /// Steps count 1, 2, 3 in the order they were placed, so deleting one closes the gap.
-    private func renumber() {
-        guard var list = document?.annotations else { return }
-        var n = 0
-        for i in list.indices where list[i].kind == .step {
-            n += 1
-            list[i].number = n
-        }
-        document?.annotations = list
-    }
 
     /// Stores the text typed into a text mark. An empty text removes the mark.
     func commitText(_ text: String, for id: UUID) {
@@ -467,6 +478,7 @@ final class AnnotateScreenshotModel {
 
     func undo() {
         commitEditing()
+        if tool == .eraser, session != nil, !endEdit() { return }
         guard let previous = undoStack.popLast(), var current = document else { return }
         if let sel = pixelSelection, let floating = sel.floatingImage, let image = current.image,
            let stamped = AnnotatePixelOps.stamp(floating, at: sel.currentFloatingOrigin, onto: image) {
@@ -479,6 +491,7 @@ final class AnnotateScreenshotModel {
 
     func redo() {
         commitEditing()
+        if tool == .eraser { endEdit() }
         guard !redoStack.isEmpty else { return }
         commitPixelSelection()
         guard let next = redoStack.popLast(), let current = document else { return }

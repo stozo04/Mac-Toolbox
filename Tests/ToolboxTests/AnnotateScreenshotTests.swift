@@ -77,6 +77,9 @@ final class AnnotateScreenshotTests: XCTestCase {
         XCTAssertEqual(AnnotationTool(key: "t"), .text)
         XCTAssertEqual(AnnotationTool(key: "n"), .step)
         XCTAssertEqual(AnnotationTool(key: "b"), .blur)
+        XCTAssertEqual(AnnotationTool(key: "X"), .eraser)
+        XCTAssertEqual(AnnotationTool(key: "e"), .ellipse)
+        XCTAssertFalse(AnnotationTool.eraser.draws)
         XCTAssertNil(AnnotationTool(key: "z"))
     }
 
@@ -365,7 +368,11 @@ final class AnnotateScreenshotTests: XCTestCase {
         XCTAssertEqual(AnnotateScreenshot.image(from: board)?.name, "Checkout flow")
     }
 
-    // MARK: Model
+}
+
+// MARK: Model
+
+extension AnnotateScreenshotTests {
 
     @MainActor private func model(width: Int = 400, height: Int = 200) throws -> AnnotateScreenshotModel {
         let model = AnnotateScreenshotModel()
@@ -381,6 +388,84 @@ final class AnnotateScreenshotTests: XCTestCase {
         model.select(mark.id)
         model.endEdit()
         return mark
+    }
+
+    @MainActor func testEraserRevealsTheOriginalPixelsAndPreservesOtherMarksAndLayerOrder() throws {
+        let m = AnnotateScreenshotModel()
+        let source = try picture(top: (10, 100, 200))
+        m.open(image: source)
+        m.style.shadow = false
+        m.style.width = 10
+        let blur = draw(.blur, in: m, from: .zero, to: CGPoint(x: 20, y: 20))
+        let line = draw(.line, in: m, from: CGPoint(x: 10, y: 25), to: CGPoint(x: 190, y: 25))
+        let box = draw(.rectangle, in: m, from: CGPoint(x: 55, y: 10), to: CGPoint(x: 155, y: 40))
+        m.setTool(.eraser)
+        m.beginEdit()
+        m.erase(to: CGPoint(x: 100, y: 25), radius: 8)
+        m.endEdit()
+        XCTAssertTrue(m.document?.image === source)
+        XCTAssertEqual(m.annotations.map(\.kind), [.blur, .line, .line, .rectangle])
+        XCTAssertEqual(m.annotations.first, blur)
+        XCTAssertEqual(m.annotations.last, box)
+        XCTAssertEqual(try m.annotations.element(at: 2).style, line.style)
+        let image = try XCTUnwrap(m.rendered())
+        XCTAssertEqual(try pixel(image, 100, 25).b, 200)
+        XCTAssertEqual(try pixel(image, 40, 25).r, 255)
+        XCTAssertEqual(try pixel(image, 160, 25).r, 255)
+        m.undo()
+        XCTAssertEqual(m.annotations, [blur, line, box])
+    }
+
+    @MainActor func testEraserPrefersTheShortOverhangToANewerLineAtTheRim() throws {
+        let m = try model()
+        let line = draw(.line, in: m, from: CGPoint(x: 10, y: 50), to: CGPoint(x: 106, y: 50))
+        let vertical = draw(.line, in: m, from: CGPoint(x: 100, y: 10), to: CGPoint(x: 100, y: 80))
+        m.setTool(.eraser)
+        m.beginEdit()
+        let drag = m.erase(to: line.end, radius: 8)
+        m.erase(to: CGPoint(x: 100, y: 50), radius: 8, continuing: drag)
+        m.endEdit()
+        XCTAssertEqual(m.annotations.count, 2)
+        XCTAssertEqual(m.annotations.last, vertical)
+        XCTAssertLessThan(try XCTUnwrap(m.annotations.first).end.x, 100)
+    }
+
+    @MainActor func testUndoDuringAnEraseStopsTheDragWithoutLosingThePreviousLine() throws {
+        let m = try model()
+        let line = draw(.line, in: m)
+        m.setTool(.eraser)
+        m.beginEdit()
+        let drag = m.erase(to: line.end, radius: 8)
+        m.undo()
+        m.erase(to: line.start, radius: 8, continuing: drag)
+        m.endEdit()
+        XCTAssertEqual(m.annotations, [line])
+        XCTAssertTrue(m.canRedo)
+    }
+
+    func testEraserFollowsTheSmoothedPenAndLeavesTheRestOfTheCurveAlone() throws {
+        var pen = mark(.pen, from: .zero, to: .zero)
+        pen.points = [.zero, CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 0)]
+        // At t = 0.5 the rendered curve is well above the sampled diagonal.
+        let point = CGPoint(x: 87.5, y: 62.5)
+        let cut = AnnotationEraser(start: point, end: point, radius: 4)
+        let pieces = try XCTUnwrap(cut.cutting(pen, unit: 1))
+        XCTAssertEqual(pieces.count, 2)
+        XCTAssertTrue(pieces.allSatisfy { $0.kind == .pen && $0.points.count >= 2 && $0.style == pen.style })
+        XCTAssertFalse(pieces.contains { AnnotateGeometry.hit($0, at: point, tolerance: 0, unit: 1) })
+        let file = CanvasFile(showsGrid: false, marks: pieces)
+        XCTAssertEqual(try CanvasFile.read(file.save(name: "Pen", into: dir)).marks, pieces)
+        let miss = AnnotationEraser(start: CGPoint(x: 100, y: 100), end: CGPoint(x: 100, y: 100), radius: 4)
+        XCTAssertNil(miss.cutting(pen, unit: 1))
+    }
+
+    func testEraserRemovesDotsAndFullyCoveredLines() {
+        let brush = AnnotationEraser(start: .zero, end: CGPoint(x: 100, y: 0), radius: 5)
+        var dot = mark(.pen, from: .zero, to: .zero)
+        dot.points = [CGPoint(x: 42, y: 4)]
+        XCTAssertEqual(brush.cutting(dot, unit: 1), [])
+        let line = mark(.line, from: .zero, to: CGPoint(x: 99, y: 0))
+        XCTAssertEqual(brush.cutting(line, unit: 1), [])
     }
 
     @MainActor func testOpeningNamesTheFileAfterTheOriginal() throws {

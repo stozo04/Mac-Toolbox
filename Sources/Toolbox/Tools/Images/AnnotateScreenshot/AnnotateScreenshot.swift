@@ -89,12 +89,15 @@ struct AnnotationStyle: Equatable, Codable {
 
 struct Annotation: Identifiable, Equatable, Codable {
     var id = UUID()
-    /// Never `.select` or `.crop`.
+    /// Only a tool that draws a mark.
     var kind: AnnotationTool
     /// Image pixels, origin at the top left. The corner a box or line begins at; a text's top left corner; a badge's center.
     var start: CGPoint
     var end: CGPoint
     var points: [CGPoint] = []
+    /// Cut pen strokes already follow the smoothed curve. Older drawings store only the raw samples.
+    var penIsPolyline: Bool?
+    var cuts: [AnnotationCut]?
     var text = ""
     var number = 1
     var style: AnnotationStyle
@@ -104,6 +107,15 @@ struct Annotation: Identifiable, Equatable, Codable {
     var endShape: UUID?
 
     var box: CGRect { AnnotateGeometry.rect(from: start, to: end) }
+
+    /// Steps count in layer order, closing any gaps after deleting, reordering or erasing.
+    static func renumberSteps(in marks: inout [Annotation]) {
+        var n = 0
+        for i in marks.indices where marks[i].kind == .step {
+            n += 1
+            marks[i].number = n
+        }
+    }
 }
 
 // MARK: - Geometry
@@ -148,6 +160,23 @@ enum AnnotateGeometry {
     }
 
     // MARK: Shapes
+
+    /// Draw and erase along the same curve, even when the pointer skipped a long distance.
+    static func penPath(_ a: Annotation) -> CGPath {
+        let path = CGMutablePath()
+        let points = a.points
+        guard points.count > 2, a.penIsPolyline != true else {
+            path.addLines(between: points)
+            return path
+        }
+        path.move(to: points[0])
+        for i in 1..<points.count - 1 {
+            let mid = CGPoint(x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2)
+            path.addQuadCurve(to: mid, control: points[i])
+        }
+        path.addLine(to: points[points.count - 1])
+        return path
+    }
 
     struct ArrowShape {
         /// Where the shaft stops, just inside the head.
@@ -206,7 +235,7 @@ enum AnnotateGeometry {
             guard let first = a.points.first else { return .null }
             let box = a.points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
             return box.insetBy(dx: -lw / 2, dy: -lw / 2)
-        case .select, .freeformSelect, .rectSelect, .crop:
+        case .select, .freeformSelect, .rectSelect, .eraser, .crop:
             return .null
         }
     }
@@ -221,6 +250,7 @@ enum AnnotateGeometry {
 
     /// Whether `point` (image pixels) is on the annotation. `tolerance` is the slack, in pixels, a fingertip of precision needs.
     static func hit(_ a: Annotation, at point: CGPoint, tolerance: CGFloat, unit: CGFloat) -> Bool {
+        if a.cuts?.contains(where: { $0.contains(point, on: a) }) == true { return false }
         let lw = lineWidth(a, unit: unit)
         switch a.kind {
         case .arrow, .line:
@@ -249,7 +279,7 @@ enum AnnotateGeometry {
         case .pen:
             guard a.points.count > 1 else { return a.points.first.map { hypot(point.x - $0.x, point.y - $0.y) <= max(lw / 2, tolerance) } ?? false }
             return zip(a.points, a.points.dropFirst()).contains { distance(from: point, toSegment: $0, $1) <= max(lw / 2, tolerance) }
-        case .select, .freeformSelect, .rectSelect, .crop:
+        case .select, .freeformSelect, .rectSelect, .eraser, .crop:
             return false
         }
     }
@@ -436,10 +466,12 @@ enum AnnotateRenderer {
         for a in annotations where a.kind != .blur {
             if a.id == skipping && a.kind == .text { continue }
             if a.kind != .pen && !visible.intersects(AnnotateGeometry.bounds(of: a, unit: unit)) { continue }
-            drawAnnotation(a, unit: unit, scale: scale, down: baseIsFlipped ? 1 : -1, ctx)
-            if a.id != skipping, let label = a.label {
-                let height = ceil(label.size().height)
-                label.draw(in: CGRect(x: a.box.minX, y: a.box.midY - height / 2, width: a.box.width, height: height))
+            AnnotationCut.draw(a, in: ctx) {
+                drawAnnotation(a, unit: unit, scale: scale, down: baseIsFlipped ? 1 : -1, ctx)
+                if a.id != skipping, let label = a.label {
+                    let height = ceil(label.size().height)
+                    label.draw(in: CGRect(x: a.box.minX, y: a.box.midY - height / 2, width: a.box.width, height: height))
+                }
             }
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -515,8 +547,8 @@ enum AnnotateRenderer {
             case .step:
                 drawBadge(a, unit: unit, ctx)
             case .pen:
-                drawPen(a.points, lineWidth: lw, color: color, ctx)
-            case .blur, .select, .freeformSelect, .rectSelect, .crop:
+                drawPen(a, lineWidth: lw, color: color, ctx)
+            case .blur, .select, .freeformSelect, .rectSelect, .eraser, .crop:
                 break
             }
         }
@@ -553,9 +585,9 @@ enum AnnotateRenderer {
         label.draw(at: CGPoint(x: a.start.x - size.width / 2, y: a.start.y - size.height / 2))
     }
 
-    private static func drawPen(_ points: [CGPoint], lineWidth: CGFloat, color: CGColor, _ ctx: CGContext) {
-        guard let first = points.first else { return }
-        if points.count == 1 {
+    private static func drawPen(_ a: Annotation, lineWidth: CGFloat, color: CGColor, _ ctx: CGContext) {
+        guard let first = a.points.first else { return }
+        if a.points.count == 1 {
             ctx.setFillColor(color)
             ctx.fillEllipse(in: CGRect(x: first.x - lineWidth / 2, y: first.y - lineWidth / 2, width: lineWidth, height: lineWidth))
             return
@@ -564,13 +596,7 @@ enum AnnotateRenderer {
         ctx.setLineWidth(lineWidth)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
-        ctx.move(to: first)
-        // Curves through the midpoints, so a hand-drawn line has no corners.
-        for i in 1..<points.count - 1 {
-            let mid = CGPoint(x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2)
-            ctx.addQuadCurve(to: mid, control: points[i])
-        }
-        ctx.addLine(to: points[points.count - 1])
+        ctx.addPath(AnnotateGeometry.penPath(a))
         ctx.strokePath()
     }
 

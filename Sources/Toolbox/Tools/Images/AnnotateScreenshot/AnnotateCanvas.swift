@@ -26,6 +26,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         case pan(last: CGPoint)
         case create(id: UUID, tool: AnnotationTool, start: CGPoint)
         case pen(id: UUID)
+        case erase(AnnotationEraser.Drag)
         case move(id: UUID, original: Annotation, start: CGPoint)
         case handle(id: UUID, handle: AnnotateGeometry.Handle, original: Annotation)
         case cropNew(start: CGPoint)
@@ -37,6 +38,8 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     }
 
     private var gesture: Gesture?
+    private let eraserCursor = AnnotationEraser.Cursor()
+    private var hoverPoint: CGPoint? { didSet { if model.tool == .eraser, oldValue != hoverPoint { needsDisplay = true } } }
     private var connectionTarget: UUID? { didSet { if connectionTarget != oldValue { needsDisplay = true } } }
     private var editor: AnnotateTextView?
     private var editedID: UUID?
@@ -117,6 +120,16 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
     // MARK: Drawing
 
+    /// Only this view sees the preview. The document, undo stack, thumbnail and exports stay unchanged.
+    var visibleMarks: [Annotation] {
+        var marks = model.annotations
+        guard model.tool == .eraser, let hover = hoverPoint, gesture == nil, model.canvas?.spaceDown != true else { return marks }
+        let point = toImage(hover)
+        guard model.isCanvas || CGRect(origin: .zero, size: imageSize).contains(point) else { return marks }
+        _ = AnnotationEraser(start: point, end: point, radius: eraserRadius).apply(to: &marks, unit: model.unit)
+        return marks
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let doc = model.document else { return }
         let (scale, origin) = placement
@@ -125,7 +138,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
             ctx.saveGState()
             ctx.translateBy(x: origin.x, y: origin.y)
             ctx.scaleBy(x: scale, y: scale)
-            AnnotateRenderer.drawMarks(doc.annotations, unit: 1, in: ctx, scale: scale, baseIsFlipped: true, skipping: model.editingID)
+            AnnotateRenderer.drawMarks(visibleMarks, unit: 1, in: ctx, scale: scale, baseIsFlipped: true, skipping: model.editingID)
             ctx.restoreGState()
             drawConnectionTargets()
         } else if let image = doc.image {
@@ -149,7 +162,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         ctx.clip(to: frame)
         ctx.translateBy(x: origin.x, y: origin.y)
         ctx.scaleBy(x: scale, y: scale)
-        AnnotateRenderer.draw(image: image, annotations: model.annotations, blurs: model.blurs, in: ctx, scale: scale,
+        AnnotateRenderer.draw(image: image, annotations: visibleMarks, blurs: model.blurs, in: ctx, scale: scale,
                               baseIsFlipped: true, skipping: model.editingID, floating: model.floatingOverlay)
         ctx.restoreGState()
 
@@ -304,6 +317,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        hoverPoint = nil
         window?.makeFirstResponder(self)
         guard model.hasDocument else { return }
         // A click away from the text being typed ends the typing first.
@@ -341,6 +355,11 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
         if tool == .crop {
             beginCrop(at: clamped(point))
+            return
+        }
+        if tool == .eraser {
+            guard model.isCanvas || CGRect(origin: .zero, size: imageSize).contains(point) else { return }
+            gesture = .erase(model.erase(to: point, radius: eraserRadius))
             return
         }
         let slack = pixels(7)
@@ -431,6 +450,8 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
             if let last = a.points.last, hypot(p.x - last.x, p.y - last.y) * placement.scale < 1.5 { return }
             a.points.append(p)
             model.update(a)
+        case .erase(let drag):
+            self.gesture = .erase(model.erase(to: point, radius: eraserRadius, continuing: drag))
         case .move(_, let original, let start):
             // The mark follows the pointer but never leaves the picture entirely.
             var delta = CGSize(width: point.x - start.x, height: point.y - start.y)
@@ -487,6 +508,9 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         switch finished {
         case .pan:
             cursor(at: convert(event.locationInWindow, from: nil)).set()
+        case .erase(let drag):
+            let point = toImage(convert(event.locationInWindow, from: nil))
+            if point != drag.last { model.erase(to: point, radius: eraserRadius, continuing: drag) }
         case .pixelRect(let start, let current):
             let rect = AnnotateGeometry.rect(from: start, to: current)
             if rect.width * placement.scale >= 3, rect.height * placement.scale >= 3 {
@@ -527,6 +551,8 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         }
     }
 
+    private var eraserRadius: CGFloat { model.eraserSize / 2 / placement.scale }
+
     private func beginCrop(at point: CGPoint) {
         guard let crop = model.cropRect else { return }
         let slack = pixels(9)
@@ -545,6 +571,10 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
     // MARK: Cursor
 
+    override func resetCursorRects() {
+        if model.tool == .eraser, model.canvas?.spaceDown != true { addCursorRect(visibleRect, cursor: eraserCursor.forSize(model.eraserSize)) }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -553,19 +583,21 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
 
     override func mouseMoved(with event: NSEvent) {
         let location = convert(event.locationInWindow, from: nil)
+        hoverPoint = location
         if model.isCanvas, model.tool == .arrow {
             connectionTarget = CanvasConnections.target(at: toImage(location), among: model.annotations, tolerance: pixels(10))?.id
         }
         cursor(at: location).set()
     }
-    override func mouseExited(with event: NSEvent) { connectionTarget = nil }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) { connectionTarget = nil; hoverPoint = nil }
     override func cursorUpdate(with event: NSEvent) { cursor(at: convert(event.locationInWindow, from: nil)).set() }
 
     private func cursor(at viewPoint: CGPoint) -> NSCursor {
         guard model.hasDocument, editor == nil else { return .arrow }
         let point = toImage(viewPoint)
         if model.canvas?.spaceDown == true { return .openHand }
-        guard model.isCanvas || CGRect(origin: .zero, size: imageSize).insetBy(dx: -pixels(10), dy: -pixels(10)).contains(point) else { return .arrow }
+        guard model.tool == .eraser || model.isCanvas || CGRect(origin: .zero, size: imageSize).insetBy(dx: -pixels(10), dy: -pixels(10)).contains(point) else { return .arrow }
 
         if model.tool == .crop, let crop = model.cropRect {
             if let h = AnnotateGeometry.handle(at: point, in: AnnotateGeometry.handles(of: crop), radius: pixels(9)) { return Self.cursor(for: h) }
@@ -577,6 +609,7 @@ final class AnnotateCanvasView: NSView, NSTextViewDelegate {
         }
         switch model.tool {
         case .select: return model.annotation(at: point, tolerance: pixels(7)) != nil ? .openHand : .arrow
+        case .eraser: return eraserCursor.forSize(model.eraserSize)
         case .text: return .iBeam
         default: return .crosshair
         }

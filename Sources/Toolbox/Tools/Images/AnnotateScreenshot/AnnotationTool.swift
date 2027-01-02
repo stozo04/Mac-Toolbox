@@ -1,7 +1,7 @@
 import AppKit
 
 enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
-    case select, freeformSelect, rectSelect, arrow, line, rectangle, ellipse, text, highlight, step, pen, image, blur, crop
+    case select, freeformSelect, rectSelect, arrow, line, rectangle, ellipse, text, highlight, step, pen, eraser, image, blur, crop
 
     var id: String { rawValue }
 
@@ -18,6 +18,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
         case .highlight: "Highlighter"
         case .step: "Numbered Step"
         case .pen: "Pen"
+        case .eraser: "Eraser"
         case .image: "Add Image"
         case .blur: "Blur"
         case .crop: "Crop"
@@ -37,6 +38,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
         case .highlight: "highlighter"
         case .step: "1.circle.fill"
         case .pen: "pencil.tip"
+        case .eraser: "eraser"
         case .image: "photo.badge.plus"
         case .blur: "drop.halffull"
         case .crop: "crop"
@@ -57,6 +59,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
         case .highlight: "h"
         case .step: "n"
         case .pen: "p"
+        case .eraser: "x"
         case .image: "i"
         case .blur: "b"
         case .crop: "c"
@@ -76,8 +79,8 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
 
     /// Tools that select raw image pixels (MS Paint-style).
     var isPixelSelect: Bool { self == .freeformSelect || self == .rectSelect }
-    /// Tools that leave a mark on the picture (Select, pixel selectors and Crop only change what you see or keep).
-    var draws: Bool { self != .select && self != .crop && !isPixelSelect }
+    /// Only tools that create a mark can appear as a saved annotation.
+    var draws: Bool { self != .select && self != .crop && self != .eraser && !isPixelSelect }
     /// Tools whose mark is dragged out between two corners.
     var isBox: Bool { self == .rectangle || self == .ellipse || self == .highlight || self == .image || self == .blur }
     var isLine: Bool { self == .arrow || self == .line }
@@ -95,6 +98,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable, Codable {
         case .highlight: "Drag to highlight an area with translucent color"
         case .step: "Click to place auto-numbered callout badges (1, 2, 3…)"
         case .pen: "Draw smooth freehand strokes on the image"
+        case .eraser: "Hover to preview, then click or drag to erase part of a mark"
         case .image: "Choose a picture to place on the canvas"
         case .blur: "Drag to blur or pixelate sensitive areas underneath"
         case .crop: "Trim the image to a smaller frame"

@@ -115,7 +115,7 @@ struct AnnotateScreenshotView: View {
         @Bindable var model = model
         return HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 12) {
-                toolbar
+                toolbar.zIndex(1)
                 canvas
             }
             if !model.focusMode.isActive || model.focusMode.showsInspector {
@@ -148,8 +148,8 @@ struct AnnotateScreenshotView: View {
     private func toolbarButtons(compact: Bool) -> some View {
         HStack(spacing: compact ? 0 : 2) {
             ForEach(AnnotationTool.allCases.filter { $0.available(onCanvas: model.isCanvas) }) { tool in
-                ToolIconButton(tool: tool, selected: model.tool == tool) { model.setTool(tool) }
-                if tool == .rectSelect || tool == .crop || (model.isCanvas && (tool == .select || tool == .pen)) { toolbarDivider }
+                ToolIconButton(tool: tool, selected: model.tool == tool, titleBelow: model.focusMode.isActive) { model.setTool(tool) }
+                if tool == .rectSelect || tool == .crop || (model.isCanvas && (tool == .select || tool == .eraser)) { toolbarDivider }
             }
             Spacer(minLength: 8)
             IconButton(symbol: "arrow.uturn.backward", help: "Undo (⌘Z) — Revert the last change", enabled: model.canUndo) { model.undo() }
@@ -218,6 +218,8 @@ struct AnnotateScreenshotView: View {
                 Group {
                     if model.tool == .crop {
                         cropSection
+                    } else if model.tool == .eraser {
+                        eraserSection
                     } else if model.tool.isPixelSelect || model.hasPixelSelection {
                         pixelSelectionSection
                     } else {
@@ -356,6 +358,20 @@ struct AnnotateScreenshotView: View {
         }
     }
 
+    private var eraserSection: some View {
+        @Bindable var model = model
+        return VStack(alignment: .leading, spacing: 9) {
+            Text(AnnotationTool.eraser.label).font(.headline)
+            sliderRow("Size", value: $model.eraserSize, range: 4...60, label: "\(Int(model.eraserSize))")
+                .padding(.horizontal, 10)
+                .background(Theme.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            Text("Hover to preview. Start on a mark to erase just that mark, or start in empty space to erase across several.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Images and blur regions stay protected.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
     private var pixelSelectionSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(model.tool.isPixelSelect ? model.tool.label : "Selection").font(.headline)
@@ -461,7 +477,7 @@ struct AnnotateScreenshotView: View {
         HStack(spacing: 6) {
             Text(title).font(.callout).fixedSize()
             Spacer(minLength: 4)
-            Slider(value: value, in: range, step: 1).frame(width: 84)
+            Slider(value: value, in: range, step: 1).frame(width: 84).accessibilityLabel(title)
             Text(label).font(.caption).foregroundStyle(.secondary).monospacedDigit().frame(width: 24, alignment: .trailing)
         }
         .frame(height: 32)
@@ -577,10 +593,11 @@ private struct DashedStarShape: Shape {
     }
 }
 
-/// A toolbar button for an `AnnotationTool`, lighting up under the pointer with a descriptive macOS tooltip.
+/// Show the name immediately, including on the selected tool. Full screen has no header above the toolbar.
 private struct ToolIconButton: View {
     let tool: AnnotationTool
     var selected = false
+    let titleBelow: Bool
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.controlSize) private var size
@@ -588,15 +605,33 @@ private struct ToolIconButton: View {
     var body: some View {
         Button(action: action) {
             AnnotationToolIcon(tool: tool)
-                .frame(width: size == .small ? 26 : 32, height: 30)
+                .frame(width: size == .small ? 24 : 32, height: 30)
                 .foregroundStyle(selected ? Theme.prominentText : Color.primary)
                 .background(selected ? Theme.selectionFill : (hovering ? Theme.tint.opacity(0.10) : .clear),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(tool.help)
+        .overlay(alignment: tool == .select || tool == .freeformSelect ? .leading : .center) {
+            if hovering {
+                HStack(spacing: 6) {
+                    Text(tool.label).font(.callout.weight(.medium))
+                    Text(tool.key.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Theme.inset, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .fixedSize()
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .cardBackground(corner: 7)
+                .shadow(color: Color(nsColor: .shadowColor).opacity(0.24), radius: 4, y: 2)
+                .offset(y: titleBelow ? 32 : -27)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .accessibilityLabel(tool.label)
+        .accessibilityHint(tool.help)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

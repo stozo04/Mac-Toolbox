@@ -15,6 +15,8 @@ Built. Code in `Sources/Toolbox/Tools/Images/AnnotateScreenshot/`:
 | File | What it holds |
 | --- | --- |
 | `AnnotationTool.swift` | Tools, shortcuts and availability by mode |
+| `AnnotationEraser.swift` | Round brush cursor, stroke targeting and splitting lines and pen strokes |
+| `AnnotationCut.swift` | Local masks for erasing part of a shape, label, arrow, highlight or numbered step |
 | `AnnotateScreenshot.swift` | Annotations, styles, geometry, shared renderer, blur cache and PNG/JPEG encoding |
 | `BlankCanvas.swift` | Pan, zoom, guide dots, labels, drawing bounds and image rendering |
 | `BlankCanvasControls.swift` | Window sessions, navigation and full-screen transitions |
@@ -28,7 +30,13 @@ Built. Code in `Sources/Toolbox/Tools/Images/AnnotateScreenshot/`:
 | `AnnotatePreview.swift` | Movable canvas preview or draggable screenshot thumbnail |
 | `AnnotateExportSheet.swift` | Format and JPEG quality dialog |
 
-Tools and keys: Select `V`, Free-Form Select `F`, Rectangle Select `M`, Arrow `A`, Line `L`, Rectangle `R`, Ellipse `E`, Text `T`, Highlighter `H`, Numbered Step `N`, Pen `P`, Add Image `I` on a canvas, Blur `B` (blur or pixelate), Crop `C`, plus New / Clear `⌘N`.
+Tools and keys: Select `V`, Free-Form Select `F`, Rectangle Select `M`, Arrow `A`, Line `L`, Rectangle `R`, Ellipse `E`, Text `T`, Highlighter `H`, Numbered Step `N`, Pen `P`, Eraser `X`, Add Image `I` on a canvas, Blur `B` (blur or pixelate), Crop `C`, plus New / Clear `⌘N`.
+
+Hover over a tool in the toolbar to see its name and shortcut. The title appears above the tool in the standard workspace and below it in full screen.
+
+Choose **Eraser** beside Pen on a screenshot or blank canvas. Adjust **Size** and hover to preview exactly what a click will remove. Move away to cancel the preview. Start on a mark to protect neighboring marks, or start in empty space to erase across several marks. A cut through a line or pen stroke leaves independently editable pieces. Shapes, arrows, highlights, text and numbered steps keep their uncut portions. Each drag takes one ⌘Z to undo. Images, grid dots and blur regions stay intact.
+
+Editable canvases containing partial cuts on shapes or text use file version 2 so older versions of Toolbox cannot silently show erased content. The editor still opens version 1 drawings.
 
 - Input: drop or choose an image, paste with ⌘V (image data or a copied file), or Capture Area (needs Screen Recording permission; Toolbox hides itself while you select).
 - Style: color (palette + custom), width, shadow, text size, fill for rectangle/ellipse, blur effect and amount. Selecting a mark loads its style into the panel; changing the panel restyles it.
