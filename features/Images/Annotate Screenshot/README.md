@@ -32,7 +32,7 @@ Built. Code in `Sources/Toolbox/Tools/Images/AnnotateScreenshot/`:
 
 Tools and keys: Select `V`, Free-Form Select `F`, Rectangle Select `M`, Arrow `A`, Line `L`, Rectangle `R`, Ellipse `E`, Text `T`, Highlighter `H`, Numbered Step `N`, Pen `P`, Eraser `X`, Add Image `I` on a canvas, Blur `B` (blur or pixelate), Crop `C`, plus New / Clear `⌘N`.
 
-Hover over a tool in the toolbar to see its name and shortcut. The title appears above the tool in the standard workspace and below it in full screen.
+Hover over a tool in the toolbar to see its name and shortcut. The title appears above the tool in the standard workspace and below it in full screen. The [Eraser example](../../../images/Images/Annotation%20Eraser.png) shows the shortcut and size control. The [pink cursor](../../../images/Images/Eraser%20Cursor.png) keeps the icon outside the ring so you can see the cut.
 
 Choose **Eraser** beside Pen on a screenshot or blank canvas. Adjust **Size** and hover to preview exactly what a click will remove. Move away to cancel the preview. Start on a mark to protect neighboring marks, or start in empty space to erase across several marks. A cut through a line or pen stroke leaves independently editable pieces. Shapes, arrows, highlights, text and numbered steps keep their uncut portions. Each drag takes one ⌘Z to undo. Images, grid dots and blur regions stay intact.
 
@@ -44,7 +44,7 @@ Editable canvases containing partial cuts on shapes or text use file version 2 s
 - Blur and pixelate are drawn on the screenshot only, under every other mark, and are baked into the export.
 - Undo/redo (⌘Z / ⇧⌘Z) covers drawing, moving, restyling, cropping and opening another image. Crop moves the marks with the picture.
 - Copy puts the selected pixels on the clipboard when there is a pixel selection. Otherwise it copies the full image. Export offers PNG or JPEG with a quality slider for JPEG. Each export creates a new file in Downloads.
-- Tests live in `Tests/ToolboxTests/AnnotateScreenshotTests.swift`, `AnnotatePixelSelectionTests.swift` and `AnnotateBlankCanvasTests.swift`.
+- Tests live in `Tests/ToolboxTests/AnnotateScreenshotTests.swift`, `AnnotatePixelSelectionTests.swift`, `AnnotationEraserTests.swift` and `AnnotateBlankCanvasTests.swift`.
 
 ## Blank Canvas
 
