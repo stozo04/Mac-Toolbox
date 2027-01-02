@@ -25,6 +25,8 @@ enum Theme {
     static let error = adaptive(light: NSColor(srgbRed: 0.74, green: 0.10, blue: 0.12, alpha: 1),
                                 dark: NSColor(srgbRed: 1, green: 0.45, blue: 0.42, alpha: 1))
     static let assistant = Color.purple
+    /// The eraser symbol sits on the cursor's white disc in both appearances.
+    static let eraserPink = Color(red: 0.91, green: 0.28, blue: 0.53)
     static let assistantText = Color(nsColor: NSColor(name: nil) { appearance in
         var result = NSColor.systemPurple
         appearance.performAsCurrentDrawingAppearance {

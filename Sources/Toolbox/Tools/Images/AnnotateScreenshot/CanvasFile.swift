@@ -80,6 +80,8 @@ struct CanvasFile: Codable {
     var marks: [Annotation]
 
     init(showsGrid: Bool, marks: [Annotation]) {
+        // Earlier readers would silently show erased portions of a shape or text again.
+        if marks.contains(where: { $0.cuts != nil }) { version = 2 }
         self.showsGrid = showsGrid
         self.marks = marks
     }
@@ -116,11 +118,14 @@ struct CanvasFile: Codable {
 
     /// Validate both directions so a saved document can always be opened by this version.
     private func validate() throws {
-        guard version == 1 else { throw Problem.unsupported }
+        guard (1...2).contains(version) else { throw Problem.unsupported }
         guard Set(marks.map(\.id)).count == marks.count else { throw Problem.invalid }
         let shapes = Set(marks.filter { $0.kind.supportsLabel }.map(\.id))
         try Self.validatePictures(in: marks)
         for mark in marks {
+            if let cuts = mark.cuts {
+                guard version >= 2, mark.kind.supportsEraserMask, cuts.allSatisfy(\.isValid) else { throw Problem.invalid }
+            }
             guard mark.kind.draws, mark.kind.available(onCanvas: true),
                   mark.kind == .image ? mark.picture != nil : mark.picture == nil,
                   mark.kind != .pen || !mark.points.isEmpty,

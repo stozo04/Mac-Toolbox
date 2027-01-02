@@ -144,6 +144,57 @@ final class AnnotateBlankCanvasTests: XCTestCase {
         }
     }
 
+    @MainActor func testEraserTrimsADiagonalAtACornerInOneUndoStep() throws {
+        let drawing = Drawing()
+        let model = drawing.model
+        model.setTool(.line)
+        try drawing.drag(300, 50, to: 300, 200)
+        try drawing.drag(220, 260, to: 340, 170)
+        let original = model.annotations
+        let diagonal = try XCTUnwrap(model.selected)
+        model.setTool(.eraser)
+        XCTAssertNil(model.selected)
+        model.eraserSize = 18
+        // Stop the brush just beyond the corner. The cap of the line reaches the joint.
+        try drawing.drag(340, 170, to: 309, 193.25)
+        XCTAssertEqual(model.annotations.count, 2)
+        XCTAssertEqual(model.annotations.first, original.first)
+        let cut = try XCTUnwrap(model.annotations.last)
+        XCTAssertEqual(cut.id, diagonal.id)
+        XCTAssertEqual(cut.start, diagonal.start)
+        XCTAssertEqual(cut.end.x, 1, accuracy: 0.01)
+        XCTAssertEqual(cut.end.y, -0.75, accuracy: 0.01)
+        model.undo()
+        XCTAssertEqual(model.annotations, original)
+        try drawing.drag(20, 20, to: 30, 30)
+        XCTAssertTrue(model.canRedo, "Erasing empty space leaves history alone")
+        model.redo()
+        XCTAssertEqual(model.annotations.last, cut)
+    }
+
+    @MainActor func testFastEraserDragAtDoubleZoomLeavesTwoEditableLinesAfterReopening() throws {
+        let drawing = Drawing()
+        let model = drawing.model
+        model.canvas?.viewport.zoom(by: 2)
+        model.setTool(.line)
+        try drawing.drag(100, 200, to: 500, 200)
+        model.setTool(.eraser)
+        model.eraserSize = 20
+        try drawing.drag(300, 50, to: 300, 260)
+        XCTAssertEqual(model.annotations.count, 2)
+        XCTAssertEqual(try XCTUnwrap(model.annotations.first).end.x, -6, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(model.annotations.last).start.x, 6, accuracy: 0.001)
+        XCTAssertNil(model.annotation(at: .zero, tolerance: 0))
+        let file = CanvasFile(showsGrid: true, marks: model.annotations)
+        let url = try file.save(name: "Split", into: scratchFolder())
+        XCTAssertTrue(model.openCanvas(url))
+        XCTAssertEqual(model.annotations, file.marks)
+        model.select(model.annotations.last?.id)
+        model.nudge(4, 5)
+        XCTAssertEqual(model.annotations.first, file.marks.first)
+        XCTAssertNotEqual(model.annotations.last, file.marks.last)
+    }
+
     @MainActor func testDrawingLabelingAndMovingConnectedShapesWithUndo() throws {
         let drawing = Drawing()
         let model = drawing.model
